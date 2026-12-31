@@ -1,102 +1,83 @@
-"""Run `uv pip install agno` to install dependencies.
+"""Choose one AI/ML API tool for an illustration, speech, video or transcription."""
 
-AIMLAPITools gives an agent image, video, speech and transcription models from
-AI/ML API (https://aimlapi.com) behind one key. Each capability is a separate
-tool with its own model, so an agent can be handed only the ones it needs.
-
-Set AIMLAPI_API_KEY, or pass api_key=... to the toolkit.
-
-Example prompts to try:
-- "Generate an image of a lighthouse in a storm"
-- "Read this sentence aloud: The quick brown fox jumps over the lazy dog"
-- "Make a short video of a paper boat drifting on a pond"
-"""
-
-import mimetypes
+from argparse import ArgumentParser
+from mimetypes import guess_extension
+from os import getenv
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
 from agno.models.aimlapi import AIMLAPI
 from agno.tools.models.aimlapi import AIMLAPITools
 
-OUTPUT_DIR = Path("tmp")
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    task = parser.add_mutually_exclusive_group(required=True)
+    task.add_argument("--image", action="store_true", help="Illustrate a lighthouse.")
+    task.add_argument("--speech", action="store_true", help="Read a short notice.")
+    task.add_argument("--video", action="store_true", help="Create a four-second clip.")
+    task.add_argument(
+        "--transcribe", type=Path, help="Send a local recording for transcription."
+    )
+    args = parser.parse_args()
+    if not getenv("AIMLAPI_API_KEY"):
+        parser.error("Set AIMLAPI_API_KEY before running this example.")
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# The chat model and the media tools both run on AI/ML API.
-agent = Agent(
-    model=AIMLAPI(id="gpt-5.6-luna"),
-    tools=[
-        AIMLAPITools(
-            image_model="openai/gpt-image-2",
-            speech_model="openai/tts-1",
-            speech_voice="alloy",
-            # Local files handed to transcribe_audio are read from here only.
-            base_dir=OUTPUT_DIR,
-            # Video takes minutes; leave it off unless the agent should make clips.
+    if args.transcribe is not None:
+        # Only the caller chooses which recording to send.
+        recording = args.transcribe.resolve()
+        if not recording.is_file():
+            parser.error("Choose an existing recording.")
+        transcriber = AIMLAPITools(
+            base_dir=recording.parent,
+            enable_generate_image=False,
+            enable_generate_speech=False,
             enable_generate_video=False,
         )
-    ],
-    # The chat model does not take audio or video back as input; the generated
-    # media still comes out on the run output.
-    send_media_to_model=False,
-    markdown=True,
-)
-
-
-def save(artifact, stem: str) -> Path:
-    """Write a generated artifact next to the others, named by its media type."""
-    extension = (
-        mimetypes.guess_extension(artifact.mime_type or "") or f".{artifact.format}"
-    )
-    path = OUTPUT_DIR / f"{stem}_{artifact.id}{extension}"
-    path.write_bytes(artifact.content)
-    return path
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    OUTPUT_DIR.mkdir(exist_ok=True)
-
-    # Example 1: image
-    response = agent.run("Generate an image of a lighthouse in a storm")
-    for image in response.images or []:
-        print(f"Image saved to {save(image, 'aimlapi')}")
-
-    # Example 2: speech
-    response = agent.run(
-        "Read this aloud: The quick brown fox jumps over the lazy dog."
-    )
-    saved_audio = [save(audio, "aimlapi") for audio in response.audio or []]
-    for path in saved_audio:
-        print(f"Audio saved to {path}")
-
-    # Example 3: transcription of the speech we just made (path relative to base_dir)
-    for path in saved_audio:
-        agent.print_response(f"Transcribe the audio file {path.name}")
-
-    # Example 4: video, on an agent that has the tool enabled
-    video_agent = Agent(
-        model=AIMLAPI(id="gpt-5.6-luna"),
-        tools=[
-            AIMLAPITools(
-                enable_generate_image=False,
-                enable_generate_speech=False,
-                enable_transcribe_audio=False,
-                video_model="bytedance/seedance-2-5",
-                video_duration=4,
-                video_resolution="480p",
+        transcript = transcriber.transcribe_audio(recording.name)
+        if not transcript or transcript.startswith("Failed to transcribe audio:"):
+            raise SystemExit(
+                "No transcript returned. Check the recording and API access."
             )
-        ],
-        send_media_to_model=False,
-        markdown=True,
-    )
-    response = video_agent.run(
-        "Make a short video of a paper boat drifting on a calm pond"
-    )
-    for video in response.videos or []:
-        print(f"Video saved to {save(video, 'aimlapi')}")
+        print(transcript)
+    else:
+        if args.image:
+            tool_name = "generate_image"
+            prompt = "Illustrate a lighthouse on a rocky coast at dawn."
+        elif args.speech:
+            tool_name = "generate_speech"
+            prompt = "Read this aloud: The workshop starts at noon."
+        else:
+            tool_name = "generate_video"
+            prompt = "Make a short video of a paper boat drifting on a calm pond."
+
+        tools = AIMLAPITools(
+            # Save the tool output directly without a second chat request.
+            stop_after_tool_call_tools=[tool_name],
+            enable_generate_image=args.image,
+            enable_generate_speech=args.speech,
+            enable_generate_video=args.video,
+            enable_transcribe_audio=False,
+            video_duration=4,
+            video_resolution="480p",
+        )
+        agent = Agent(
+            model=AIMLAPI(),
+            tools=[tools],
+            tool_call_limit=1,
+            send_media_to_model=False,
+            instructions="Use the available tool once to fulfill the request.",
+        )
+        response = agent.run(prompt)
+        response.raise_for_status()
+        artifacts = response.images or response.audio or response.videos
+        item = artifacts[0] if artifacts else None
+        if item is None or not item.content:
+            raise SystemExit(
+                "No media returned. Check tool access and the model response."
+            )
+
+        suffix = guess_extension(item.mime_type or "") or ".bin"
+        with NamedTemporaryFile(suffix=suffix, delete=False) as output:
+            output.write(item.content)
+        print("Saved to", output.name)

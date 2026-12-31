@@ -1,39 +1,45 @@
-"""Example: Using the GeminiTools Toolkit for Image Generation
+"""Call a Gemini image tool through the Gemini API from OpenAI Responses."""
 
-Make sure you have set the GOOGLE_API_KEY environment variable.
-Example prompts to try:
-- "Create a surreal painting of a floating city in the clouds at sunset"
-- "Generate a photorealistic image of a cozy coffee shop interior"
-- "Design a cute cartoon mascot for a tech startup, vector style"
-- "Create an artistic portrait of a cyberpunk samurai in a rainy city"
-
-Run `uv pip install google-genai agno` to install the necessary dependencies.
-"""
+from mimetypes import guess_extension
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.models.gemini import GeminiTools
-from agno.utils.media import save_base64_data
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[GeminiTools()],
-)
-
-agent.print_response(
-    "Create an artistic portrait of a cyberpunk samurai in a rainy city",
-)
-response = agent.run_response
-if response and response.images:
-    save_base64_data(str(response.images[0].content), "tmp/cyberpunk_samurai.png")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.models.openai import OpenAIResponses
+from agno.tools import ToolResult, tool
 
 if __name__ == "__main__":
-    pass
+    from agno.models.google import Gemini
+
+    illustrator = Agent(
+        model=Gemini(
+            id="gemini-3.1-flash-image",
+            response_modalities=["TEXT", "IMAGE"],
+        )
+    )
+
+    @tool(stop_after_tool_call=True)
+    def generate_image(prompt: str) -> ToolResult:
+        """Create an illustration from a visual description."""
+        result = illustrator.run(prompt)
+        result.raise_for_status()
+        return ToolResult(content="Image request complete.", images=result.images)
+
+    agent = Agent(
+        model=OpenAIResponses(id="gpt-6.1-terra", parallel_tool_calls=False),
+        tools=[generate_image],
+        tool_choice="required",
+    )
+    run = agent.run("Create a watercolor illustration of a floating city at sunset.")
+    run.raise_for_status()
+    if not run.images:
+        raise RuntimeError("Gemini returned no images.")
+
+    for image in run.images:
+        if not image.content:
+            raise RuntimeError("Gemini returned an empty image.")
+        suffix = guess_extension(image.mime_type or "image/png") or ".bin"
+        with NamedTemporaryFile(
+            prefix="gemini-", suffix=suffix, delete=False
+        ) as output:
+            output.write(image.content)
+        print("Saved to", output.name)

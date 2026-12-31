@@ -1,31 +1,19 @@
-"""
-Langdb Basic
-============
+"""Ask a model in your LangDB project for a two-sentence mystery."""
 
-Cookbook example for `langdb/basic.py`.
-"""
+from argparse import ArgumentParser
+from os import environ
 
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.langdb import LangDB
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=LangDB(id="llama3-1-70b-instruct-v1.0"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    agent = Agent(model=LangDB(id=environ["LANGDB_MODEL_ID"]))
+    agent.print_response(
+        "Tell a two-sentence mystery set in a library.", stream=args.stream
+    )

@@ -1,5 +1,17 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Both development and demo imported the scripts in empty directories without credentials and ran them against simulated responses. The requests used synthetic credentials and intercepted SDK traffic. Network access was blocked. Each example also surfaced a simulated HTTP error. No live service, billing or model behavior was verified.
+
+| Example | Status | Observation |
+| --- | --- | --- |
+| [basic.py](basic.py) | PASS | Class and string selection both reached the same Responses endpoint and model. Checked sync, async and both streaming combinations. |
+| [fallback.py](fallback.py) | PASS | Checked the ordered candidate list without a single model field, 30-second provider timeout, team metadata and response stream. Actual provider failover remains untested. |
+| [tool_use.py](tool_use.py) | PASS | All four modes used the Responses endpoint. A simulated search returned its result to the model. |
+
+---
+
 Run against the live Router API on 2026-08-19 with `.venvs/demo/bin/python`.
 
 ### basic.py
@@ -57,3 +69,19 @@ output path.
 the request body, which is what `models` requires.
 
 ---
+
+## 2026-12-24 · Offline script checks
+
+[Import and execution checks](../TEST_LOG.md) intercepted the calls before any external request. The provider model class was available. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `structured_output.py` | PASS | Validated a sample movie script against the output schema. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter.
+
+**Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.

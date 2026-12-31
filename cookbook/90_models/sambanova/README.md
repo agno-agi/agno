@@ -1,46 +1,22 @@
-# Sambanova Cookbook
+# SambaNova
 
-> Note: Fork and clone this repository if needed
+Set `SAMBANOVA_API_KEY` and confirm your account can use `Meta-Llama-3.3-70B-Instruct`. Requests can incur charges. Run from the Agno repository root with your virtual environment active.
 
-### 1. Create and activate a virtual environment
+## Choose a response mode
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
+[Basic](basic.py) streams a two-sentence mystery about a missing train ticket. Add `--buffered` to wait for the full reply. Add `--async` to use the asynchronous client. Each invocation runs one mode.
 
-### 2. Export your `SAMBANOVA_API_KEY`
-
-```shell
-export SAMBANOVA_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
+uv pip install -U agno openai
 python cookbook/90_models/sambanova/basic.py
 ```
-## Disclaimer:
 
-Sambanova does not support all OpenAIChat features. The following features are not yet supported and will be ignored:
+## Limit retries
 
-- logprobs
-- top_logprobs
-- n
-- presence_penalty
-- frequency_penalty
-- logit_bias
-- tools
-- tool_choice
-- parallel_tool_calls
-- seed
-- stream_options: include_usage
-- response_format
+[Retry](retry.py) asks for a workshop title. Agno can retry up to three times after a transient failure. The example disables SDK retries to keep the total to four client attempts. Add `--no-retries` for a single attempt.
 
-Please refer to https://community.sambanova.ai/t/open-ai-compatibility/195 for more information.
+```bash
+python cookbook/90_models/sambanova/retry.py Meta-Llama-3.3-70B-Instruct
+```
+
+Check [SambaNova’s compatibility notes](https://community.sambanova.ai/t/open-ai-compatibility/195) before adding request options.

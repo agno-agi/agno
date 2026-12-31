@@ -1,55 +1,36 @@
-# Parallel Tools
+# Parallel tools
 
-Web research and monitoring with [Parallel](https://parallel.ai).
-
-## APIs
-
-| API | Speed | Use Case |
-|-----|-------|----------|
-| **Search** | 1-5s | Quick lookups, gather sources |
-| **Task** | 10s-25min | Deep research with structured output and citations |
-| **Monitor** | Scheduled | Track topics over time, detect changes |
-
-## Cookbooks
-
-| File | API | Description |
-|------|-----|-------------|
-| `news_search.py` | Search | Fast web search for recent news |
-| `output_schemas.py` | Task | All 4 output schema types |
-| `company_enrichment.py` | Task | Enrich CRM records with web data |
-| `market_research.py` | Task | Generate industry analysis reports |
-| `investment_monitor.py` | Monitor | Track funding and M&A activity |
-| `competitor_tracker.py` | Monitor | Watch competitor announcements |
-
-## Setup
+Start by comparing output formats. This command previews a task locally without credentials or network access.
 
 ```bash
-pip install parallel-web
-export PARALLEL_API_KEY=<your-api-key>
+python cookbook/91_tools/parallel/output_schemas.py --format json
 ```
 
-## Quick Start
+Try `--format text` to see what changes. For live requests, install `agno` and `parallel-web` and set `PARALLEL_API_KEY`. Search and extraction also need `openai` and `OPENAI_API_KEY`. Provider usage can incur charges. Run from the repository root.
 
-```python
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.parallel import ParallelTools
+## Search and extraction
 
-# Search API (default)
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[ParallelTools()],
-)
+```bash
+python cookbook/91_tools/parallel/news_search.py
+python cookbook/91_tools/parallel/parallel_tools.py
+```
 
-# Task API
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[ParallelTools(enable_task=True)],
-)
+## Choose a lesson
 
-# Monitor API
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[ParallelTools(enable_monitor=True)],
-)
+| Script | What to expect |
+| --- | --- |
+| [Search a single source](news_search.py) | Search the Python blog for recent releases. Look for a date and link next to each release. Change `include_domains` to try another publisher. |
+| [Read a tutorial with Parallel](parallel_tools.py) | Read one page from the Python tutorial. Look for a list operation taken from the requested page. Try a different tutorial chapter. |
+| [Look up a company](company_enrichment.py) | Collect a website and headquarters city as a JSON record. Preview the question and the two required fields for free. `--submit` starts one paid task and waits for its result. Keep the run ID in case retrieval times out. No CRM is updated. |
+| [Retrieve a report by ID](market_research.py) | Compare public bike sharing prices in a research report. Preview the question for free. `--submit` starts one paid task. Pass `--result RUN_ID` in another run to read it. A two-minute wait can time out while the provider continues working. Reuse the same ID. |
+| [Choose a research output format](output_schemas.py) | Compare four ways to specify a task result. Use `--format json`, `--format text`, `--format description` or `--format auto` for a free preview. `--submit` starts one paid task. Automatic formatting uses the pro processor. Read the returned run ID with `market_research.py --result RUN_ID`. |
+| [Preview a daily product monitor](competitor_tracker.py) | Follow new product announcements from a company blog. The default preview is local. Each `--create` starts another paid daily monitor that continues after the process exits. Save the ID, wait for a cycle and use `investment_monitor.py --events MONITOR_ID`. Cancel that exact monitor in your Parallel account when finished. |
+| [Check a monitor for changes](investment_monitor.py) | List existing monitors and read recent events from one of them. Run with `--events MONITOR_ID` to show up to five changes. An empty list means the current page has no events. This script never creates or cancels a monitor. |
+
+## Read an existing report
+
+Replace the sample ID with a run ID printed by a task script. This only retrieves a result.
+
+```bash
+python cookbook/91_tools/parallel/market_research.py --result RUN_ID
 ```

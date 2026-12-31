@@ -1,84 +1,49 @@
-"""
-MCP Task With User Input
-=============================
-
-A task that stops to ask the user a question, then carries on.
-
-quarterly_report runs as a task. Before it starts, the task asks which
-quarter to cover. MCPTools passes the question to elicitation_handler, sends
-the answer back to the task, and keeps waiting until the report is ready.
-
-The same elicitation_handler answers questions from ordinary tool calls and
-from tasks.
-
-Requires: pip install 'agno[mcp-tasks]'
-"""
+"""Wait for a report and answer the task’s question in the terminal."""
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
+from _quarter import ask_for_quarter
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.tools.mcp import MCPTools
-from fastmcp.client.elicitation import ElicitResult
-from mcp_types import ElicitRequestFormParams
-
-SERVER = Path(__file__).parent / "server.py"
-
-# ---------------------------------------------------------------------------
-# Elicitation Handler
-# ---------------------------------------------------------------------------
+from mcp import StdioServerParameters
 
 
-def ask_user(message, response_type, params, context):
-    """Ask on the console for each field the task requested."""
-    # A URL elicitation sends the user to a page and has no form to fill in
-    if not isinstance(params, ElicitRequestFormParams):
-        return ElicitResult(action="decline")
-    print(f"\nThe task asks: {message}")
-    answers = {}
-    for field, spec in params.requested_schema.get("properties", {}).items():
-        choices = spec.get("enum")
-        hint = f" ({'/'.join(choices)})" if choices else ""
-        while True:
-            value = input(f"  {field}{hint}, leave empty to decline: ").strip()
-            if not value:
-                return ElicitResult(action="decline")
-            if choices and value not in choices:
-                print(f"  Please choose one of {', '.join(choices)}.")
-                continue
-            answers[field] = value
-            break
-    return answers
-
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-async def run_agent(message: str) -> None:
+async def main() -> None:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("server.py").resolve())],
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
         enable_tasks=True,
-        # Only this example's tool, so the model cannot skip the question by picking generate_report
         include_tools=["quarterly_report"],
-        elicitation_handler=ask_user,
+        elicitation_handler=ask_for_quarter,
+        timeout_seconds=10,
         task_timeout_seconds=300,
-    ) as report_tools:
-        agent = Agent(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            tools=[report_tools],
+    ) as reports:
+        if not reports.functions:
+            raise SystemExit("Report tool unavailable. Check the MCP task server.")
+        analyst = Agent(
+            name="Sales Analyst",
+            model="openai:gpt-6.1-terra",
+            tools=[reports],
+            tool_call_limit=1,
+            instructions="""\
+Call quarterly_report once. Summarize the sample data in one sentence.
+If the user declines, say no report was generated.""",
         )
-        # aprint_response's live display redraws over the input() prompt
-        response = await agent.arun(message)
-        print(response.content)
+        report = await analyst.arun("Get the quarterly sales report.")
+        report.raise_for_status()
+        if not report.tools or any(call.tool_call_error for call in report.tools):
+            raise SystemExit("The report task failed or was skipped.")
+        print(report.content)
 
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_agent("Get me the quarterly sales report and summarize it."))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    asyncio.run(main())

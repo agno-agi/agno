@@ -1,70 +1,64 @@
-"""Team HITL: Async member agent tool confirmation.
-
-Same as confirmation_required.py but uses async run/continue_run.
-"""
+"""Review a member's simulated deployment during an asynchronous team run."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.team import Team
+from agno.team import Team
 from agno.tools import tool
 
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
 @tool(requires_confirmation=True)
-def deploy_to_production(app_name: str, version: str) -> str:
-    """Deploy an application to production.
-
-    Args:
-        app_name (str): Name of the application
-        version (str): Version to deploy
-    """
-    return f"Successfully deployed {app_name} v{version} to production"
+def simulate_deployment(app: str, version: str) -> str:
+    """Simulate deploying a release without contacting any service."""
+    return f"Simulation only. Deployed {app} version {version} to production."
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-deploy_agent = Agent(
-    name="Deploy Agent",
-    role="Handles deployments to production",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[deploy_to_production],
-)
+async def main() -> None:
+    assistant = Agent(
+        id="release",
+        name="Release Assistant",
+        model="openai:gpt-6.1-terra",
+        tools=[simulate_deployment],
+        instructions="""\
+Use simulate_deployment for a proposed release.
+Respect a rejection without retrying. Always label the result as a simulation.
+""",
+    )
+    team = Team(
+        name="Operations",
+        model="openai:gpt-6.1-terra",
+        members=[assistant],
+        instructions="""\
+Delegate the release simulation to the Release Assistant.
+Report the result, including any rejection. Never retry a declined request.
+""",
+    )
+
+    result = await team.arun(
+        "Simulate a production deployment of payments version 2.1."
+    )
+    if result.is_paused:
+        for requirement in result.active_requirements:
+            call = requirement.tool_execution
+            if not requirement.needs_confirmation or not call:
+                raise RuntimeError("Expected a tool confirmation.")
+            print(requirement.member_agent_name, call.tool_name, call.tool_args)
+            answer = await asyncio.to_thread(input, "Approve this simulation? [y/N] ")
+            if answer.strip().lower() == "y":
+                requirement.confirm()
+                print("Approved.")
+            else:
+                requirement.reject(note="The reviewer declined the release.")
+                print("Declined.")
+        result = await team.acontinue_run(result)
+    else:
+        print("No pause requested.")
+
+    result.raise_for_status()
+    for member in result.member_responses:
+        member.raise_for_status()
+    print(result.content)
 
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="DevOps Team",
-    members=[deploy_agent],
-    model=OpenAIResponses(id="gpt-5-mini"),
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-
-    async def main():
-        response = await team.arun("Deploy the payments app version 2.1 to production")
-
-        if response.is_paused:
-            print("Team paused - requires confirmation")
-            for req in response.requirements:
-                if req.needs_confirmation:
-                    print(f"  Tool: {req.tool_execution.tool_name}")
-                    print(f"  Args: {req.tool_execution.tool_args}")
-                    req.confirm()
-
-            response = await team.acontinue_run(response)
-            print(f"Result: {response.content}")
-        else:
-            print(f"Result: {response.content}")
-
     asyncio.run(main())

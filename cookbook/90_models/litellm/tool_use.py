@@ -1,40 +1,34 @@
-"""
-Litellm Tool Use
-================
-
-Cookbook example for `litellm/tool_use.py`.
-"""
+"""Look up a workshop ticket price with a local tool through LiteLLM."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.litellm import LiteLLM
-from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-openai_agent = Agent(
-    model=LiteLLM(
-        id="gpt-5.6-luna",
-        name="LiteLLM",
-    ),
-    markdown=True,
-    tools=[YFinanceTools()],
-)
+def ticket_price() -> int:
+    """Return the current price of one workshop ticket in dollars."""
+    return 24
 
-# Ask a question that would likely trigger tool use
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    openai_agent.print_response("How is TSLA stock doing right now?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    openai_agent.print_response("Whats happening in France?", stream=True)
+    from agno.models.litellm import LiteLLM
 
-    # --- Async ---
-    asyncio.run(openai_agent.aprint_response("What is happening in France?"))
+    agent = Agent(
+        model=LiteLLM(id="openai/gpt-6.1-terra", temperature=None, top_p=None),
+        tools=[ticket_price],
+    )
+    question = "Look up the workshop ticket price. How much do three tickets cost?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=args.stream))
+    else:
+        agent.print_response(question, stream=args.stream)

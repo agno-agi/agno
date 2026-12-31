@@ -1,5 +1,41 @@
 # Test Log: 04_run_lifecycle
 
+## 28 December 2026 · Follow the saved run
+
+**PASS** All six scripts passed with scripted models and temporary databases in development and demo. Checked background polling, cancellation and completion races, both reconnect modes, checkpoint continuation, hook timing and archive handling. The HTTP checks used loopback or the in-process test client. No provider requests.
+
+### background_run.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/04_run_lifecycle/background_run.py`. Start the server, then run the same file with `--demo` twice.
+
+**Result:** Both environments returned HTTP 202 and PENDING, then retrieved a completed reply over loopback. The two sessions were distinct and persisted in temporary SQLite. Checked timeout and error paths separately with synthetic responses. Model calls were intercepted.
+
+---
+
+### cancel_run.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py`. Run the same two-terminal flow with an immediate and a delayed model response.
+
+**Result:** In both environments a fast response finished before cancellation. The delayed request reached CANCELLED with cancellation stage EXECUTING. The client read the stored state instead of assuming cancellation succeeded. The timeout and saved error paths passed. No live model calls.
+
+---
+
+### sse_reconnect.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py`. Start the server, then run the script in a second terminal with `--demo run` or `--demo continue`.
+
+**Result:** Each mode ran twice per environment against a real loopback server with temporary SQLite and six simulated model requests. Four separate runs disconnected after event 0 and resumed at 1 without gaps. Only the Kyoto simulation ran. Ten refusal cases covered invalid tool requests, cancellation, errors and missing events. All 31 selected event and resume tests passed. Live model output remains unverified.
+
+---
+
+## Earlier versions
+
 Tested on 2026-07-24 against Agno source commit
 `64129408633bb3f4837b2a09a0eb087eddbed86a`.
 
@@ -131,3 +167,53 @@ MIME type, since no provider unpacks an archive.
 - Stale-model, deprecated checkpoint, emoji, and old-background-folder scans
   returned no target hits.
 - `git diff --check` passed.
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### cancel_run.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py`
+
+**Description:** Submitted two background runs against the in-process API with a delayed local model and temporary SQLite. Exercised the polling timeout separately.
+
+**Result:** Both reached CANCELLED with the EXECUTING stage. A fast local response also exercised completion before cancellation.
+
+---
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### checkpoints.py
+
+**Status:** PASS (offline)
+
+**Description:** Branch from persisted tool results.
+
+**Result:** A two-city run produced an interior checkpoint. The client continued by message index and received a distinct run ID with both tool results available.
+
+---
+
+### hooks_in_background.py
+
+**Status:** PASS (offline)
+
+**Description:** Check actual hook timing against the final HTTP body.
+
+**Result:** The initial global setting alone ran both hooks inline. Explicit decorators moved both after the response. Mixed mode blocked on completeness and deferred the notification and clarity check. Both synthetic judge results persisted.
+
+---
+
+### unpack_archives.py
+
+**Status:** PASS (offline)
+
+**Description:** Pass synthetic ZIP uploads through the real pre-hook.
+
+**Result:** A text note reached the model fixture without Finder metadata. Eight invalid uploads returned error runs before model invocation, including size, entry count, duplicate, encoding and path failures.
+
+---

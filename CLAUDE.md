@@ -56,7 +56,13 @@ This project uses two virtual environments:
 
 Apart from implementing features, your most important task will be to test and maintain the cookbooks in `cookbook/` directory.
 
-> See `cookbook/08_learning/` for the golden standard.
+Follow [the cookbook style guide](cookbook/STYLE_GUIDE.md) and its five reference examples.
+
+- Teach one concept per script. Show a result the reader can inspect and one thing they can change.
+- Default to `model="openai:gpt-6.1-terra"`. Use a model class for provider-specific settings.
+- Write instructions as a string. Use a triple-quoted string for multiple lines. Omit `markdown=True` by default.
+- Put demo actions inside `if __name__ == "__main__":`. Keep modules safe to import. Section banners are optional.
+- Keep regression checks in `libs/agno/tests/`. Use clients in cookbooks when the client or protocol is the lesson.
 
 ### Quick Reference
 
@@ -248,8 +254,7 @@ gh api repos/agno-agi/agno/pulls/<PR_NUMBER> -X PATCH -f body="$(cat /path/to/bo
 - Don't skip async variants of public methods
 - Don't push code without running `./scripts/format.sh` and `./scripts/validate.sh`
 - Don't submit a PR without a detailed PR description. Always follow the PR template provided in `.github/pull_request_template.md`.
-- Don't use `OpenAIChat` in cookbooks or examples — use `OpenAIResponses` instead
-- Don't use `gpt-4o` or `gpt-4o-mini` in cookbooks or examples — use `gpt-5.6-luna` instead
+- Don't use `OpenAIChat`, `gpt-4o` or `gpt-4o-mini` in cookbooks or examples. Use the default model string above or `OpenAIResponses` when you need OpenAI-specific settings.
 
 ---
 

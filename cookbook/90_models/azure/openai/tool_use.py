@@ -1,24 +1,18 @@
-"""Run `pip install ddgs` to install dependencies."""
+"""Ask an Azure OpenAI agent to search the web for recent news from France."""
 
-from agno.agent import Agent
-from agno.models.azure import AzureOpenAI
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=AzureOpenAI(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-agent.print_response("Whats happening in France?", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from os import environ
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.azure import AzureOpenAI
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=AzureOpenAI(id=environ["AZURE_OPENAI_DEPLOYMENT"]),
+        tools=[WebSearchTools(enable_search=False, fixed_max_results=5, timelimit="w")],
+    )
+
+    agent.print_response(
+        "Search for news from France this week. Summarize two reports with dates and source links.",
+        stream=True,
+    )

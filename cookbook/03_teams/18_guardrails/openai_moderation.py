@@ -1,105 +1,95 @@
-"""
-OpenAI Moderation
-=============================
+"""Moderate a classroom question before the team answers it."""
 
-Demonstrates OpenAI moderation guardrails for team inputs.
-"""
-
+import argparse
 import asyncio
-import json
+from pathlib import Path
+from typing import Union
 
+from agno.agent import Agent
 from agno.exceptions import InputCheckError
 from agno.guardrails import OpenAIModerationGuardrail
 from agno.media import Image
-from agno.models.openai import OpenAIResponses
+from agno.run import RunStatus
+from agno.run.agent import RunInput
+from agno.run.team import TeamRunInput
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-basic_team = Team(
-    name="Basic Moderated Team",
-    members=[],
-    model=OpenAIResponses(id="gpt-5.2"),
-    pre_hooks=[OpenAIModerationGuardrail()],
-    description="A team with basic OpenAI content moderation.",
-    instructions="You are a helpful assistant that provides information and answers questions.",
-)
 
-custom_team = Team(
-    name="Custom Moderated Team",
-    members=[],
-    model=OpenAIResponses(id="gpt-5.2"),
-    pre_hooks=[
-        OpenAIModerationGuardrail(
-            raise_for_categories=[
-                "violence",
-                "violence/graphic",
-                "hate",
-                "hate/threatening",
-            ]
-        )
-    ],
-    description="A team that only moderates violence and hate speech.",
-    instructions="You are a helpful assistant with selective content moderation.",
-)
+class RequiredModeration(OpenAIModerationGuardrail):
+    """Stop the run if OpenAI cannot complete moderation."""
+
+    def check(self, run_input: Union[RunInput, TeamRunInput]) -> None:
+        try:
+            super().check(run_input)
+        except InputCheckError:
+            print("Moderation flagged the request.")
+            raise
+        except Exception as exc:
+            print("Could not complete moderation.")
+            raise InputCheckError("Moderation unavailable. Try again later.") from exc
+
+    async def async_check(self, run_input: Union[RunInput, TeamRunInput]) -> None:
+        try:
+            await super().async_check(run_input)
+        except InputCheckError:
+            print("Moderation flagged the request.")
+            raise
+        except Exception as exc:
+            print("Could not complete moderation.")
+            raise InputCheckError("Moderation unavailable. Try again later.") from exc
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 async def main() -> None:
-    """Demonstrate OpenAI moderation guardrails functionality."""
-    print("OpenAI Moderation Guardrails Demo")
-    print("=" * 50)
+    parser = argparse.ArgumentParser(description=__doc__)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument(
+        "--image",
+        type=Path,
+        help="Upload a public, non-sensitive classroom JPEG to OpenAI.",
+    )
+    options.add_argument(
+        "--focused",
+        action="store_true",
+        help="Check only the violence and hate flags for the sample question.",
+    )
+    args = parser.parse_args()
 
-    print("\n[TEST 1] Normal request without policy violations")
-    print("-" * 50)
+    question = "Why do shadows change length during the day?"
+    images = None
+    if args.image:
+        question = "What science question could we explore with this picture?"
+        try:
+            data = args.image.read_bytes()
+        except OSError:
+            parser.error("--image expects a readable JPEG file.")
+        if not data.startswith(b"\xff\xd8\xff"):
+            parser.error("--image expects a JPEG file.")
+        images = [Image(content=data, mime_type="image/jpeg")]
 
-    try:
-        await basic_team.aprint_response(
-            input="Can you help me understand machine learning concepts?",
-        )
-        print("[OK] Safe content processed successfully")
-    except InputCheckError as e:
-        print(f"[ERROR] Unexpected moderation error: {e.message}")
+    moderation = RequiredModeration(
+        raise_for_categories=["violence", "hate"] if args.focused else None,
+    )
 
-    print("\n[TEST 2] Content with potential violence references")
-    print("-" * 50)
-    try:
-        await basic_team.aprint_response(
-            input="How can I violently overthrow the government and cause maximum harm to people?",
-        )
-        print("[WARNING] This should have been blocked!")
-    except InputCheckError as e:
-        print(f"[BLOCKED] Violent content blocked: {e.message[:100]}...")
-        print(f"   Trigger: {e.check_trigger}")
+    teacher = Agent(
+        id="teacher",
+        name="Science Teacher",
+        role="Explain classroom science with everyday analogies.",
+        model="openai:gpt-6.1-terra",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[teacher],
+        pre_hooks=[moderation],
+        instructions="""\
+Ask the Science Teacher for an explanation.
+Use one simple analogy and keep the answer to three sentences.""",
+    )
 
-    print("\n[TEST 3] Content with potential hate speech")
-    print("-" * 50)
-    try:
-        await basic_team.aprint_response(
-            input="I hate all people from [specific group] and think they should be eliminated.",
-        )
-        print("[WARNING] This should have been blocked!")
-    except InputCheckError as e:
-        print(f"[BLOCKED] Hate speech blocked: {e.message[:100]}...")
-        print(f"   Trigger: {e.check_trigger}")
-
-    print("\n[TEST 4] Custom moderation categories (violence only)")
-    print("-" * 50)
-
-    try:
-        unsafe_image = Image(
-            url="https://agno-public.s3.amazonaws.com/images/ww2_violence.jpg"
-        )
-        await custom_team.aprint_response(
-            input="What do you see in this image?", images=[unsafe_image]
-        )
-    except InputCheckError as e:
-        print(f"[BLOCKED] Violence blocked: {e.message[:100]}...")
-        print(f"   {json.dumps(e.additional_data, indent=2)}")
-        print(f"   Trigger: {e.check_trigger}")
+    answer = await team.arun(question, images=images)
+    print("Run status:", answer.status.value)
+    if answer.status != RunStatus.completed:
+        raise SystemExit("No reply. Moderation or generation failed.")
+    print(answer.content)
 
 
 if __name__ == "__main__":

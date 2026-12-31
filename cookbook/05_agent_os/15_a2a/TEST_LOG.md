@@ -1,5 +1,61 @@
 # Test Log: 15_a2a
 
+## 28 December 2026 · Server imports after formatting
+
+**PASS** Rechecked team.py and multi_agent/airbnb_agent.py in both interpreters. Discovery returned their agent cards and each server selected its documented loopback port. No remote services were contacted.
+
+## 28 December 2026 · Discovery, separate server startup and demo clients
+
+**PASS** Read cards for the basic assistant, team, planner, lodging specialist and Codex. Replayed two independent conversations with scripted replies and checked both discovery APIs. All three --demo paths ran with SQLite construction disabled and simulated A2A replies. Checked task retrieval, failed and empty specialist results, bad arguments and loopback startup. Weather used fixture data. Both interpreters passed with cached a2a-sdk 1.4.1 supplied to the older demo interpreter for this process only. No live Codex, model, weather or lodging calls.
+
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### multi_agent/weather_agent.py
+
+**Status:** PASS
+
+**Description:** Used intercepted requests and an in-process HTTP client for A2A card discovery. The older demo environment used a cached a2a-sdk 1.4.1 overlay.
+
+**Result:** The card advertised Weather Agent. Synthetic geocoding and metric weather succeeded. An empty key stopped startup. Missing locations, malformed data and provider errors returned safe results without exposing the key. No live provider or trip planned.
+
+---
+
+## Earlier checks
+
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/15_a2a/basic.py`. Start the server with the A2A extra.
+
+**Result:** The application factory served a card with no model key. No database is opened by importing the example. Development used a2a-sdk 1.4.1. Demo had 0.3.26 and needed cached 1.4.1 and its dependencies on the import path.
+
+---
+
+### agent_card.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/15_a2a/agent_card.py`. Discover the assistant over loopback.
+
+**Result:** Both sync and async readers found A2A Assistant without a model request. Development used a2a-sdk 1.4.1. Demo had 0.3.26 and needed cached 1.4.1 and its dependencies on the import path.
+
+---
+
+### client.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/15_a2a/client.py`. Run the default conversation and repeat with `--code maple-17`.
+
+**Result:** Distinct contexts kept each code in the matching follow-up and stream. A simulated provider error stopped before the follow-up. Seven intercepted model requests. Development used a2a-sdk 1.4.1. Demo had 0.3.26 and needed cached 1.4.1 and its dependencies on the import path.
+
+---
+
+## Earlier checks
+
 Tested on 2026-07-24 against Agno source commit
 `a463d3be3563d30d11d32d4f0f9dc23ccefdb4d2`. `basic.py`, `client.py`,
 `agent_card.py` and `team.py` were re-run on 2026-10-10 against the A2A v1.0
@@ -161,3 +217,57 @@ credentials and the OpenBNB parser's current Airbnb-page failure.
 - Python compilation, exact inventory, retained Phase 5 sources, stale-model,
   route-prefix, deprecated-surface, Unicode/emoji, non-PASS status, and
   `git diff --check` gates passed.
+
+## Offline verification, 2026-12-24
+
+These checks ran against in-process applications and local stand-ins. No external model, weather service or accommodation search was called.
+
+### agent_card.py
+
+**Status:** PASS (offline)
+
+**Description:** Read the basic agent card asynchronously over ASGI and replayed that response through the synchronous client.
+
+**Result:** Both calls printed discovery fields. A missing card produced a setup hint.
+
+---
+
+### client.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the real A2A client with an in-process basic server and a scripted model.
+
+**Result:** The three requests shared context and returned the fixture code and streamed content. A simulated unavailable endpoint produced a startup hint.
+
+---
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the application and intercepted discovery and sending in demo mode.
+
+**Result:** The demo reported the simulated card and team reply.
+
+---
+
+### multi_agent/trip_planning_a2a_client.py
+
+**Status:** PASS (offline)
+
+**Description:** Intercepted the planner request and both specialist calls.
+
+**Result:** The demo requested a future stay. Failed and empty task results raised errors.
+
+---
+
+### multi_agent/airbnb_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the MCP configuration and intercepted startup.
+
+**Result:** The script selected port 7783 without overriding the package access policy. No subprocess started.
+
+---

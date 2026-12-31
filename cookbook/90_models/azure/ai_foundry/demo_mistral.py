@@ -1,29 +1,24 @@
+"""Generate a two-sentence story using a Mistral deployment on Azure Foundry.
+
+Use a Mistral chat deployment available in your resource. Set FOUNDRY_BASE_URL
+to the OpenAI-compatible endpoint ending in /openai/v1.
 """
-Azure Demo Mistral
-==================
 
-Cookbook example for `azure/ai_foundry/demo_mistral.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.azure import AzureAIFoundry
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=AzureAIFoundry(id="Mistral-Large-2411"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response on the terminal
-agent.print_response("Share a 2 sentence horror story")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from os import environ
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.openai.like import OpenAILike
+
+    agent = Agent(
+        model=OpenAILike(
+            id=environ["FOUNDRY_DEPLOYMENT"],
+            api_key=environ["FOUNDRY_API_KEY"],
+            base_url=environ["FOUNDRY_BASE_URL"],
+        )
+    )
+    agent.print_response(
+        "Write a two-sentence mystery about a missing train ticket. "
+        "Reveal the explanation in the second sentence.",
+        stream=True,
+    )

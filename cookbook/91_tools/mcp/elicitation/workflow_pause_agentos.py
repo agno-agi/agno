@@ -1,74 +1,59 @@
-"""
-Pause a Workflow on Elicitation in AgentOS
-==========================================
+"""Pause the planning step of an AgentOS workflow to collect two MCP answers."""
 
-Serve a workflow whose step's MCP tool asks the user questions, and answer them
-through AgentOS.
-
-With pause_on_elicitation=True, each question pauses the workflow with a step
-requirement that holds the step agent's question as a user input requirement.
-Continuing the run with the answered step requirement routes the answer back to
-the step's agent, and the server's next question pauses the workflow again.
-
-Prerequisites: OPENAI_API_KEY
-Run: python cookbook/91_tools/mcp/elicitation/workflow_pause_agentos.py
-Try: connect http://localhost:7777 at https://os.agno.com, open Trip Workflow,
-and run it with "Plan me a trip to Lisbon."
-"""
-
+import os
 import sys
 from pathlib import Path
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.tools.mcp import MCPTools
 from agno.workflow import Step, Workflow
+from fastapi import FastAPI
+from mcp import StdioServerParameters
 
-SERVER = Path(__file__).parent / "pause_server.py"
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
+def create_app() -> FastAPI:
+    Path("tmp").mkdir(exist_ok=True)
+    db = SqliteDb(
+        id="mcp-workflow-pause-db", db_file="tmp/mcp_workflow_pause_agentos.db"
+    )
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("pause_server.py").resolve())],
+    )
+    trips = MCPTools(
+        transport="stdio",
+        server_params=server,
+        include_tools=["plan_trip"],
+        pause_on_elicitation=True,
+    )
+    planner = Agent(
+        id="trip-planner",
+        name="Trip Planner",
+        model="openai:gpt-6.1-terra",
+        tools=[trips],
+        instructions="""\
+Call plan_trip with the destination. Let the tool ask for trip details.
+Report the itinerary it returns, or say the traveler declined.""",
+    )
+    workflow = Workflow(
+        id="trip-workflow",
+        name="Trip Workflow",
+        steps=[Step(name="Plan", agent=planner)],
+        db=db,
+    )
+    agent_os = AgentOS(
+        id="mcp-workflow-pause-os",
+        description=__doc__,
+        workflows=[workflow],
+        telemetry=False,
+    )
+    return agent_os.get_app()
 
-db = SqliteDb(id="mcp-workflow-pause-db", db_file="tmp/mcp_workflow_pause_agentos.db")
-
-trip_planner = Agent(
-    id="trip-planner",
-    name="Trip Planner",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[
-        MCPTools(
-            command=f"{sys.executable} {SERVER}",
-            pause_on_elicitation=True,
-        )
-    ],
-    instructions="Plan trips with plan_trip. Do not ask the user for details in chat: the tool asks them.",
-    markdown=True,
-)
-
-trip_workflow = Workflow(
-    id="trip-workflow",
-    name="Trip Workflow",
-    steps=[Step(name="Plan", agent=trip_planner)],
-    db=db,
-)
-
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
-
-agent_os = AgentOS(
-    id="mcp-workflow-pause-os",
-    description="A workflow whose step's MCP tool pauses the workflow to ask the user.",
-    workflows=[trip_workflow],
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)

@@ -1,20 +1,10 @@
-"""
-Perplexity Decisions Agent
-==========================
-
-The triage agent from `typesafe/agent_triage.py` on Perplexity's Decisions API.
-Swapping the decision model behind an Agent is a one-line change.
-"""
+"""Route a billing question with a Perplexity agent and a typed ticket."""
 
 from typing import Literal
 
 from agno.agent import Agent
 from agno.models.perplexity import PerplexityDecisions
 from pydantic import BaseModel, Field
-
-# ---------------------------------------------------------------------------
-# Define the Output
-# ---------------------------------------------------------------------------
 
 
 class Ticket(BaseModel):
@@ -28,16 +18,10 @@ class Ticket(BaseModel):
     )
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
 agent = Agent(model=PerplexityDecisions(), output_schema=Ticket)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     run = agent.run("I was charged twice for my October invoice.")
+    run.raise_for_status()
     print(run.content)
     print(run.decisions)

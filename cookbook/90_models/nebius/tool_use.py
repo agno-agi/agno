@@ -1,40 +1,34 @@
-"""
-Nebius Tool Use
-===============
-
-Cookbook example for `nebius/tool_use.py`.
-"""
+"""Use Nebius to look up a railway story in France."""
 
 import asyncio
+from argparse import ArgumentParser
+from os import environ
 
 from agno.agent import Agent
-from agno.models.nebius import Nebius
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Nebius(id="Qwen/Qwen3-30B-A3B"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Whats happening in France?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--no-stream", action="store_true", help="Wait for the completed reply."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
+    if not environ.get("NEBIUS_MODEL_ID"):
+        parser.error("Set NEBIUS_MODEL_ID to a model that supports tool calls.")
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Whats happening in France?"))
+    from agno.models.nebius import Nebius
+    from agno.tools.websearch import WebSearchTools
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats happening in France?", stream=True))
+    agent = Agent(
+        model=Nebius(id=environ["NEBIUS_MODEL_ID"]),
+        tools=[WebSearchTools(include_tools=["web_search"], fixed_max_results=3)],
+        add_datetime_to_context=True,
+    )
+    prompt = "Search for one recent rail story in France. Include a publication date and a link to the source."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=not args.no_stream))
+    else:
+        agent.print_response(prompt, stream=not args.no_stream)

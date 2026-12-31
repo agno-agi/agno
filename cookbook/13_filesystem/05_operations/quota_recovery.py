@@ -1,15 +1,4 @@
-"""
-Operations - Quota Recovery
-===========================
-FileSystem caps the size of every file and every namespace, and nothing is
-ever evicted silently. This example hits both caps on purpose, shows the
-guidance the agent gets back, and then recovers programmatically: starting
-a new partition and deleting old ones through the Python API (the delete
-tool itself is opt-in via tools(allow_delete=True)).
-
-The caps are set very small here so the numbers stay readable. No model, no
-API keys.
-"""
+"""Recover from two storage limits by rotating files and retiring expired records."""
 
 from datetime import date, timedelta
 from uuid import uuid4
@@ -18,24 +7,16 @@ from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
 from agno.fs.errors import QuotaExceededError
 
-# ---------------------------------------------------------------------------
-# Create FileSystem - deliberately tiny caps
-# ---------------------------------------------------------------------------
-# A fresh store per run. This example fills a namespace to its cap, so a reused
-# store would already be full the second time. The uuid suffix keeps the file
-# distinct even for two runs started in the same second.
-DB_FILE = f"tmp/agent_fs_quota_{uuid4().hex}.db"
-
-fs = FileSystem(
-    SqliteDb(db_file=DB_FILE),
-    max_file_bytes=200,
-    max_namespace_bytes=300,
-)
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    db_file = f"tmp/agent_fs_quota_{uuid4().hex}.db"
+    print("SQLite file:", db_file)
+
+    fs = FileSystem(
+        SqliteDb(db_file=db_file),
+        max_file_bytes=200,
+        max_namespace_bytes=300,
+    )
+
     print("fill one partition to its per-file cap:")
     fs.append(
         "seen/2026-07-22.md", "\n".join(f"https://example.com/{i}" for i in range(8))
@@ -58,7 +39,7 @@ if __name__ == "__main__":
 
     print("fill the namespace to its cap:")
     try:
-        while True:
+        for _ in range(12):
             fs.append("seen/2026-07-24.md", "https://example.com/more")
     except QuotaExceededError as e:
         print("  typed error:", e.scope, e.current, "of", e.limit)

@@ -323,6 +323,38 @@ def test_toolkit_with_none_instructions():
     assert toolkit.add_instructions is True
 
 
+def test_stop_after_tool_call_on_inherited_toolkit():
+    class Settings:
+        def __init__(self):
+            self.view = "grid"
+
+    class ViewTools(Toolkit, Settings):
+        def __init__(self):
+            Settings.__init__(self)
+            Toolkit.__init__(
+                self,
+                tools=[self.read_view, self.change_view],
+                stop_after_tool_call_tools=["change_view"],
+            )
+
+        def read_view(self) -> str:
+            return self.view
+
+        def change_view(self, view: str) -> str:
+            self.view = view
+            return self.view
+
+    toolkit = ViewTools()
+    read = toolkit.functions["read_view"]
+    change = toolkit.functions["change_view"]
+    assert read.stop_after_tool_call is False
+    assert change.stop_after_tool_call is True
+    assert change.show_result is True
+    assert read.entrypoint() == "grid"
+    assert change.entrypoint(view="list") == "list"
+    assert read.entrypoint() == "list"
+
+
 class TestToolDecoratorOnClassMethods:
     """Tests for using @tool decorator on class methods within a Toolkit."""
 

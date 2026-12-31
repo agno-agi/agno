@@ -1,40 +1,24 @@
-"""
-Heabsy Basic
-============
-
-Cookbook example for Heabsy, OpenAILike model provider.
-"""
+"""Explain quantum computing with Heabsy."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.heabsy import Heabsy
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Heabsy(id="qwen38"), markdown=True)
-
-# You can also select the provider by string, which resolves to the same class:
-# agent = Agent(model="heabsy:qwen38", markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Explain quantum computing in simple terms")
-
-    # --- Sync + Streaming ---
-    agent.print_response("Explain quantum computing in simple terms", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent.aprint_response(
-            "Write a short poem about artificial intelligence", stream=True
-        )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
     )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
+
+    agent = Agent(model=Heabsy(id="qwen38"))
+    prompt = "Explain quantum computing in simple terms using a concrete example."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

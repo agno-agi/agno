@@ -1,5 +1,101 @@
 # Test Log: 07_security
 
+## 28 December 2026 · Local permissions
+
+**PASS** Verified scope checks, audience checks, selected resources, cookie sign-in and sign-out, trusted claims, session isolation, temporary service accounts and revocation in development and demo. Used synthetic keys, disposable databases and in-process requests. The local release and sync workflows returned their inputs. Regression tests also covered shared knowledge and a local issuer fixture. No live WorkOS, connected UI, TLS server or cloud database.
+
+## 25 December 2026 · Local HTTP checks
+
+Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
+
+### basic_scopes.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/07_security/basic_scopes.py` with the setup in the README. Check unauthenticated, wrong audience and reader requests.
+
+**Result:** Missing and wrong-audience tokens returned 401. An agent reader listed agents but got 403 on a run. No model requests.
+
+---
+
+### custom_scope_mappings.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/07_security/custom_scope_mappings.py` with the setup in the README. Compare native scopes with the configured route scopes.
+
+**Result:** The config route rejected `config:read` and accepted `app:read`. A caller with only `agents:run` received 403 on the run.
+
+---
+
+## 2026-12-24 · Security servers
+
+Tested the examples below in both the development and demo environments. Loaded each file without starting a server or writing data, then exercised its direct entry point with Uvicorn bound to an ephemeral loopback port in a temporary directory. Each environment passed 73 HTTP checks. Used temporary keys, SQLite and scripted model responses. External connections were blocked. Replayed 53 curl requests across the 13 command-line lessons, with the same local substitutions.
+
+To repeat one lesson, run `python cookbook/05_agent_os/07_security/<filename>` after the [local setup](README.md#run-locally) and follow its request sequence. Run the durable checks with `python -m pytest -q libs/agno/tests/integration/os/test_security_cookbooks.py libs/agno/tests/integration/os/test_rbac_enforcement.py`.
+
+### basic_scopes.py
+
+**PASS local** — Agent discovery required authentication. A reader could list agents and got 403 on a run. Wrong audience returned 401. An administrator could read the configuration.
+
+### per_resource_scopes.py
+
+**PASS local** — Compared exact IDs with wildcards across agent, team and workflow lists. The local review workflow echoed its input.
+
+### custom_scope_mappings.py
+
+**PASS local** — Only app:read granted configuration access. Either run scope alone returned 403. Both together reached the scripted model response.
+
+### excluded_routes.py
+
+**PASS local** — Anonymous health and public status returned 200. Agent discovery went from 401 to 200 with a reader token.
+
+### asymmetric_keys.py
+
+**PASS local** — An ephemeral RS256 reader token listed agents and got 403 on configuration.
+
+### multiple_verification_keys.py
+
+**PASS local** — Two trusted public keys returned 200 and a third key returned 401.
+
+### cookie_auth.py
+
+**PASS local** — Verified loopback TLS, Secure, HttpOnly and SameSite=Strict, reader access and denial after sign-out.
+
+### jwt_claims.py
+
+**PASS local** — The identity endpoint rejected anonymous requests, exposed only the selected profile and organization fields, and omitted an unrelated claim.
+
+### user_isolation.py
+
+**PASS local** — The server ignored conflicting owner input. Alice and Bob each saw their own session and the administrator saw both.
+
+### user_isolation_knowledge.py
+
+**PASS local** — Shared edits and deletes returned 403. Another user's note returned 404. Bulk deletion removed only Alice's note. An administrator could delete both shared and owned rows.
+
+### service_accounts.py
+
+**PASS local** — Issued a temporary account, checked default scopes, read configuration and confirmed 403 on management. Revocation returned 204 and subsequent use returned 401.
+
+### declared_service_accounts.py
+
+**PASS local** — Issued a named worker token, ran and polled the local workflow as sa:docs-sync-worker and confirmed rejection after revocation.
+
+### declared_service_accounts_server.py
+
+**PASS local** — Verified the missing-key guard, then used a synthetic administrator and isolated SQLite. Issue, run, revoke and rejection passed over HTTP. The UI and PostgreSQL paths were not exercised.
+
+### workos_byot.py
+
+**PASS local** — A synthetic JWKS and matching token allowed agent discovery. Wrong issuer and audience returned 401. Missing permissions returned 403 even with a separate scopes claim. No WorkOS tenant or live tokens were used.
+
+### workflow_scopes.py (2026-12-24)
+
+**PASS local** — Ran `.venv/bin/pytest -q libs/agno/tests/integration/os/test_rbac_enforcement.py` against the actual app in a temporary directory. The 11 original route checks passed. The documented curl requests ran twice against an isolated loopback server. Both attempts returned 200 for listing, 403 for the reader and the formatted release note for the runner. No model calls.
+
+## Earlier checks
+
 Last updated: 2026-11-24
 
 Added `multiple_verification_keys.py` for several comma-separated keys in
@@ -255,5 +351,25 @@ after a server restart. Anonymous requests and reuse after revocation returned
 **Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` on fresh temporary SQLite storage after separating initial provisioning from upgrades.
 
 **Result:** The deployment hook issued a credential, started and read a private workflow run, and rejected the revoked credential.
+
+---
+
+### workflow_scopes.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare workflow discovery and execution with local development tokens.
+
+**Result:** The reader could list workflows but received 403 on execution. The runner received a formatted note from the local step. No model calls. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### jwt_claims.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Read the profile endpoint with and without a local development token.
+
+**Result:** An anonymous request received 401. Verified sample claims placed the name in dependencies and organization in session state. Verified with the development and demo interpreters with external connections blocked.
 
 ---

@@ -1,30 +1,15 @@
-"""
-Gemini Interactions - Document Processing
-==========================================
-
-Example showing document (PDF) processing with the Interactions API.
-Supports documents from URLs, local files, and raw bytes.
-"""
+"""Summarize a paper from its PDF URL in a Gemini interaction."""
 
 from agno.agent import Agent
 from agno.media import File
 from agno.models.google import GeminiInteractions
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=GeminiInteractions(id="gemini-3.7-flash"),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Document from URL ---
-    agent.print_response(
+    agent = Agent(
+        model=GeminiInteractions(id="gemini-3.7-flash"),
+    )
+
+    result = agent.run(
         "Summarize this document.",
         files=[
             File(
@@ -33,3 +18,5 @@ if __name__ == "__main__":
             )
         ],
     )
+    result.raise_for_status()
+    print(result.content)

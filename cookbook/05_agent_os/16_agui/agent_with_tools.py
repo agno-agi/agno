@@ -13,14 +13,9 @@ Try: POST "Check the weather in London" or supply change_background to /tools/ag
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.agui import AGUI
 from agno.tools import tool
-
-# ---------------------------------------------------------------------------
-# Create Backend Tool and AG-UI Agent
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 
 @tool
@@ -51,39 +46,39 @@ def get_weather(location: str) -> dict:
     )
 
 
-db = SqliteDb(
-    id="agui-tools-db",
-    db_file="tmp/agui_tools.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.agui import AGUI
 
-tools_agent = Agent(
-    id="agui-tools-agent",
-    name="AG-UI Tools Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    tools=[get_weather],
-    instructions=[
-        "Use get_weather for weather questions.",
-        (
-            "A connected frontend may provide a change_background tool. "
-            "When it is available and the user asks for a background change, "
-            "call it with a CSS color or gradient."
-        ),
-        "Briefly summarize completed tool work.",
-    ],
-)
+    db = SqliteDb(
+        id="agui-tools-db",
+        db_file="tmp/agui_tools.db",
+    )
 
-agent_os = AgentOS(
-    id="agui-tools-os",
-    description="AG-UI with server tools and request-scoped frontend tools.",
-    agents=[tools_agent],
-    interfaces=[AGUI(agent=tools_agent, prefix="/tools")],
-)
-app = agent_os.get_app()
+    tools_agent = Agent(
+        id="agui-tools-agent",
+        name="AG-UI Tools Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[get_weather],
+        instructions="""\
+Use get_weather for questions about the sample weather data.
+If the frontend offers change_background and the user requests a change,
+call it with a CSS color or gradient.
+Briefly summarize the completed work.
+""",
+    )
 
-# ---------------------------------------------------------------------------
-# Run Tools Server
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="agui-tools-os",
+        description="AG-UI with server tools and request-scoped frontend tools.",
+        agents=[tools_agent],
+        interfaces=[AGUI(agent=tools_agent, prefix="/tools")],
+    )
+
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

@@ -1,29 +1,17 @@
-"""
-Moonshot Tool Use
-=================
-
-Cookbook example for `moonshot/tool_use.py`.
-"""
+"""Search the web with Kimi K3 and cite dated results."""
 
 from agno.agent import Agent
-from agno.models.moonshot import MoonShot
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=MoonShot(id="kimi-k3"),
-    markdown=True,
-    tools=[WebSearchTools()],
-)
-
-agent.print_response("What is happening in France?", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.moonshot import MoonShot
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=MoonShot(id="kimi-k3", reasoning_effort="low"),
+        tools=[WebSearchTools(include_tools=["web_search"])],
+        add_datetime_to_context=True,
+    )
+    agent.print_response(
+        "Search the web for two recent headlines from France. Include dates and sources.",
+        stream=True,
+    )

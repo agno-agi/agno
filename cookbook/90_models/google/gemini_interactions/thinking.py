@@ -1,40 +1,30 @@
-"""
-Gemini Interactions - Thinking
-===============================
-
-Example showing thinking/reasoning with the Gemini Interactions API.
-"""
+"""Set a high thinking level for a Gemini interaction."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.google import GeminiInteractions
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=GeminiInteractions(
-        id="gemini-3.7-flash",
-        thinking_level="high",
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response(
-        "Solve: If a train travels at 60 mph for 2.5 hours, then at 80 mph for 1.5 hours, what is the total distance and average speed?"
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async-stream",
+        action="store_true",
+        help="Stream an alternative question with the async client.",
     )
+    args = parser.parse_args()
 
-    # --- Streaming ---
-    asyncio.run(
-        agent.aprint_response(
-            "Explain why the sum of angles in a triangle is always 180 degrees.",
-            stream=True,
-        )
+    agent = Agent(
+        model=GeminiInteractions(id="gemini-3.7-flash", thinking_level="high")
     )
+    prompt = (
+        "Why do the interior angles of a Euclidean triangle sum to 180 degrees?"
+        if args.async_stream
+        else "A train travels at 60 mph for 2.5 hours, then at 80 mph for 1.5 hours. "
+        "What are the total distance and average speed?"
+    )
+    if args.async_stream:
+        asyncio.run(agent.aprint_response(prompt, stream=True))
+    else:
+        agent.print_response(prompt)

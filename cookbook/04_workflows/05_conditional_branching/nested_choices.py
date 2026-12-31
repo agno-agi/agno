@@ -1,63 +1,45 @@
-"""
-Nested Choices
-==============
+"""Choose a short reply or a sequence that calculates and formats a delivery estimate."""
 
-Demonstrates nested lists in router choices, which are converted into sequential `Steps` containers.
-"""
-
-from typing import List, Union
-
-from agno.agent.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-step_a = Agent(
-    name="step_a", model=OpenAIChat(id="gpt-5.6-luna"), instructions="Step A"
-)
-step_b = Agent(
-    name="step_b", model=OpenAIChat(id="gpt-5.6-luna"), instructions="Step B"
-)
-step_c = Agent(
-    name="step_c", model=OpenAIChat(id="gpt-5.6-luna"), instructions="Step C"
-)
+from agno.workflow import Router, Step, StepInput, StepOutput, Steps, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Router Selector
-# ---------------------------------------------------------------------------
-def nested_selector(
-    step_input: StepInput,
-    step_choices: list,
-) -> Union[str, Step, List[Step]]:
-    user_input = step_input.input.lower()
-
-    if "single" in user_input:
-        return step_choices[0]
-    return step_choices[1]
+def pickup(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Your order is ready for pickup.")
 
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
+def estimate(step_input: StepInput) -> StepOutput:
+    days = 1 if "express" in str(step_input.input).lower() else 3
+    print("Estimated business days", days)
+    return StepOutput(content=str(days))
+
+
+def format_estimate(step_input: StepInput) -> StepOutput:
+    days = step_input.previous_step_content
+    unit = "day" if days == "1" else "days"
+    return StepOutput(content=f"Your order will arrive in {days} business {unit}.")
+
+
+def choose_delivery(step_input: StepInput, step_choices: list) -> Step | Steps:
+    # The router wraps the nested list in a single Steps object.
+    collect, deliver = step_choices
+    if "pickup" in str(step_input.input).lower():
+        return collect
+    return deliver
+
+
 workflow = Workflow(
-    name="Nested Choices Routing",
+    name="Order updates",
     steps=[
         Router(
-            name="Nested Router",
-            selector=nested_selector,
-            choices=[step_a, [step_b, step_c]],
-        ),
+            name="Choose delivery",
+            selector=choose_delivery,
+            choices=[pickup, [estimate, format_estimate]],
+        )
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    workflow.print_response("Run the sequence", stream=True)
+    for method in ("Pickup", "Standard delivery", "Express delivery"):
+        result = workflow.run(method)
+        result.raise_for_status()
+        print(method, result.content)

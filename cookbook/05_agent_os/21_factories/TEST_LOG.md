@@ -1,3 +1,120 @@
+## 24 December 2026 · Factory request examples
+
+## 28 December 2026 · Preview and resolve per-request settings
+
+**PASS** Ran agent_factory.py --preview for two names with no model key or SQLite file. Both environments exercised all seven SQLite examples through in-process HTTP with scripted model replies. Checked two tenants, draft handoff, input validation, guest refusal, role-specific tools, tier-specific reasoning and returning versus new users. Confirmed loopback startup and validated the two writing styles in durable_queue.py without PostgreSQL or a live worker.
+
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### agent_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/21_factories/agent_factory.py` from the repository root.
+
+**Result:** Posted the newsletter prompt as mira to the tenant-assistant route. The per-request agent returned a scripted answer. No live personalization check.
+
+---
+
+All eight entry points ran with the server launcher intercepted and model
+responses supplied locally. We exercised the real HTTP routes in process,
+with temporary SQLite databases for 01 to 07 and an isolated PostgreSQL 18
+container for 08. These checks did not measure model output quality.
+
+### agent_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the caller's name to configure the assistant.
+
+**Result:** Discovery and the run returned HTTP 200. The model received the caller's name.
+
+---
+
+### with_input_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** Submitted a validated skeptic configuration.
+
+**Result:** The model received the selected persona. See the separate live check below for the valid and invalid depth requests.
+
+---
+
+### with_jwt_rbac.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the server's signed tokens for all three roles.
+
+**Result:** Viewer and admin saw the document tool. Only admin saw the invitation preview. Guest returned 403 without invoking a model.
+
+---
+
+### tiered_model.py
+
+**Status:** PASS (offline)
+
+**Description:** Compared requests with the two signed tier tokens.
+
+**Result:** The standard request used low reasoning effort and enterprise used high.
+
+---
+
+### team_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the registered support team with a caller ID.
+
+**Result:** The team request completed with the caller's name in the instructions. Separate resolution tests checked membership. No live delegation was tested.
+
+---
+
+### workflow_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Submitted a draft to the content pipeline.
+
+**Result:** The workflow completed with two model invocations and the supplied tenant name in the writer instructions.
+
+---
+
+### async_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Called the sync and async endpoints in order for one user.
+
+**Result:** The SQLite lookup found the earlier session and the second model request included a returning-user greeting.
+
+---
+
+### durable_queue.py
+
+**Status:** PASS (offline)
+
+**Description:** Submitted a background job to the durable writer and polled its run ID and session ID.
+
+**Result:** HTTP 202 led to COMPLETED. The PostgreSQL-backed worker received the requested limerick style and stopped with the server.
+
+---
+
+## 24 December 2026
+
+### with_input_schema.py
+
+**Status:** PASS
+
+**Description:** Started `python cookbook/05_agent_os/21_factories/with_input_schema.py` on loopback with temporary SQLite. Checked health and schema discovery, then sent two multipart requests.
+
+**Result:** Depth 99 returned HTTP 400 with a validation error. Depth 2 returned HTTP 200 and two numbered points about where to put installation instructions. One live OpenAI request. The separate offline test confirmed that invalid input never invoked the factory.
+
+---
+
 # Test Log: 21_factories
 
 Tested on 2026-07-24 against Agno source commit
@@ -7,7 +124,7 @@ Each file was booted as a standalone server on port 7777 with the rewrite
 worktree on `PYTHONPATH`. Its `--demo` client then exercised discovery,
 resolution, and a live model-backed run or the lesson's documented error path.
 
-### 01_basic.py
+### agent_factory.py
 
 **Status:** PASS
 
@@ -24,7 +141,7 @@ component ID, inherited the factory database, and enabled event storage. Run
 
 ---
 
-### 02_with_input_schema.py
+### with_input_schema.py
 
 **Status:** PASS
 
@@ -40,7 +157,7 @@ skeptic configuration. Depth `99` returned HTTP 400 with
 
 ---
 
-### 03_with_jwt_rbac.py
+### with_jwt_rbac.py
 
 **Status:** PASS
 
@@ -56,7 +173,7 @@ raised `FactoryPermissionError` and returned HTTP 403 without reaching a model.
 
 ---
 
-### 04_tiered_model.py
+### tiered_model.py
 
 **Status:** PASS
 
@@ -71,7 +188,7 @@ enterprise resolved to `gpt-5.5` with high effort. Enterprise run
 
 ---
 
-### 05_team_factory.py
+### team_factory.py
 
 **Status:** PASS
 
@@ -87,7 +204,7 @@ duplicate-invoice diagnosis that retained tenant `acme`.
 
 ---
 
-### 06_workflow_factory.py
+### workflow_factory.py
 
 **Status:** PASS
 
@@ -103,7 +220,7 @@ edited launch update that retained tenant `acme`.
 
 ---
 
-### 07_async_factory.py
+### async_factory.py
 
 **Status:** PASS
 
@@ -119,7 +236,7 @@ callable as asynchronous. Runs `a4aab34a-0b85-4a5c-8ad4-1b319d87b9eb` and
 
 ---
 
-### 08_durable_queue.py
+### durable_queue.py
 
 **Status:** PASS
 
@@ -141,3 +258,23 @@ callable as asynchronous. Runs `a4aab34a-0b85-4a5c-8ad4-1b319d87b9eb` and
 - Targeted Ruff format and check, Python compilation, inventory parity, and
   `git diff --check` passed.
 - The legacy nested `factories/` curriculum was fully consumed or deleted.
+
+### agent_factory.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Call the registered agent for two sample users.
+
+**Result:** Each first prompt contained only the current caller's name. The local endpoint returned separate simulated replies. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### workflow_factory.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Call the two-step factory workflow for two sample users.
+
+**Result:** The two simulated drafts included the respective workspace names. Each editor received the corresponding draft and returned the expected final text. Verified with the development and demo interpreters with external connections blocked.
+
+---

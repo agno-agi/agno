@@ -1,50 +1,37 @@
-"""
-This example demonstrates how to use the OpenAITools to transcribe an audio file.
-"""
+"""Transcribe a local recording or create an illustration with OpenAITools."""
 
-import base64
+import argparse
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from agno.agent import Agent
-from agno.run.agent import RunOutput
 from agno.tools.openai import OpenAITools
-from agno.utils.media import download_file, save_base64_data
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-# Example 1: Transcription
-url = "https://agno-public.s3.amazonaws.com/demo_data/sample_conversation.wav"
-
-local_audio_path = Path("tmp/sample_conversation.wav")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print(f"Downloading file to local path: {local_audio_path}")
-    download_file(url, local_audio_path)
-
-    transcription_agent = Agent(
-        tools=[OpenAITools(transcription_model="gpt-4o-transcribe")],
-        markdown=True,
+    parser = argparse.ArgumentParser(description=__doc__)
+    task = parser.add_mutually_exclusive_group(required=True)
+    task.add_argument(
+        "--audio", type=Path, help="A short speech recording to send to OpenAI"
     )
-    transcription_agent.print_response(
-        f"Transcribe the audio file for this file: {local_audio_path}"
-    )
+    task.add_argument("--image", action="store_true", help="Generate one illustration")
+    args = parser.parse_args()
 
-    # Example 2: Image Generation
-    agent = Agent(
-        tools=[OpenAITools(image_model="gpt-image-2.6-flare")],
-        markdown=True,
-    )
-
-    response = agent.run("Generate an image of a sports car and tell me its color.")
-
-    if isinstance(response, RunOutput):
-        print("Agent response:", response.content)
-        if response.images:
-            image_base64 = base64.b64encode(response.images[0].content).decode("utf-8")
-            save_base64_data(image_base64, "tmp/sports_car.png")
+    if args.audio is not None:
+        if not args.audio.is_file():
+            parser.error("Choose an existing speech recording.")
+        tools = OpenAITools(
+            enable_image_generation=False, enable_speech_generation=False
+        )
+        transcript = tools.transcribe_audio(str(args.audio))
+        if not transcript or transcript.startswith("Failed to transcribe audio:"):
+            raise SystemExit(transcript or "No transcript returned.")
+        print(transcript)
+    else:
+        tools = OpenAITools(enable_transcription=False, enable_speech_generation=False)
+        result = tools.generate_image(
+            "A red bicycle leaning against a brick wall, in watercolor."
+        )
+        if not result.images or not result.images[0].content:
+            raise SystemExit(result.content or "No image returned.")
+        with NamedTemporaryFile(suffix=".png", delete=False) as output:
+            output.write(result.images[0].content)
+        print("Image saved to", output.name)

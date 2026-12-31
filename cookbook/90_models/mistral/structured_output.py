@@ -1,63 +1,47 @@
-"""
-Mistral Structured Output
-=========================
-
-Cookbook example for `mistral/structured_output.py`.
-"""
+"""Use a real landmark as the setting for a typed movie pitch."""
 
 import asyncio
-from typing import List
+from argparse import ArgumentParser
 
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.mistral import MistralChat
-from agno.tools.websearch import WebSearchTools
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="Describe the plot in three sentences.")
+    ending: str
 
 
-structured_output_agent = Agent(
-    model=MistralChat(
-        id="mistral-large-latest",
-    ),
-    tools=[WebSearchTools()],
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# Get the response in a variable
-structured_output_response: RunOutput = structured_output_agent.run("New York")
-pprint(structured_output_response.content)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Async ---
-    asyncio.run(
-        structured_output_agent.aprint_response(
-            "Find a cool movie idea about London and write it."
-        )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--model", default="mistral-large-latest", help="Mistral model ID"
     )
+    args = parser.parse_args()
+
+    from agno.models.mistral import MistralChat
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=MistralChat(id=args.model),
+        tools=[WebSearchTools(include_tools=["web_search"])],
+        output_schema=MovieScript,
+        instructions="""\
+Find a real landmark in the requested city.
+Use it as the setting for the movie pitch.
+""",
+    )
+    prompt = "Set a mystery in New York."
+    if args.use_async:
+        response = asyncio.run(agent.arun(prompt))
+    else:
+        response = agent.run(prompt)
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

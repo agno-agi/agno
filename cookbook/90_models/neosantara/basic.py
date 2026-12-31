@@ -1,38 +1,26 @@
-"""
-Neosantara Basic
-================
-
-Cookbook example for `neosantara/basic.py`.
-"""
+"""Write a short ghost story through Neosantara."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent
-from agno.models.neosantara import Neosantara
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Neosantara(id="grok-4.1-fast-non-reasoning"),
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.agent import Agent
+    from agno.models.neosantara import Neosantara
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    agent = Agent(
+        model=Neosantara(id="grok-4.1-fast-non-reasoning"),
+    )
+    prompt = "Write a two-sentence ghost story set in a library."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

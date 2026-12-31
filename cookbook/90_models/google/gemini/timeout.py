@@ -1,33 +1,21 @@
-"""
-Gemini Timeout
-==============
-
-Set a request timeout (in seconds) for the Gemini model.
-The timeout is converted to milliseconds and passed via http_options
-to the underlying genai.Client.
-"""
+"""Set a 30-second request timeout on the Google Gen AI client."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent with timeout
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash", timeout=30.0),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
+    agent = Agent(model=Gemini(id="gemini-3.7-flash", timeout=30.0))
+    prompt = "Write a two-sentence horror story."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt))
+    else:
+        agent.print_response(prompt)

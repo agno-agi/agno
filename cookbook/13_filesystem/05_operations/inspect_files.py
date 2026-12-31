@@ -1,15 +1,4 @@
-"""
-Operations - Inspect and Seed Files
-===================================
-An agent's files are reachable from any script. Point FileSystem at the same
-backend and you hold the same files the agent holds, so you can inspect, read
-and seed them with no Agent, model or server. (If the agent names a namespace,
-pass the same one here.)
-
-This example seeds records that a scheduled agent will dedupe against on its
-next run. That is how you backfill "already processed" state before a first
-launch.
-"""
+"""Inspect a sample store and seed the records a future run should skip."""
 
 from uuid import uuid4
 
@@ -17,17 +6,12 @@ from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
 from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Create FileSystem - the same backend and namespace the agent uses
-# ---------------------------------------------------------------------------
-DB_FILE = f"tmp/agent_fs_inspect_{uuid4().hex}.db"
-
-fs = FileSystem(SqliteDb(db_file=DB_FILE))
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    db_file = f"tmp/agent_fs_inspect_{uuid4().hex}.db"
+    print("SQLite file:", db_file)
+
+    fs = FileSystem(SqliteDb(db_file=db_file))
+
     # Stand in for a live agent's history (normally already in the table).
     fs.write("state/last-run.md", "2026-07-23: briefed 3 stories\n")
     fs.append("seen/2026-07-23.md", "acme-ships-vector-db\nmeridian-raises-b\n")

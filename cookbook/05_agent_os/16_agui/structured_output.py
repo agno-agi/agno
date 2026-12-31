@@ -1,25 +1,13 @@
-"""
-Stream Structured Output over AG-UI
-===================================
+"""Stream an original movie pitch using a Pydantic output schema."""
 
-Give an AG-UI agent a Pydantic output schema so the streamed response follows
-one predictable movie-pitch structure.
+import os
 
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/16_agui/structured_output.py
-Try: POST "Pitch a lunar mystery" to http://localhost:7777/structured-output/agui
-"""
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.agui import AGUI
+from fastapi import FastAPI
 from pydantic import BaseModel, Field
-
-# ---------------------------------------------------------------------------
-# Create Structured Agent
-# ---------------------------------------------------------------------------
 
 
 class MoviePitch(BaseModel):
@@ -30,31 +18,36 @@ class MoviePitch(BaseModel):
     storyline: str = Field(description="A three-sentence storyline.")
 
 
-db = SqliteDb(
-    id="agui-structured-output-db",
-    db_file="tmp/agui_structured_output.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.agui import AGUI
 
-script_writer = Agent(
-    id="agui-script-writer",
-    name="AG-UI Script Writer",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    output_schema=MoviePitch,
-    instructions="Turn each request into an original, internally consistent movie pitch.",
-)
+    db = SqliteDb(
+        id="agui-structured-output-db",
+        db_file="tmp/agui_structured_output.db",
+    )
 
-agent_os = AgentOS(
-    id="agui-structured-output-os",
-    description="AG-UI streaming a Pydantic-validated response.",
-    agents=[script_writer],
-    interfaces=[AGUI(agent=script_writer, prefix="/structured-output")],
-)
-app = agent_os.get_app()
+    script_writer = Agent(
+        id="agui-script-writer",
+        name="AG-UI Script Writer",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        output_schema=MoviePitch,
+        instructions="""\
+Create an original movie pitch that matches the request.
+Use the named characters in a three-sentence storyline.""",
+    )
 
-# ---------------------------------------------------------------------------
-# Run Structured Output Server
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        telemetry=False,
+        id="agui-structured-output-os",
+        description="AG-UI streaming a Pydantic-validated response.",
+        agents=[script_writer],
+        interfaces=[AGUI(agent=script_writer, prefix="/structured-output")],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY on the server.")
+    uvicorn.run(app(), host="127.0.0.1", port=7777)

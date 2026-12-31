@@ -1,29 +1,21 @@
-"""Code generation example with DeepSeek-Coder.
-Run vLLM model: vllm serve deepseek-ai/deepseek-coder-6.7b-instruct \
-        --dtype float32 \
-        --tool-call-parser pythonic
+"""Ask DeepSeek Coder on vLLM for a Python implementation of Fibonacci.
+
+Set VLLM_BASE_URL and VLLM_API_KEY for the server in this folder's README.
+The example prints the generated code without running it.
 """
 
-from agno.agent import Agent
-from agno.models.vllm import VLLM
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=VLLM(id="deepseek-ai/deepseek-coder-6.7b-instruct"),
-    description="You are an expert Python developer.",
-    markdown=True,
-)
-
-agent.print_response(
-    "Write a Python function that returns the nth Fibonacci number using dynamic programming."
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.vllm import VLLM
+
+    agent = Agent(
+        model=VLLM(id="deepseek-ai/deepseek-coder-6.7b-instruct"),
+        instructions="""\
+Use an iterative Python implementation with constant extra space.
+Include examples for zero, one and ten.
+""",
+    )
+    agent.print_response(
+        "Write a function that returns the nth Fibonacci number, starting with F(0) = 0.",
+        stream=True,
+    )

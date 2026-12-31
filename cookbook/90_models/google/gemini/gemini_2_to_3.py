@@ -1,53 +1,48 @@
-"""
-Async example using Gemini with tool calls.
+"""Share SQLite history between Gemini Flash and Pro.
+
+Install sqlalchemy. The temporary database keeps both turns in one session.
 """
 
 import asyncio
-from uuid import uuid4
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.sqlite.sqlite import SqliteDb
+from agno.db.sqlite import SqliteDb
 from agno.models.google import Gemini
-from agno.tools.websearch import WebSearchTools
+from agno.tools.calculator import CalculatorTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-session_id = str(uuid4())
+async def main() -> None:
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
+    ):
+        planner = Agent(
+            model=Gemini(id="gemini-3.7-flash"),
+            db=db,
+            session_id="workshop",
+            tools=[CalculatorTools()],
+            add_history_to_context=True,
+        )
 
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    db=SqliteDb(db_file="tmp/data.db"),
-    tools=[WebSearchTools()],
-    markdown=True,
-    add_history_to_context=True,
-)
+        await planner.aprint_response(
+            "Use the calculator. We have 14 tables with 6 seats each. How many seats is that?",
+            stream=True,
+        )
 
-asyncio.run(
-    agent.aprint_response(
-        "Whats the current news in France?", session_id=session_id, stream=True
-    )
-)
+        editor = Agent(
+            model=Gemini(id="gemini-3.1-pro-preview"),
+            db=db,
+            session_id="workshop",
+            add_history_to_context=True,
+        )
 
-# Create a new agent with Gemini 3 Pro and re-use the history from the previous session
-agent = Agent(
-    model=Gemini(id="gemini-3.1-pro-preview"),
-    db=SqliteDb(db_file="tmp/data.db"),
-    markdown=True,
-    add_history_to_context=True,
-)
-asyncio.run(
-    agent.aprint_response(
-        "Write a 2 sentence story the biggest news highlight in our conversation.",
-        session_id=session_id,
-        stream=True,
-    )
-)
+        await editor.aprint_response(
+            "Write an invitation mentioning our total seating capacity.",
+            stream=True,
+        )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    asyncio.run(main())

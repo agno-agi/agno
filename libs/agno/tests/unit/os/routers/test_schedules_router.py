@@ -335,6 +335,32 @@ class TestTriggerSchedule:
 
 
 class TestListScheduleRuns:
+    def test_history_pages_show_distinct_runs_newest_first(self, tmp_path, settings):
+        from contextlib import closing
+
+        from agno.db.schemas.scheduler import ScheduleRun
+        from agno.db.sqlite import SqliteDb
+
+        with closing(SqliteDb(db_file=str(tmp_path / "history.db"))) as db:
+            db.create_schedule(_make_schedule_dict())
+            for timestamp in (101, 102):
+                run = ScheduleRun(
+                    id=f"run-{timestamp}", schedule_id="sched-1", triggered_at=timestamp, created_at=timestamp
+                )
+                db.create_schedule_run(run.to_dict())
+
+            app = FastAPI()
+            app.include_router(get_schedule_router(os_db=db, settings=settings))
+            with TestClient(app) as client:
+                for page, expected in [(1, "run-102"), (2, "run-101")]:
+                    response = client.get("/schedules/sched-1/runs", params={"limit": 1, "page": page})
+                    assert response.status_code == 200
+                    body = response.json()
+                    assert [row["id"] for row in body["data"]] == [expected]
+                    assert body["meta"]["page"] == page
+                    assert body["meta"]["total_count"] == 2
+                    assert body["meta"]["total_pages"] == 2
+
     def test_list_runs(self, client, mock_db):
         now = int(time.time())
         runs = [

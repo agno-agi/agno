@@ -29,12 +29,15 @@ tools:
     kind: postgres-sql
     source: my-pg-source
     description: >-
-       Book a hotel by its ID. If the hotel is successfully booked, returns a NULL, raises an error if not.
+       Mark an unbooked sample hotel as booked. Return its ID only when a row changes.
     parameters:
       - name: hotel_id
         type: string
         description: The ID of the hotel to book.
-    statement: UPDATE hotels SET booked = B'1' WHERE id = $1;
+    statement: >-
+      UPDATE hotels SET booked = B'1'
+      WHERE id = CAST($1 AS INTEGER) AND booked = B'0'
+      RETURNING id;
   update-hotel:
     kind: postgres-sql
     source: my-pg-source
@@ -91,4 +94,3 @@ toolsets:
     - book-hotel
     - update-hotel
     - cancel-hotel
-

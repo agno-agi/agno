@@ -1,5 +1,73 @@
 # Test Log: 14_mcp
 
+## 28 December 2026 · Workflow questions and task approval
+
+**PASS** Ran the clients against in-process MCP servers with scripted model replies and network access blocked. The release workflow accepted a version and asked for deployment and restart approval on both legacy and auto protocols. Declining deployment cancelled the run before restart. For the report workflow, agent and team, the task client handled approval, refusal and cancellation. A second worker completed the queued tasks with temporary SQLite and an in-memory queue in place of PostgreSQL. All 185 focused MCP tests passed. No live model, deployment or PostgreSQL service was used.
+
+## 28 December 2026 · Look up a book, inspect an order and save a preference
+
+**PASS** Ran the in-memory book lookup and the local order client for A101 and A102. With no model key, the toolkit server card listed four memory operations without run_context. Posted a sample preference to add_memory and read it back with get_memories against temporary SQLite in both environments. Local protocol checks included confirmation, cancellation, stateless requests and task handling. OAuth provider sign-in, hosted inference and a live durable queue were outside this check.
+
+## 28 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### shared_tool_result.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/shared_tool_result.py` from the repository root.
+
+**Result:** The example imported silently and ran twice without a key. The in-memory FastMCP client received both the shelf number and a structured book. Looking up Almanac returned an MCP error. No model was invoked.
+
+---
+
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### toolkit_tools.py
+
+**Status:** PASS
+
+**Description:** Called the actual FastMCP server through an in-memory client using a temporary SQLite database.
+
+**Result:** The four advertised tools added, listed, updated and deleted a sample preference. Client-supplied run_context failed validation.
+
+---
+
+## Earlier checks
+
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/basic.py`. Start the local MCP server and request a simulated billing restart.
+
+**Result:** Both environments paused before tool execution with temporary SQLite and simulated model responses. After confirmation the real tool returned its simulation result to the model.
+
+---
+
+### mcp_client.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/mcp_client.py`. Connect to basic.py and repeat with `--cancel`.
+
+**Result:** FastMCP discovered the agent, continued one paused run, read one saved run and acknowledged cancellation on a fresh run in both environments. Five nonmatching confirmation inputs were refused.
+
+---
+
+### secure_mcp.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/secure_mcp.py`. Start the protected server, then repeat the command with `--client`.
+
+**Result:** In both environments the local server rejected the root key at MCP and an untrusted host. A temporary account saw six tools and received a full run with messages. Revocation succeeded after both the simulated answer and a forced client error. No live model requests.
+
+---
+
 Tested on 2026-07-24 against Agno source commit
 `a463d3be3563d30d11d32d4f0f9dc23ccefdb4d2`.
 `agents_as_tools.py` first tested LIVE on 2026-08-27 on the
@@ -570,5 +638,137 @@ An in-memory FastMCP client requested one known and one missing book.
 for the known book. The missing book returned the expected message with
 `is_error=True`. Repeated after the registration and schema validation fixes
 with the same outcome. No model calls were made.
+
+---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### secure_mcp.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py`
+
+**Description:** Connected the real FastMCP client and REST client to AgentOS with local ASGI transports and SQLite. Replaced the model with a scripted reply.
+
+**Result:** The key alone received 401 at /mcp. An untrusted host received 400. A temporary principal accessed six core tools and a full result. Revocation was verified in the account list after success and an injected failure. No listener opened.
+
+---
+
+### inspect_tools.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/14_mcp/inspect_tools.py` on loopback and through the local app in both environments.
+
+**Result:** The card listed order_id. A101 and A102 returned distinct results. An unknown order returned a friendly message. No external service or model was used. The framework tests cover malformed requests, tool errors and timeouts.
+
+---
+
+## AgentOS MCP servers, 25 December 2026
+
+Both development and demo Python passed clean imports, missing-key exits and pattern checks for the ten scripts below. Runtime checks used temporary data, in-memory FastMCP, synthetic model replies and in-process HTTP. The network, browser and subprocess guards stayed active. An initial startup check blocked a telemetry lookup before connection. The servers now disable AgentOS launch telemetry and both final replays passed without a blocked attempt. No live models, authentication flows or external services were used.
+
+The native environments use FastMCP 4.2.11 and 4.1.0 respectively. Only the task client replay in demo used separate temporary FastMCP and FastMCP Tasks 4.2.11 packages. The extension is absent in the unmodified demo environment.
+
+### agents_as_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/agents_as_tools.py` · Compared an agent published by ID with a renamed agent on the server card and in FastMCP.
+
+**Result:** Only `chief` and `deep_research` appeared. The renamed tool retained its title, behavior hints and `researcher` ID. A direct HTTP call returned the agent ID. Both tools reused history with the returned session ID.
+
+---
+
+### custom_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/custom_tools.py` · Called `ask_workspace` over the in-process HTTP route and from FastMCP.
+
+**Result:** The only visible input was `question`. The prompt included the two sample floors. Both paths returned the fixture answer. The annotations included the session write and external model.
+
+---
+
+### elicitation.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/elicitation.py` · Ran `elicitation_client.py` against a real in-memory AgentOS MCP server in both legacy and automatic modes.
+
+**Result:** Agents and teams accepted and rejected simulated restarts and handled three or zero replicas. The Operator was identified in the team prompts. A client without elicitation support received `PAUSED` in both modes.
+
+---
+
+### oauth_agno.py
+
+**Status:** PASS (static wiring, import and missing-key checks only)
+
+**Description:** `cookbook/05_agent_os/14_mcp/oauth_agno.py` · Checked Agno sign-in configuration and missing-key behavior.
+
+**Result:** The factory retains `AgentOSAuth.from_env()` on the OS with its synchronous database. No registered deployment, signing key or user was used.
+
+---
+
+### oauth_authkit.py
+
+**Status:** PASS (static wiring, import and missing-key checks only)
+
+**Description:** `cookbook/05_agent_os/14_mcp/oauth_authkit.py` · Checked AuthKit configuration and missing-key behavior.
+
+**Result:** The factory wires `AUTHKIT_DOMAIN` and `AGENTOS_URL` into `AuthKitProvider` and attaches it to the MCP server. Tenant, discovery and scope issuance were not exercised.
+
+---
+
+### oauth_builtin.py
+
+**Status:** PASS (static wiring, import and missing-key checks only)
+
+**Description:** `cookbook/05_agent_os/14_mcp/oauth_builtin.py` · Checked built-in authorization configuration and missing-key behavior.
+
+**Result:** The factory retains `AgentOSBuiltinAuth.from_env()` and its synchronous OS database. No secret, client registration, token or consent flow was used.
+
+---
+
+### server_identity.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/server_identity.py` · Read the server card and issued a legacy MCP initialize request in process.
+
+**Result:** Both reported Acme Support 1.4.0. Initialization also returned `support-agent` instructions and a transport session header. The agent call returned a completed fixture response.
+
+---
+
+### stateless.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/stateless.py` · Compared the legacy initialize header against the identity server and ran a follow-up.
+
+**Result:** No `Mcp-Session-Id` header was issued. The stored conversation still supplied its earlier message when the second call reused the Agno session ID.
+
+---
+
+### tasks.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/tasks.py` · Ran `tasks_client.py` with a report agent and a team via FastMCP Tasks.
+
+**Result:** Both returned task IDs, accepted and declined a simulated publication, and reached cancellation during a delayed model reply. The team’s approval named the Report Writer.
+
+---
+
+### tasks_durable.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/14_mcp/tasks_durable.py` · Started two application factories with a temporary SQLite run store and in-memory queue in place of PostgreSQL.
+
+**Result:** A missing `MCP_TASKS_DB_URL` stopped configuration. The first worker accepted an agent or team job, and the second claimed it. Polling reached `input_required` and approval reached `completed`. No PostgreSQL connection or process restart was tested.
 
 ---

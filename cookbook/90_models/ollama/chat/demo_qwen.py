@@ -1,31 +1,21 @@
-"""
-Ollama Demo Qwen
-================
+"""Use Qwen and Yahoo Finance to summarize the latest data for a stock."""
 
-Cookbook example for `ollama/chat/demo_qwen.py`.
-"""
-
-from agno.agent import Agent
-from agno.models.ollama import Ollama
-from agno.tools.yfinance import YFinanceTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Ollama(id="qwen3:8b"),
-    tools=[
-        YFinanceTools(),
-    ],
-    instructions="Use tables to display data.",
-)
-
-agent.print_response("Write a report on NVDA", stream=True, markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from os import getenv
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.ollama import Ollama
+    from agno.tools.yfinance import YFinanceTools
+
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
+    agent = Agent(
+        model=Ollama(host="http://localhost:11434", id="qwen3:8b"),
+        tools=[YFinanceTools(enable_stock_fundamentals=True)],
+        instructions="""\
+Look up the current quote and fundamentals using Yahoo Finance.
+Show both in a table and flag any missing values. Quotes may be delayed.
+""",
+    )
+    agent.print_response("What are the latest NVDA price and market cap?", stream=True)

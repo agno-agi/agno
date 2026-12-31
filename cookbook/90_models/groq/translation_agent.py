@@ -1,42 +1,40 @@
-"""
-Groq Translation Agent
-======================
+"""Translate a local recording into English with Groq and print the text."""
 
-Cookbook example for `groq/translation_agent.py`.
-"""
-
-import base64
+from argparse import ArgumentParser
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.models.groq import GroqTools
-from agno.utils.media import save_base64_data
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-path = "tmp/sample-fr.mp3"
-
-agent = Agent(
-    name="Groq Translation Agent",
-    model=OpenAIChat(id="gpt-5.2"),
-    tools=[GroqTools()],
-    cache_session=True,
-)
-
-response = agent.run(
-    f"Let's transcribe the audio file located at '{path}' and translate it to English. After that generate a new music audio file using the translated text."
-)
-
-if response and response.audio:
-    base64_audio = base64.b64encode(response.audio[0].content).decode("utf-8")
-    save_base64_data(base64_audio, Path("tmp/sample-en.mp3"))  # type: ignore
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.models.openai import OpenAIResponses
+from agno.tools import tool
 
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("recording", type=Path, help="Audio file to send to Groq")
+    recording = parser.parse_args().recording
+    if not recording.is_file():
+        parser.error("Choose an existing audio file.")
+
+    from agno.tools.models.groq import GroqTools
+
+    groq = GroqTools()
+
+    # Bind the recording here so the model cannot choose another file or URL.
+    @tool(stop_after_tool_call=True)
+    def translate_recording() -> str:
+        """Translate the selected recording into English."""
+        return groq.translate_audio(str(recording))
+
+    agent = Agent(
+        model=OpenAIResponses(id="gpt-6.1-terra", parallel_tool_calls=False),
+        tools=[translate_recording],
+        tool_choice="required",
+    )
+    run = agent.run("Translate my recording into English.")
+    run.raise_for_status()
+
+    if not run.tools or run.tools[0].tool_call_error:
+        raise RuntimeError("The translation tool did not complete.")
+    translation = run.tools[0].result
+    if not translation or translation.startswith("Failed to translate audio source"):
+        raise RuntimeError("Groq returned no translation.")
+    print(translation)

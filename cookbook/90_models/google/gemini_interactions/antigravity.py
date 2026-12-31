@@ -1,38 +1,18 @@
-"""
-Gemini Interactions - Antigravity agent
-========================================
-
-Run the Antigravity managed agent through the Gemini Interactions API.
-
-Antigravity is a general-purpose autonomous agent (Gemini 3.5 Flash) that can
-plan, run code, browse the web, and produce artifacts (PDFs, HTML, slides)
-inside a managed sandbox. The `environment` parameter selects the sandbox:
-
-  - "remote"        -> fresh remote Linux sandbox (default for new sessions)
-  - "env_<id>"      -> reuse a previously provisioned environment
-  - {dict}          -> full EnvironmentConfig (sources, network, etc.)
-
-Unlike Deep Research, Antigravity runs in the foreground (no background mode);
-the model still forces `store=True` so the interaction is retrievable.
-"""
+"""Run one stored Antigravity interaction in a new remote environment."""
 
 from agno.agent import Agent
 from agno.models.google import GeminiInteractions
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=GeminiInteractions(
-        agent="antigravity-preview-09-2026",
-        environment="remote",
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What is the capital of France?")
+    agent = Agent(
+        model=GeminiInteractions(
+            agent="antigravity-preview-09-2026",
+            environment="remote",
+        )
+    )
+    response = agent.run(
+        "Write a three-item packing list for a watercolor workshop. "
+        "Save it as packing.md in the remote workspace and show the list here."
+    )
+    response.raise_for_status()
+    print(response.content)

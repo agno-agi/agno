@@ -1,29 +1,16 @@
-"""
-Synthorai Tool Use
-==================
-
-Cookbook example for `synthorai/tool_use.py`.
-"""
-
-from agno.agent import Agent
-from agno.models.synthorai import Synthorai
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Synthorai(id="claude-opus-5"),
-    markdown=True,
-    tools=[WebSearchTools()],
-)
-
-agent.print_response("What is happening in France?", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+"""Use Synthorai and web search to find recent news from France."""
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.synthorai import Synthorai
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=Synthorai(id="claude-opus-5"),
+        tools=[WebSearchTools(enable_search=False, fixed_max_results=5, timelimit="w")],
+    )
+
+    agent.print_response(
+        "Find two news reports from France this week. Give each date, source URL and a one-sentence summary.",
+        stream=True,
+    )

@@ -1,42 +1,25 @@
-"""
-Inception Basic
-===============
-
-Cookbook example for `inception/basic.py`.
-
-Get an API key:
-1. Create an account at https://platform.inceptionlabs.ai/
-2. Create a key under Dashboard -> API Keys
-3. export INCEPTION_API_KEY=***
-"""
+"""Write a two-sentence mystery with Inception Mercury 2."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.inception import Inception
+from agno.agent import Agent
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Inception(id="mercury-2"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--buffered", action="store_true", help="Wait for the complete answer."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.models.inception import Inception
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    agent = Agent(model=Inception(id="mercury-2"))
+    question = "Write a two-sentence mystery set on a deserted island."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=not args.buffered))
+    else:
+        agent.print_response(question, stream=not args.buffered)

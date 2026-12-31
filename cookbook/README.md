@@ -4,13 +4,14 @@ Hundreds of examples. Copy, paste, run.
 
 ## Where to Start
 
-**New to Agno?** Start with [00_quickstart](./00_quickstart) — it walks you through the fundamentals, with each cookbook building on the last.
+**New to Agno?** [Build a stock research desk](./00_quickstart) in eight examples. Start with a [single agent](./00_quickstart/agent.py) and finish by serving the agents, team and workflow together.
 
-**Want to see something real?** Jump to [01_demo](./01_demo) — advanced use cases. Run the examples, break them, learn from them.
+**Want to build a complete app?** Browse [01_examples](./01_examples).
+Try the [metrics desk](./01_examples/metrics_desk), give an agent
+[project notes](./01_examples/second_brain), share a
+[decision log](./01_examples/team_brain) or build a [wiki](./01_examples/wiki).
 
-**Want to build something complete?** Browse [examples](./examples) — small products you can run and point your AI apps at. Two files per folder: one builds the agent and serves it, `test.py` drives it from the command line.
-
-**Want to explore a particular topic?** Find your use case below.
+**Following a guide?** Find the [runnable documentation examples](./99_docs) or look up a page in the [example index](./99_docs/INDEX.md).
 
 ---
 
@@ -28,36 +29,45 @@ Hundreds of examples. Copy, paste, run.
 ### I want to deploy and manage agents
 [05_agent_os](./05_agent_os) — Deploy to web APIs, Slack, WhatsApp, and more. The control plane for your agent systems.
 
+### I want to run work through Super Agent
+[07_super_agent](./07_super_agent) — Discover agents, delegate a slow investigation and get notified when it finishes.
+
+### I want to manage ongoing work
+[08_company_os](./08_company_os) — Give AgentOS a Goal, manage a Project and review release notes on demand.
+
 ---
 
 ## Deep Dives
 
 ### Storage
-[06_storage](./06_storage) — Give your agents persistent storage. Postgres and SQLite recommended. Also supports DynamoDB, Firestore, MongoDB, Redis, SingleStore, SurrealDB, Valkey, and more.
+[10_storage](./10_storage) — Give your agents persistent storage. Postgres and SQLite recommended. Also supports DynamoDB, Firestore, MongoDB, Redis, SingleStore, SurrealDB, Valkey, and more.
 
 ### Knowledge & RAG
-[07_knowledge](./07_knowledge) — Give your agents information to search at runtime. Covers chunking strategies (semantic, recursive, agentic), embedders, vector databases, hybrid search, and loading from URLs, S3, GCS, YouTube, PDFs, and more.
+[11_knowledge](./11_knowledge) — Give your agents information to search at runtime. Covers chunking strategies (semantic, recursive, agentic), embedders, vector databases, hybrid search, and loading from URLs, S3, GCS, YouTube, PDFs, and more.
 
 ### Learning
-[08_learning](./08_learning) — Unified learning system for agents. Decision logging, preference tracking, and continuous improvement.
+[15_learning](./15_learning) — Unified learning system for agents. Decision logging, preference tracking, and continuous improvement.
 
 ### Evals
-[09_evals](./09_evals) — Measure what matters: accuracy (LLM-as-judge), performance (latency, memory), reliability (expected tool calls), and agent-as-judge patterns.
+[20_evals](./20_evals) — Measure accuracy, latency, memory use and tool calls. Compare agents on the same tasks and inspect individual scores.
 
 ### Reasoning
-[10_reasoning](./10_reasoning) — Make agents think before they act. Three approaches:
-- **Reasoning models** — Use models pre-trained for reasoning (o1, o3, etc.)
-- **Reasoning tools** — Give the agent tools that enable reasoning (think, analyze)
-- **Reasoning harness** — Set `reasoning_model` for chain-of-thought with a separate thinking model
+[16_reasoning](./16_reasoning) — Start with a river crossing puzzle. Explore reasoning tools, adjust model settings or use a separate reasoning model.
 
 ### Memory
-[11_memory](./11_memory) — Agents that remember. Store insights and facts about users across conversations for personalized responses.
+[14_memory](./14_memory) — Agents that remember. Store insights and facts about users across conversations for personalized responses.
 
 ### Context
 [12_context](./12_context) — Plug an external source into an agent as a natural-language tool. Local directories, project workspaces, the web via Exa, databases, Slack, Google Drive, and MCP servers, all behind one `ContextProvider` API.
 
 ### FileSystem
 [13_filesystem](./13_filesystem) — Give your agent a durable, private filesystem for its own working state: records of what it has processed, decisions, progress checkpoints. Database-backed by default, local disk optional.
+
+### Skills
+[17_skills](./17_skills) — Load a code review skill into an agent or a team, then try its reference files and scripts.
+
+### Code Mode
+[18_code_mode](./18_code_mode) — Run fixed Python cells, call tools from a kernel and save session variables. Start with the example that needs no model.
 
 ### Models
 [90_models](./90_models) — 40+ model providers. Gemini, Claude, GPT, Llama, Mistral, DeepSeek, Groq, Ollama, vLLM — if it exists, we probably support it.
@@ -66,35 +76,38 @@ Hundreds of examples. Copy, paste, run.
 [91_tools](./91_tools) — Extend what agents can do. Web search, SQL, email, APIs, MCP, Discord, Slack, Docker, and custom tools with the `@tool` decorator.
 
 ### Components as Config
-[93_components](./93_components) — Save agents, teams and workflows to a database and load them back, so a running system can be versioned, shared and restored.
+[34_components](./05_agent_os/34_components) — Save agents, teams and workflows to a database and load them back, so a running system can be versioned, shared and restored.
 
 ### Environments
-[environments](./environments) — Verification and dataset generation. Run an agent K times against hard tasks, score every attempt, read the pass-rate grid, and export the passing trajectories as a fine-tuning dataset.
+[22_environments](./22_environments) — Verification and dataset generation. Run an agent K times against hard tasks, score every attempt, read the pass-rate grid, and export the passing trajectories as a fine-tuning dataset.
 
 ### Data Labeling
-[data_labeling](./data_labeling) — Agents for labeling, classification, and synthetic data generation, from single-label prompts to juries and DPO pair generation.
+[23_data_labeling](./23_data_labeling) — [Review saved labels](./23_data_labeling/00_quickstart/), classify text and media, compare votes and prepare training data.
 
-### Harnesses and Other Frameworks
-[frameworks](./frameworks) — Run Claude, Codex, LangGraph, DSPy and Antigravity through Agno and AgentOS. Each integration keeps its starting examples, advanced patterns and test results together.
+### Coding agents
+[06_coding_agents](./06_coding_agents) — Use Claude, Codex or Antigravity to review a sample project. Then try coding agents in teams, workflows and AgentOS.
+
+### Other frameworks
+[93_frameworks](./93_frameworks) — Replay a local LangGraph checkpoint, run a DSPy program or compare coding agents through AgentOS.
 
 ### Integrations
-[integrations](./integrations) — Partner integrations. [Parallel](https://parallel.ai) for web-scale search, extraction, and deep research; SurrealDB for agent memory.
+[92_integrations](./92_integrations) — Store memories in SurrealDB, research with Parallel, answer Discord messages, evaluate a conversation with Scenario or preview a run receipt with AgentSystems Notary.
 
 ### Gemini 3
-[gemini_3](./gemini_3) — The same progressive build as the quickstart, on Google Gemini end to end.
+[Gemini 3](./90_models/google/gemini_3) — Start with a streaming response and build up to an AgentOS with Gemini agents.
 
 ### Observability
-[observability](./observability) — Trace and monitor agents, teams, and workflows: Langfuse, Arize Phoenix, AgentOps, LangSmith, MLflow, Weave, Logfire, and more (via OpenInference, OpenLIT, and autolog).
+[24_observability](./24_observability) — [Inspect a workflow trace](./24_observability/00_quickstart/) in temporary SQLite, then trace agents, teams and workflows with your chosen provider.
 
 ### Performance
-[performance](./performance) — The canonical framework-overhead benchmark suite: instantiation, run loop, cold imports and memory footprint, measured with in-process mock models (no network, no keys), plus cross-framework comparisons (LangGraph, PydanticAI, CrewAI) and an HTML report generator. For `PerformanceEval` API examples see [09_evals](./09_evals).
+Use [PerformanceEval](./20_evals/07_performance/) to measure an agent. The [framework benchmarks](../benchmarks/agno/) track import time, construction, run overhead and memory with local models that return fixed responses.
 
 ## Quality Standard
 
-Every folder of runnable examples carries a `TEST_LOG.md` recording what was run and what
-came back, and every example file opens with a docstring saying what it is and how to run it.
-Add a `README.md` where a folder needs more than its files can say: prerequisites, a service
-to start, an ordering to follow. Conventions live in [STYLE_GUIDE.md](./STYLE_GUIDE.md).
+Start with the [five reference examples](./STYLE_GUIDE.md#start-with-a-working-example).
+Open each script with a short docstring explaining what the reader will do. Include
+prerequisites, a command to run, the expected result and one variation in the folder's
+`README.md`. Record what you ran and what you observed in `TEST_LOG.md`.
 
 Check cookbook Python structure pattern:
 
@@ -102,17 +115,18 @@ Check cookbook Python structure pattern:
 python3 cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/00_quickstart
 ```
 
-Run a folder of cookbooks non-interactively (uses `.venvs/demo/bin/python` unless you pass `--python-bin`):
+Preview the reviewed examples in a folder before you run them. The runner skips
+unlisted scripts and excludes paid model calls from the default batch.
 
 ```bash
-python3 cookbook/scripts/cookbook_runner.py cookbook/00_quickstart
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --dry-run
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --batch --json-report .context/cookbook-run.json
 ```
 
-Write machine-readable run report:
-
-```bash
-python3 cookbook/scripts/cookbook_runner.py cookbook/00_quickstart --json-report .context/cookbook-run.json
-```
+Add `--include-models` to both commands to include reviewed model examples.
+Running a specific Python file bypasses the batch list. Check the folder README
+for prerequisites and side effects. See the [runner guide](./scripts/README.md)
+for selection rules and test reports.
 
 ---
 

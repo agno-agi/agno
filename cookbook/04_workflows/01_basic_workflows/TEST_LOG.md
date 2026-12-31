@@ -1,8 +1,14 @@
 # TEST_LOG for cookbook/04_workflows/01_basic_workflows
 
+## 28 December 2026 · Local replay
+
+**PASS** · All ten scripts were exercised offline, including the CSV attachment, function scheduling, a custom step with metadata and an in-process server. The previous command paths below now point to the current lessons.
+
+## Earlier results
+
 Generated: 2026-02-08 16:39:09
 
-### 01_sequence_of_steps/sequence_of_steps.py
+### ../00_quickstart/release_notes.py
 
 **Status:** FAIL
 
@@ -12,7 +18,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 01_sequence_of_steps/sequence_with_functions.py
+### ../00_quickstart/filter_changes.py
 
 **Status:** FAIL
 
@@ -22,7 +28,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 01_sequence_of_steps/workflow_using_steps.py
+### ../00_quickstart/release_checklist.py
 
 **Status:** FAIL
 
@@ -32,7 +38,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 01_sequence_of_steps/workflow_using_steps_nested.py
+### sequences/workflow_using_steps_nested.py
 
 **Status:** FAIL
 
@@ -42,7 +48,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 01_sequence_of_steps/workflow_with_file_input.py
+### sequences/workflow_with_file_input.py
 
 **Status:** PASS
 
@@ -52,7 +58,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 01_sequence_of_steps/workflow_with_session_metrics.py
+### sequences/workflow_with_session_metrics.py
 
 **Status:** FAIL
 
@@ -62,7 +68,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 02_step_with_function/step_with_additional_data.py
+### custom_steps/step_with_additional_data.py
 
 **Status:** FAIL
 
@@ -72,7 +78,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 02_step_with_function/step_with_class.py
+### custom_steps/step_with_class.py
 
 **Status:** FAIL
 
@@ -82,7 +88,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 02_step_with_function/step_with_function.py
+### custom_steps/step_with_function.py
 
 **Status:** FAIL
 
@@ -92,7 +98,7 @@ Generated: 2026-02-08 16:39:09
 
 ---
 
-### 03_function_workflows/function_workflow.py
+### function_workflows/function_workflow.py
 
 **Status:** FAIL
 

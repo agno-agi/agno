@@ -1,48 +1,38 @@
-"""
-Openai Deep Research Agent
-==========================
+"""Request a sourced report with a budget of one built-in tool call."""
 
-Cookbook example for `openai/responses/deep_research_agent.py`.
-"""
-
-from textwrap import dedent
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIResponses(id="o4-mini-deep-research", max_tool_calls=1),
-    instructions=dedent("""
-        You are an expert research analyst with access to advanced research tools.
-
-        When you are given a schema to use, pass it to the research tool as output_schema parameter to research tool.
-
-        The research tool has two parameters:
-        - instructions (str): The research topic/question
-        - output_schema (dict, optional): A JSON schema for structured output
-    """),
-)
-
-agent.print_response(
-    """Research the economic impact of semaglutide on global healthcare systems.
-    Do:
-    - Include specific figures, trends, statistics, and measurable outcomes.
-    - Prioritize reliable, up-to-date sources: peer-reviewed research, health
-      organizations (e.g., WHO, CDC), regulatory agencies, or pharmaceutical
-      earnings reports.
-    - Include inline citations and return all source metadata.
-
-    Be analytical, avoid generalities, and ensure that each section supports
-    data-backed reasoning that could inform healthcare policy or financial modeling."""
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model",
+        default="gpt-6.1-terra",
+        help="A Responses model with web search access.",
+    )
+    model_id = parser.parse_args().model
+
+    # Agno supplies web_search_preview automatically for deep-research models.
+    tools = None if "deep-research" in model_id else [{"type": "web_search"}]
+    agent = Agent(
+        model=OpenAIResponses(id=model_id, max_tool_calls=1),
+        tools=tools,
+        instructions="""\
+Research the topic using the available web search tool.
+Cite each figure and state where reliable data is unavailable.
+""",
+    )
+
+    result = agent.run(
+        "Research weekday ridership on the London Underground in 2023. "
+        "Give the measurement period and cite Transport for London."
+    )
+    result.raise_for_status()
+    print(result.content)
+    if result.citations and result.citations.urls:
+        for source in result.citations.urls:
+            print(source.title, source.url)
+    else:
+        print("No web citations were returned.")

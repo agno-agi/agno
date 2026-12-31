@@ -1,49 +1,32 @@
-"""
-Agent with Antigravity tools
+"""Preview a fixed research task before sending it to Antigravity."""
 
-This example shows how to use Agno's integration with Google's Gemini Agents API
-(Antigravity) as a tool. The Agno agent's brain (Gemini, here) decides when to
-delegate a sub-task to a managed Antigravity sandbox, which runs an autonomous
-loop with web search, code execution, and file I/O built in.
-
-The sandbox persists across calls within the same Agno session, so subsequent
-calls can build on prior files and state.
-
-1. Get a Gemini API key enrolled in the Agents API EAP.
-2. Set the API key as an environment variable:
-    export GEMINI_API_KEY=<your_api_key>
-3. Install the dependencies:
-    uv pip install agno google-genai
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.google import Gemini
 from agno.tools.antigravity import AntigravityTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    name="Research Assistant with Antigravity tools",
-    model=Gemini(id="gemini-2.5-pro"),
-    tools=[AntigravityTools()],
-    markdown=True,
-    instructions=[
-        "You have access to a managed Antigravity sandbox with web search, code execution, and file I/O.",
-        "When the user asks for something that benefits from those capabilities — multi-step research, "
-        "analysing a repo, generating files, or running code you cannot run locally — delegate the work "
-        "to the sandbox via the run_antigravity_task tool.",
-        "Otherwise, answer directly without invoking the tool.",
-        "The sandbox persists across calls in the same session, so follow-up tasks can build on prior state.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Use the Antigravity sandbox to find the latest stable Python release "
-        "and summarize what changed in it."
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run", action="store_true", help="Start a billable hosted task"
     )
+    args = parser.parse_args()
+
+    task = (
+        "Consult the release notes on docs.python.org for Python 3.13. "
+        "Summarize two changes and cite the source. Do not run code or write files."
+    )
+    print(task)
+    if args.run:
+        delegate = AntigravityTools(include_tools=["run_antigravity_task"])
+        agent = Agent(session_state={})
+        answer = delegate.run_antigravity_task(agent=agent, task=task)
+        if not agent.session_state or not agent.session_state.get("antigravity_env_id"):
+            raise RuntimeError("No workspace returned. Check Managed Agents access.")
+        if not answer.strip() or answer.lstrip().startswith("{"):
+            raise RuntimeError("The hosted agent returned no plain-text summary.")
+        print(answer)
+    else:
+        print(
+            "Preview only. Add --run to start a remote workspace and delegate this task."
+        )

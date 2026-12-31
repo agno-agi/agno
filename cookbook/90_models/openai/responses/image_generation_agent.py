@@ -1,44 +1,33 @@
-"""Example: Using the OpenAITools Toolkit for Image Generation
+"""Use the OpenAI image tool to save an original illustration."""
 
-This script demonstrates how to use the `OpenAITools` toolkit, which includes a tool for generating images using OpenAI's GPT Image models within an Agno Agent.
-
-Example prompts to try:
-- "Create a surreal painting of a floating city in the clouds at sunset"
-- "Generate a photorealistic image of a cozy coffee shop interior"
-- "Design a cute cartoon mascot for a tech startup"
-- "Create an artistic portrait of a cyberpunk samurai"
-
-Run `uv pip install openai agno` to install the necessary dependencies.
-"""
-
-import base64
+from mimetypes import guess_extension
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 from agno.tools.openai import OpenAITools
-from agno.utils.media import save_base64_data
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[OpenAITools(image_model="gpt-image-2.6-flare")],
-    markdown=True,
-)
-
-response = agent.run(
-    "Generate a photorealistic image of a cozy coffee shop interior",
-)
-
-if response.images and response.images[0].content:
-    image_base64 = base64.b64encode(response.images[0].content).decode("utf-8")
-    save_base64_data(image_base64, "tmp/coffee_shop.png")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=OpenAIResponses(id="gpt-6.1-terra", parallel_tool_calls=False),
+        tools=[
+            OpenAITools(
+                enable_transcription=False,
+                stop_after_tool_call_tools=["generate_image"],
+                enable_speech_generation=False,
+                image_model="gpt-image-2.6-flare",
+            )
+        ],
+        tool_choice="required",
+    )
+    response = agent.run(
+        "Generate a watercolor illustration of an empty coffee shop at sunrise."
+    )
+    response.raise_for_status()
+    if not response.images or not response.images[0].content:
+        raise RuntimeError(response.content or "The model returned no image.")
+
+    suffix = guess_extension(response.images[0].mime_type or "image/png") or ".bin"
+    with NamedTemporaryFile(prefix="agno-", suffix=suffix, delete=False) as output:
+        output.write(response.images[0].content)
+    print("Saved to", output.name)

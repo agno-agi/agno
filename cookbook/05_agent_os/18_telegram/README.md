@@ -15,10 +15,10 @@ media, bot commands, quoted replies, and prefix routing for multiple bots.
 
 ## Prerequisites
 
-Install the demo environment:
+For the two text examples, use an active virtual environment and install the dependencies.
 
 ```bash
-./scripts/demo_setup.sh
+uv pip install -U "agno[os,sqlite,telegram]" openai ddgs
 ```
 
 The Telegram interface requires the `agno[telegram]` extra. Its `telebot`
@@ -30,9 +30,18 @@ import is supplied by the `pyTelegramBotAPI` package.
 | `media.py` | `TELEGRAM_TOKEN`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ELEVEN_LABS_API_KEY` |
 | `multiple_instances.py` | `ASSISTANT_TELEGRAM_TOKEN`, `RESEARCH_TELEGRAM_TOKEN`, `OPENAI_API_KEY` |
 
-For local webhook testing, set `APP_ENV=development` to bypass Telegram's
-secret-token check. In production, set `TELEGRAM_WEBHOOK_SECRET_TOKEN` and
-register the same value as the webhook's `secret_token`.
+Set a private `TELEGRAM_WEBHOOK_SECRET_TOKEN` and register the same value
+as the webhook's `secret_token`. Keep `APP_ENV` unset or set it to production.
+All three servers stop at startup if this secret is missing or if
+development mode would skip verification. Each server posts real replies,
+registers commands and may incur model charges. Use sample data. Text
+sessions persist in `tmp/telegram_basic.db` or `tmp/telegram_multiple.db`.
+The research bot can send queries to a web search provider.
+
+The media example also needs the
+`agno[google,elevenlabs]` extras and `openai`. Messages and media can reach
+external providers, incur charges and persist in `tmp/telegram_media.db`.
+Use a dedicated test bot and sample content.
 
 ## Create and Connect a Bot
 
@@ -41,7 +50,7 @@ Create a bot with `@BotFather`, copy its token, and export it:
 ```bash
 export TELEGRAM_TOKEN="your-bot-token"
 export OPENAI_API_KEY="your-openai-key"
-export APP_ENV="development"
+export TELEGRAM_WEBHOOK_SECRET_TOKEN="$(openssl rand -hex 32)"
 ```
 
 Start the basic server:
@@ -50,13 +59,23 @@ Start the basic server:
 .venvs/demo/bin/python cookbook/05_agent_os/18_telegram/basic.py
 ```
 
-Telegram needs a public HTTPS callback. Expose port 7777 with a tunnel, then
-register the default webhook:
+Before connecting Telegram, check the server from another terminal.
+
+```bash
+curl -fsS http://127.0.0.1:7777/telegram/status
+curl -i -X POST http://127.0.0.1:7777/telegram/webhook -H 'Content-Type: application/json' -d '{}'
+```
+
+Expect 200 for status and 403 for the unsigned request. Neither command sends a chat message.
+
+Forward only `/telegram/webhook` to port 7777 through a public HTTPS proxy.
+Set `PUBLIC_URL` to its origin. In another terminal with the same credentials,
+register the callback. This replaces the test bot's current webhook.
 
 ```bash
 curl -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/setWebhook" \
-  -H "Content-Type: application/json" \
-  -d '{"url":"https://YOUR-PUBLIC-HOST/telegram/webhook"}'
+  --data-urlencode "url=$PUBLIC_URL/telegram/webhook" \
+  --data-urlencode "secret_token=$TELEGRAM_WEBHOOK_SECRET_TOKEN"
 ```
 
 The default interface mounts:
@@ -78,7 +97,11 @@ Start one standalone example at a time:
 .venvs/demo/bin/python cookbook/05_agent_os/18_telegram/multiple_instances.py
 ```
 
-Each file uses port 7777 and the webhook prefixes listed in this README.
+Each file listens on `127.0.0.1:7777`. Share only the webhook paths.
+Send “My project is Cedar” in a direct chat. Ask for the name in a second
+message. Send `/new` and repeat the question to compare sessions.
+When finished, remove the test webhook from each bot, close the HTTPS
+proxy and stop the server with Ctrl+C. Local data remains in `tmp/`.
 
 ## Streaming and Group Chats
 
@@ -128,23 +151,25 @@ interface.
 
 Images, audio, video, and files returned by the Agent are sent back to the
 chat automatically. `media.py` uses Gemini for inbound understanding,
-DALL-E for image generation, and ElevenLabs for speech and sound effects.
+OpenAI for image generation, and ElevenLabs for speech and sound effects.
+Try a sample photo and ask for a description. Stop the server with Ctrl+C
+when finished and remove the test webhook if you no longer need it.
 
 ## Multiple Bots and Prefixes
 
-Telegram stores one webhook URL per bot. To run `multiple_instances.py`
-honestly, create two bots and register each token against its own route:
+Telegram stores one webhook URL per bot. For `multiple_instances.py`,
+forward only the two webhook paths below and register each bot separately.
 
 ```bash
 curl -X POST \
   "https://api.telegram.org/bot${ASSISTANT_TELEGRAM_TOKEN}/setWebhook" \
-  -H "Content-Type: application/json" \
-  -d '{"url":"https://YOUR-PUBLIC-HOST/assistant/webhook"}'
+  --data-urlencode "url=$PUBLIC_URL/assistant/webhook" \
+  --data-urlencode "secret_token=$TELEGRAM_WEBHOOK_SECRET_TOKEN"
 
 curl -X POST \
   "https://api.telegram.org/bot${RESEARCH_TELEGRAM_TOKEN}/setWebhook" \
-  -H "Content-Type: application/json" \
-  -d '{"url":"https://YOUR-PUBLIC-HOST/research/webhook"}'
+  --data-urlencode "url=$PUBLIC_URL/research/webhook" \
+  --data-urlencode "secret_token=$TELEGRAM_WEBHOOK_SECRET_TOKEN"
 ```
 
 The mounted routes are:
@@ -154,6 +179,8 @@ The mounted routes are:
 | Assistant | `GET /assistant/status` | `POST /assistant/webhook` |
 | Research | `GET /research/status` | `POST /research/webhook` |
 
-The production webhook secret is global to this AgentOS process. Because it is
-chosen by the operator, both bot registrations can use the same
-`TELEGRAM_WEBHOOK_SECRET_TOKEN`.
+Use distinct bot tokens. Ask each bot the same question to compare the
+concise reply with the research answer. The bots have separate session IDs
+and update histories. Both paths use the same `TELEGRAM_WEBHOOK_SECRET_TOKEN`.
+Anyone with that secret can submit updates to either path. Use separate
+processes and different webhook secrets for different trust boundaries.

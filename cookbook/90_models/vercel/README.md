@@ -1,33 +1,7 @@
-# Vercel Cookbook
+# Vercel v0 Model API archive
 
-> Note: Fork and clone this repository if needed
+The [Vercel provider guide](https://docs.agno.com/models/providers/native/vercel/overview) marks the v0 Model API endpoint used by Agno's `V0` adapter as retired. The [v0 Platform API](https://v0.app/docs/api) has a different interface. Configuring a model ID or API key will not restore these examples.
 
-### 1. Create and activate a virtual environment
+The [historical scripts](../../99_docs/INDEX.md#historical-scripts) preserve the original basic, image, knowledge, retry, tool use and reasoning examples. Read them as reference material. The old knowledge example writes to a database on import.
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### Obtain a V0 API key
-
-- Go to [V0](https://v0.app)
-- Go to settings and obtain an API key
-
-### 2. Export your `V0_API_KEY`
-
-```shell
-export V0_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U agno
-```
-
-### 4. Run basic Agent
-
-```shell
-python cookbook/90_models/vercel/basic.py
-```
+To run an agent, start with [agent instructions](../../02_agents/00_quickstart/agent_with_instructions.py) or [reasoning tools](../../16_reasoning/00_quickstart/river_crossing.py). Both use OpenAI and can incur charges.

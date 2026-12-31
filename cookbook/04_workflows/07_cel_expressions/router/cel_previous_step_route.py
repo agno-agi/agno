@@ -1,90 +1,53 @@
-"""Router with CEL: route based on a named previous step's output.
-===============================================================
+"""Choose a support desk from the output of a named classifier."""
 
-Uses previous_step_outputs map to access the classifier step by name,
-then routes to the appropriate handler based on the classification.
+from agno.workflow import CEL_AVAILABLE, Router, Step, StepInput, StepOutput, Workflow
 
-Requirements:
-    pip install cel-python
-"""
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow import CEL_AVAILABLE, Step, Workflow
-from agno.workflow.router import Router
+def classify(step_input: StepInput) -> StepOutput:
+    ticket = str(step_input.input)
+    if "invoice" in ticket:
+        return StepOutput(content="BILLING")
+    if "API" in ticket:
+        return StepOutput(content="TECHNICAL")
+    return StepOutput(content="GENERAL")
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-if not CEL_AVAILABLE:
-    print("CEL is not available. Install with: pip install cel-python")
-    exit(1)
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-classifier = Agent(
-    name="Classifier",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions=(
-        "Classify the request into exactly one category. "
-        "Respond with only one word: BILLING, TECHNICAL, or GENERAL."
-    ),
-    markdown=False,
-)
+def billing(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Ask for the invoice number.")
 
-billing_agent = Agent(
-    name="Billing Support",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You handle billing inquiries. Help with invoices, payments, and subscriptions.",
-    markdown=True,
-)
 
-technical_agent = Agent(
-    name="Technical Support",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You handle technical issues. Help with debugging and configuration.",
-    markdown=True,
-)
+def technical(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Ask for a request ID.")
 
-general_agent = Agent(
-    name="General Support",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You handle general inquiries.",
-    markdown=True,
-)
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="CEL Previous Step Outputs Router",
-    steps=[
-        Step(name="Classify", agent=classifier),
-        Router(
-            name="Support Router",
-            # Access the classifier output by step name via previous_step_outputs map
-            selector=(
-                'previous_step_outputs.Classify.contains("BILLING") ? "Billing Support" : '
-                'previous_step_outputs.Classify.contains("TECHNICAL") ? "Technical Support" : '
-                '"General Support"'
-            ),
-            choices=[
-                Step(name="Billing Support", agent=billing_agent),
-                Step(name="Technical Support", agent=technical_agent),
-                Step(name="General Support", agent=general_agent),
-            ],
-        ),
-    ],
-)
+def general(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Check the support FAQ.")
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    print("--- Billing question ---")
-    workflow.print_response(input="I was charged twice on my last invoice.")
-    print()
+    if not CEL_AVAILABLE:
+        raise SystemExit("Install cel-python to run this example.")
 
-    print("--- Technical question ---")
-    workflow.print_response(input="My API keeps returning 503 errors.")
+    workflow = Workflow(
+        name="CEL Previous Step Outputs Router",
+        steps=[
+            Step(name="Classify", executor=classify),
+            Router(
+                name="Support desk",
+                selector=(
+                    'previous_step_outputs.Classify.contains("BILLING") ? "Billing" : '
+                    'previous_step_outputs.Classify.contains("TECHNICAL") ? "Technical" : "General"'
+                ),
+                choices=[
+                    Step(name="Billing", executor=billing),
+                    Step(name="Technical", executor=technical),
+                    Step(name="General", executor=general),
+                ],
+            ),
+        ],
+    )
+    for ticket in ("Duplicate invoice", "API unavailable", "Where is the manual?"):
+        print(ticket)
+        result = workflow.run(ticket)
+        result.raise_for_status()
+        print(result.content)

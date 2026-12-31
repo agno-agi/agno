@@ -1,36 +1,35 @@
-"""
-Agno Mcp
-=============================
-
-Demonstrates agno mcp.
-"""
+"""Ask Agno's documentation server how to reuse a conversation."""
 
 import asyncio
+import os
 
 from agno.agent import Agent
-from agno.models.anthropic import Claude
 from agno.tools.mcp import MCPTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-
-async def run_agent(message: str) -> None:
+async def main() -> None:
     async with MCPTools(
-        transport="streamable-http", url="https://docs.agno.com/mcp"
-    ) as agno_mcp_server:
+        transport="streamable-http",
+        url="https://docs.agno.com/mcp",
+        timeout_seconds=20,
+    ) as docs:
         agent = Agent(
-            model=Claude(id="claude-sonnet-4-5"),
-            tools=[agno_mcp_server],
-            markdown=True,
+            model="openai:gpt-6.1-terra",
+            tools=[docs],
+            tool_call_limit=1,
+            instructions="""Search the Agno documentation once and answer from the result.
+Include the source link if the result provides one.""",
         )
-        await agent.aprint_response(input=message, stream=True)
+        result = await agent.arun("How can I reuse an agent session across two runs?")
+        result.raise_for_status()
+        if not result.tools or result.tools[0].tool_call_error:
+            raise SystemExit(
+                "No successful tool call. Check the documentation server connection."
+            )
+        print(result.content)
 
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_agent("What is Agno?"))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY before running this example.")
+    asyncio.run(main())

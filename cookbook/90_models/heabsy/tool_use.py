@@ -1,43 +1,25 @@
-"""
-Heabsy Tool Use
-===============
-
-Cookbook example for `heabsy/tool_use.py`.
-"""
+"""Check recent quantum computing news with Heabsy and web search."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.heabsy import Heabsy
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Heabsy(id="qwen38"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What's the latest news about AI?")
-
-    # --- Sync + Streaming ---
-    agent.print_response("What's the current weather in Tokyo?", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("What are the top stories on Hacker News today?"))
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent.aprint_response(
-            "Search for the latest developments in quantum computing and summarize them",
-            stream=True,
-        )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
     )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
+
+    agent = Agent(model=Heabsy(id="qwen38"), tools=[WebSearchTools()])
+    prompt = "Search for recent advances in quantum computing and cite two sources."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

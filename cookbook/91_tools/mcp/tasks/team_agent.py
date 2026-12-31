@@ -1,65 +1,61 @@
-"""
-MCP Tasks in a Team
-=============================
-
-Wait for a slow MCP tool that the server runs as a task, when the tool belongs
-to a member of a team.
-
-The team delegates to a member whose generate_report tool runs as a task. With
-enable_tasks=True the member's call is awaited for up to task_timeout_seconds,
-while timeout_seconds still bounds ordinary requests. Cancelling the team's run
-cancels the member's run, and so the task on the server too.
-
-Tasks exist only on the 2026-07-28 protocol: enable_tasks=True uses protocol_mode="auto" for you.
-
-Requires: pip install 'agno[mcp-tasks]'
-"""
+"""Delegate a report to a team member using a background MCP task."""
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools.mcp import MCPTools
-
-SERVER = Path(__file__).parent / "server.py"
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
+from mcp import StdioServerParameters
 
 
-async def run_team(message: str) -> None:
+async def main() -> None:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("server.py").resolve())],
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
         enable_tasks=True,
-        # Only this example's tool: quarterly_report asks for input, which needs an elicitation_handler
         include_tools=["generate_report"],
-        # The report takes about 20s: longer than a request, shorter than the task limit
         timeout_seconds=10,
         task_timeout_seconds=120,
-    ) as report_tools:
+    ) as reports:
+        if not reports.functions:
+            raise SystemExit("Report tool unavailable. Check the MCP task server.")
         analyst = Agent(
             name="Report Analyst",
-            role="Generates reports with the generate_report tool",
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            tools=[report_tools],
+            model="openai:gpt-6.1-terra",
+            tools=[reports],
+            tool_call_limit=1,
+            instructions="""\
+Call generate_report once. Summarize the sample data in one sentence.
+Include the reported change in demand and its main driver.""",
         )
         team = Team(
             name="Research Team",
             members=[analyst],
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            instructions="Delegate report generation to the Report Analyst, then summarize its report.",
-            markdown=True,
+            model="openai:gpt-6.1-terra",
+            store_member_responses=True,
+            instructions="""\
+Delegate the report to the Report Analyst once.
+Relay the analyst's answer without inventing figures.""",
         )
-        await team.aprint_response(message, stream=True)
+        result = await team.arun("Generate a report on cloud storage demand.")
+        result.raise_for_status()
+        if not result.member_responses:
+            raise SystemExit("The team did not delegate the report.")
+        report = result.member_responses[-1]
+        report.raise_for_status()
+        if not report.tools or any(call.tool_call_error for call in report.tools):
+            raise SystemExit("The report task failed or was skipped.")
+        print(result.content)
 
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_team("Generate a report on cloud storage demand and summarize it."))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    asyncio.run(main())

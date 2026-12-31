@@ -1,57 +1,50 @@
-"""
-This example demonstrates how to use multiple MCP servers in a single agent.
-
-Each server gets its own MCPTools instance; pass them all to the agent.
-
-Prerequisites:
-- Set the environment variable "BRAVE_API_KEY" for the Brave search MCP tools.
-- You can get the API key from the Brave website: https://brave.com/search/api/
-"""
+"""Combine a calendar over Streamable HTTP with a weather server over stdio."""
 
 import asyncio
-from os import getenv
+import sys
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.tools.mcp import MCPTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from mcp import StdioServerParameters
 
 
-async def run_agent(message: str) -> None:
-    # Initialize one MCPTools instance per server
-    airbnb_tools = MCPTools(
-        command="npx -y @openbnb/mcp-server-airbnb --ignore-robots-txt",
-        timeout_seconds=30,
+async def main() -> None:
+    weather_server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).parent / "local_server" / "server.py")],
     )
-    search_tools = MCPTools(
-        command="npx -y @modelcontextprotocol/server-brave-search",
-        env={"BRAVE_API_KEY": getenv("BRAVE_API_KEY")},
-        timeout_seconds=30,
-    )
+    async with (
+        MCPTools(
+            transport="streamable-http",
+            url="http://127.0.0.1:8000/mcp",
+            include_tools=["get_events"],
+        ) as calendar,
+        MCPTools(
+            transport="stdio",
+            server_params=weather_server,
+            include_tools=["get_weather"],
+        ) as weather,
+    ):
+        planner = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[calendar, weather],
+            instructions="""Check the workshop calendar and the sample forecast.
+Explain how the weather affects the event and suggest a backup plan.""",
+        )
+        reply = await planner.arun(
+            "Should we move Friday's workshop in Lisbon indoors?"
+        )
+        reply.raise_for_status()
+        used = {
+            tool.tool_name for tool in reply.tools or [] if not tool.tool_call_error
+        }
+        if not {"get_events", "get_weather"}.issubset(used):
+            raise SystemExit(
+                "The plan needs both the calendar and the forecast. Check the tool calls."
+            )
+        print(reply.content)
 
-    # Connect to the MCP servers
-    await airbnb_tools.connect()
-    await search_tools.connect()
-
-    # Use the MCP tools with an Agent
-    agent = Agent(
-        tools=[airbnb_tools, search_tools],
-        markdown=True,
-    )
-    await agent.aprint_response(message)
-
-    # Close the MCP connections
-    await airbnb_tools.close()
-    await search_tools.close()
-
-
-# Example usage
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_agent("What listings are available in Barcelona tonight?"))
-    asyncio.run(run_agent("What's the fastest way to get to Barcelona from London?"))
+    asyncio.run(main())

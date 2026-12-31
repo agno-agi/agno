@@ -1,40 +1,38 @@
-"""
-Azure Basic
-===========
+"""Use an existing classic Azure AI Foundry deployment for a short story."""
 
-Cookbook example for `azure/ai_foundry/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.azure import AzureAIFoundry
 import asyncio
+from argparse import ArgumentParser
+from os import environ
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=AzureAIFoundry(id="Phi-4"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response on the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
-
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a breakfast recipe.", markdown=True))
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent.aprint_response("Share a breakfast recipe.", markdown=True, stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
     )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
+
+    from agno.agent import Agent
+    from agno.models.azure import AzureAIFoundry
+
+    model = AzureAIFoundry(id=environ["AZURE_FOUNDRY_DEPLOYMENT"])
+    agent = Agent(
+        model=model,
+    )
+    prompt = "Write a two-sentence mystery set in a greenhouse."
+
+    async def run_async() -> None:
+        try:
+            await agent.aprint_response(prompt, stream=args.stream)
+        finally:
+            await model.aclose()
+
+    if args.use_async:
+        asyncio.run(run_async())
+    else:
+        try:
+            agent.print_response(prompt, stream=args.stream)
+        finally:
+            model.close()

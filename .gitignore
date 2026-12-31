@@ -106,8 +106,8 @@ pyrightconfig.json
 .python-version
 CLAUDE_PRIVATE.md
 
-# generated synthetic-data outputs from data_labeling cookbooks (never committed)
-cookbook/data_labeling/*/data/generated/
+# generated synthetic-data outputs from 23_data_labeling cookbooks (never committed)
+cookbook/23_data_labeling/*/data/generated/
 
 # cookbook rollout exports and baselines are run artifacts, never source
 data/generated/

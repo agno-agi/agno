@@ -1,14 +1,4 @@
-"""
-Pause Server
-=============================
-
-A local MCP server whose tool asks the user two questions, one at a time.
-
-On the 2026-07-28 protocol a tool asks by returning InputRequiredResult. The
-client answers and calls the tool again; request_state carries what the tool
-learned from earlier answers. plan_trip asks where the user flies from, then
-how many nights they stay.
-"""
+"""Ask for a departure city and a trip length in two separate MCP forms."""
 
 from fastmcp import Context, FastMCP
 from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
@@ -23,11 +13,6 @@ def ask(message: str, properties: dict) -> ElicitRequest:
     )
 
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
-
-
 @mcp.tool
 async def plan_trip(destination: str, ctx: Context):
     """Plan a trip to a destination. Asks the user where they fly from and how long they stay."""
@@ -37,35 +22,32 @@ async def plan_trip(destination: str, ctx: Context):
             input_requests={
                 "origin": ask(
                     f"Planning a trip to {destination}. Which city do you fly from?",
-                    {"city": {"type": "string"}},
+                    {"city": {"type": "string", "minLength": 1}},
                 )
             },
             request_state="origin",
         )
-    # The user can decline a question: the tool decides what to do without the answer
-    # request_state is "origin", then "stay|<origin>": its first part names the question
-    reply = ctx.input_responses[state.split("|", 1)[0]]
+
+    # The second form carries the city from the first answer.
+    question, _, origin = state.partition("|")
+    reply = ctx.input_responses[question]
     if reply.action != "accept":
         return f"Trip to {destination} not planned: the user declined to answer."
-    if state == "origin":
-        origin = ctx.input_responses["origin"].content["city"]
+    if question == "origin":
+        origin = reply.content["city"]
         return InputRequiredResult(
             input_requests={
                 "stay": ask(
-                    "How many nights do you stay?", {"nights": {"type": "integer"}}
+                    "How many nights do you stay?",
+                    {"nights": {"type": "integer", "minimum": 1}},
                 )
             },
             request_state=f"stay|{origin}",
         )
-    origin = state.split("|", 1)[1]
-    nights = ctx.input_responses["stay"].content["nights"]
+
+    nights = reply.content["nights"]
     return f"Planned {nights} nights in {destination}, flying from {origin}."
 
 
-# ---------------------------------------------------------------------------
-# Run Server
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    # The banner goes to stderr, which the agent's terminal shares
-    mcp.run(show_banner=False)
+    mcp.run(transport="stdio", show_banner=False)

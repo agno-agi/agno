@@ -38,3 +38,29 @@ False`), so structured output is driven through JSON mode rather than the
 strict-schema path.
 
 ---
+
+## 2026-12-24 · Offline script checks
+
+[Import and execution checks](../TEST_LOG.md) intercepted the calls before any external request. The provider model class was available. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `structured_output.py` | PASS | Validated a sample movie script against the output schema. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed plain text with thinking disabled. A simulated HTTP 404 propagated.
+
+**Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Provider guide checks
+
+**PASS offline** in development and demo environments. Each file imported in a fresh process without credentials or optional model packages. Available `--help` commands also ran. Real Agno adapters and OpenAI clients used simulated HTTP responses with network access blocked. No live provider, model availability or answer quality checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked the selected model, endpoint and one request in each sync, async and streaming combination. |
+| `tool_use.py` | PASS | Checked thinking disabled on both requests, one web search and a follow-up containing the fixture result. |
+| `structured_output.py` | PASS | Checked plain text and JSON object mode with thinking disabled. Both accepted a complete pitch and rejected missing fields. Live JSON mode support remains unverified. |

@@ -1,90 +1,37 @@
 # Inception Labs
 
-[Inception](https://www.inceptionlabs.ai/) builds Mercury, a family of
-diffusion large language models (dLLMs) that refine all tokens in parallel
-instead of generating them left-to-right, making them very fast. Inception
-exposes the models through an
-[OpenAI-compatible API](https://docs.inceptionlabs.ai/), so you can drive
-them through Agno the same way you'd drive any OpenAI-compatible provider.
-The Agno `Inception` class defaults to `mercury-2` and points at
-`https://api.inceptionlabs.ai/v1`.
+Use [Inception Mercury 2](https://www.inceptionlabs.ai/) through its [OpenAI-compatible API](https://docs.inceptionlabs.ai/). Set `INCEPTION_API_KEY` to a key from the [Inception dashboard](https://platform.inceptionlabs.ai/dashboard/api-keys). Requests go to `https://api.inceptionlabs.ai/v1` and can incur charges.
 
-### 1. Create and activate a virtual environment
+Run from the Agno repository root with a virtual environment active.
 
-See the repository [Development setup](https://github.com/agno-agi/agno/blob/main/CONTRIBUTING.md#development-setup).
+## Stream a story
 
-### 2. Get an API key
+[Basic](basic.py) asks for a two-sentence mystery set on a deserted island. Change the setting and try again.
 
-1. Create an account at the [Inception Platform](https://platform.inceptionlabs.ai/).
-2. Open the dashboard and go to **API Keys** (`https://platform.inceptionlabs.ai/dashboard/api-keys`).
-3. Create a key and export it:
-
-```shell
-export INCEPTION_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs agno
-```
-
-### 4. Run the basic example
-
-```shell
+```bash
+uv pip install -U agno openai
 python cookbook/90_models/inception/basic.py
 ```
 
-### Available models
+Use `--buffered` to wait for a complete reply. Add `--async` to either mode to use the asynchronous client.
 
-| Model id | Notes |
-| --- | --- |
-| `mercury-2` | Flagship reasoning dLLM. Tunable reasoning depth, 128K context, native tool use, JSON output. Default in the Agno class. |
-| `mercury-coder-small` | Coding-focused variant for latency-sensitive code workflows. |
+## Search for news
 
-> The original `mercury` model is only available to accounts created before
-> February 24, 2026. New accounts should use `mercury-2` (or the Edit/coder
-> variants) instead.
+[Tool use](tool_use.py) asks for a story from France. The search service receives the query. The model can receive results in another paid request. Compare the date against the original article.
 
-Pass any of these as `Inception(id="...")`:
-
-```python
-from agno.agent import Agent
-from agno.models.inception import Inception
-
-agent = Agent(model=Inception(id="mercury-2"))
+```bash
+uv pip install ddgs
+python cookbook/90_models/inception/tool_use.py
 ```
 
-### Examples
+## Compare output formats
 
-| Example | What it shows |
-| --- | --- |
-| `basic.py` | Sync, sync+streaming, async, and async+streaming runs. |
-| `tool_use.py` | Agent calling a tool (web search), with streaming. |
-| `structured_output.py` | Pydantic-typed output via JSON mode. |
+[Structured output](structured_output.py) uses two paid requests. The first asks for a JSON object. The second enables `supports_native_structured_outputs=True` to send a JSON Schema. Check that your endpoint supports [schema requests](https://docs.inceptionlabs.ai/capabilities/structured-outputs). Both responses must parse as `MovieScript`.
 
-### Structured output
-
-Inception's OpenAI-compatible endpoint does not implement native
-`json_schema` structured outputs, so the Agno class sets
-`supports_native_structured_outputs = False`. Use `use_json_mode=True` on the
-agent for Pydantic-shaped output:
-
-```python
-agent = Agent(
-    model=Inception(id="mercury-2"),
-    output_schema=MovieScript,
-    use_json_mode=True,
-)
+```bash
+python cookbook/90_models/inception/structured_output.py
 ```
 
-A full example lives in `structured_output.py`.
+Compare the structure of the two movie scripts. To try one mode at a time, run [the separate movie pitch example](../../99_docs/models/mercury_output_modes.py) with or without `--schema`.
 
-### Custom base URL
-
-If you need a different host (private deployment, regional endpoint, etc.),
-pass `base_url`:
-
-```python
-Inception(id="mercury-2", base_url="https://your-host.example.com/v1")
-```
+For a private deployment, pass a trusted `base_url` to `Inception`. Choose a chat model supported by that deployment. The original `mercury` model is restricted to older accounts.

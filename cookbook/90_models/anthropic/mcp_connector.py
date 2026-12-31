@@ -1,41 +1,24 @@
-"""
-Anthropic Mcp Connector
-=======================
-
-Cookbook example for `anthropic/mcp_connector.py`.
-"""
-
-from agno.agent import Agent
-from agno.models.anthropic import Claude
-from agno.utils.models.claude import MCPServerConfiguration
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Claude(
-        id="claude-sonnet-4-20250514",
-        betas=["mcp-client-2025-04-04"],
-        mcp_servers=[
-            MCPServerConfiguration(
-                type="url",
-                name="deepwiki",
-                url="https://mcp.deepwiki.com/mcp",
-            )
-        ],
-    ),
-    markdown=True,
-)
-
-agent.print_response(
-    "Tell me about https://github.com/agno-agi/agno",
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+"""Connect Claude to the public DeepWiki MCP server to explore the Agno repository."""
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.anthropic import Claude
+    from agno.utils.models.claude import MCPServerConfiguration
+
+    agent = Agent(
+        model=Claude(
+            id="claude-sonnet-4-6",
+            betas=["mcp-client-2025-11-20"],
+            mcp_servers=[
+                MCPServerConfiguration(
+                    type="url", name="deepwiki", url="https://mcp.deepwiki.com/sse"
+                )
+            ],
+        ),
+        tools=[{"type": "mcp_toolset", "mcp_server_name": "deepwiki"}],
+    )
+
+    agent.print_response(
+        "Use DeepWiki to find where agno-agi/agno defines Agent. Link to the file and summarize its role.",
+        stream=True,
+    )

@@ -1,0 +1,54 @@
+"""Give Claude two local MCP tools for a fictional city report.
+
+The sample data is fixed. The Claude model call still requires authentication.
+"""
+
+from agno.agents.claude import ClaudeAgent
+from claude_agent_sdk import create_sdk_mcp_server, tool
+
+
+@tool("get_weather", "Look up sample weather for a city", {"city": str})
+async def get_weather(args):
+    data = {
+        "Paris": "18C, Sunny",
+        "London": "12C, Cloudy",
+        "Tokyo": "22C, Clear",
+    }
+    city = args.get("city", "")
+    weather = data.get(city, "Unknown city")
+    return {"content": [{"type": "text", "text": f"Weather in {city}: {weather}"}]}
+
+
+@tool("get_population", "Look up a sample population for a city", {"city": str})
+async def get_population(args):
+    data = {
+        "Paris": "2.1 million",
+        "London": "8.9 million",
+        "Tokyo": "13.9 million",
+    }
+    city = args.get("city", "")
+    pop = data.get(city, "unknown")
+    return {"content": [{"type": "text", "text": f"Population of {city}: {pop}"}]}
+
+
+if __name__ == "__main__":
+    server = create_sdk_mcp_server(
+        name="city-tools",
+        version="1.0.0",
+        tools=[get_weather, get_population],
+    )
+
+    agent = ClaudeAgent(
+        name="Claude City Agent",
+        model="claude-sonnet-5-5",
+        mcp_servers={"city-tools": server},
+        tools=[],
+        setting_sources=[],
+        strict_mcp_config=True,
+        allowed_tools=[
+            "mcp__city-tools__get_weather",
+            "mcp__city-tools__get_population",
+        ],
+    )
+
+    agent.print_response("What's the weather and population of Tokyo?", stream=True)

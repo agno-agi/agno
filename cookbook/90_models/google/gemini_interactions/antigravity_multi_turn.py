@@ -1,54 +1,48 @@
-"""
-Gemini Interactions - Antigravity multi-turn
-=============================================
+"""Continue a stored conversation and reuse its remote files across three turns."""
 
-Continue an Antigravity interaction across turns. Each response carries an
-interaction_id; the next turn references it via `previous_interaction_id`
-so the API only receives the new user message. The server keeps the sandbox
-state (files written, packages installed, browser history) attached to the
-interaction chain - subsequent turns build on what the agent already did.
-
-Persisting the interaction_id requires a db (e.g. SqliteDb): the assistant
-message stores it under provider_data, and the next turn reads it back.
-
-Note on `environment`: when continuing a chain, the existing sandbox is
-already attached server-side. Re-sending `environment="remote"` is safe
-(the API treats it as a hint that's reconciled against the running env);
-if you want to be explicit, swap to the returned `env_<id>` after the
-first turn to make the reuse intent unambiguous.
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.google import GeminiInteractions
 
-agent = Agent(
-    model=GeminiInteractions(
-        agent="antigravity-preview-09-2026",
-        environment="remote",
-    ),
-    add_history_to_context=True,
-    db=SqliteDb(db_file="tmp/data.db"),
-    markdown=True,
-)
-
 if __name__ == "__main__":
-    # Turn 1 - kick off the project. The agent provisions a sandbox, writes
-    # files, and produces an initial artifact.
-    agent.print_response(
-        "Plot the growth of global solar energy generation over the last "
-        "decade and save the plot as solar.png in the sandbox."
-    )
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/turns.db")) as db,
+    ):
+        model = GeminiInteractions(
+            agent="antigravity-preview-09-2026",
+            environment="remote",
+        )
+        agent = Agent(
+            model=model,
+            db=db,
+            session_id="workshop",
+            add_history_to_context=True,
+        )
+        first = agent.run(
+            "Save the following workshop attendance figures to attendance.csv in the "
+            "remote workspace. May had 12 attendees, June had 18, and July had 24."
+        )
+        first.raise_for_status()
+        print(first.content)
 
-    # Turn 2 - iterate on the artifact. The sandbox and solar.png are still
-    # there from turn 1.
-    agent.print_response(
-        "Take solar.png and produce a 3-slide HTML deck that embeds it, "
-        "with a title slide and a short takeaway per slide."
-    )
+        # Agno forwards the previous interaction ID. Reuse the remote files as well.
+        interaction_id = (first.model_provider_data or {}).get("interaction_id")
+        if not interaction_id:
+            raise RuntimeError("No interaction ID was returned.")
+        interaction = model.get_client().interactions.get(id=interaction_id)
+        if not interaction.environment_id:
+            raise RuntimeError("No remote environment ID was returned.")
+        model.environment = interaction.environment_id
 
-    # Turn 3 - critique and revise. The agent can see the deck it just made.
-    agent.print_response(
-        "Review the deck for clarity and tighten the takeaways. Save the "
-        "revised version as deck_v2.html."
-    )
+        for task in (
+            "Read attendance.csv and save a three-slide HTML report as attendance.html.",
+            "Review attendance.html and add the total attendance. Save a revised copy "
+            "as final.html and include the total in your reply.",
+        ):
+            response = agent.run(task)
+            response.raise_for_status()
+            print(response.content)

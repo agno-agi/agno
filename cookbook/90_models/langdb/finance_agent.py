@@ -1,27 +1,21 @@
-"""Run `uv pip install yfinance` to install dependencies."""
+"""Use LangDB and Yahoo Finance to summarize a company's fundamentals."""
+
+from os import environ
 
 from agno.agent import Agent
 from agno.models.langdb import LangDB
-from agno.tools.yfinance import YFinanceTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=LangDB(id="llama3-1-70b-instruct-v1.0"),
-    tools=[YFinanceTools()],
-    description="You are an investment analyst that researches stocks and helps users make informed decisions.",
-    instructions=["Use tables to display data where possible."],
-    markdown=True,
-)
-
-# agent.print_response("Share the NVDA stock price and analyst recommendations", stream=True)
-agent.print_response("Summarize fundamentals for TSLA", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.tools.yfinance import YFinanceTools
+
+    agent = Agent(
+        model=LangDB(id=environ["LANGDB_MODEL_ID"]),
+        tools=[YFinanceTools(enable_stock_price=False, enable_stock_fundamentals=True)],
+        instructions="""\
+Use the fundamentals tool to look up the requested ticker.
+Show the company, sector, market cap and earnings per share in a table.
+Mark missing values as unavailable.
+""",
+    )
+
+    agent.print_response("Summarize fundamentals for TSLA", stream=True)

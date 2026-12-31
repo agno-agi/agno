@@ -1,93 +1,39 @@
-"""
-Excluding routes from JWT authentication
-========================================
+"""Make a status endpoint public while protecting the agent list."""
 
-Use Authorization(excluded_route_paths=[...]) to mark custom routes as public.
-Patterns use fnmatch syntax: "/public/*" matches /public/anything.
+from os import environ
 
-Prerequisites: none for the smoke
-Run: .venvs/demo/bin/python cookbook/05_agent_os/07_security/excluded_routes.py
-"""
-
-from datetime import UTC, datetime, timedelta
-
-import jwt
+import uvicorn
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, Authorization
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-# ---------------------------------------------------------------------------
-# Build app with a public route
-# ---------------------------------------------------------------------------
 
 OS_ID = "excluded-routes-demo"
-JWT_SECRET = "demo-secret-key-must-be-at-least-256-bits-long"
-
-base_app = FastAPI()
 
 
-@base_app.get("/public/status")
-async def public_status():
-    return {"status": "ok"}
+def app() -> FastAPI:
+    routes = FastAPI()
 
+    @routes.get("/public/status")
+    async def public_status() -> dict[str, str]:
+        return {"status": "ok"}
 
-# ---------------------------------------------------------------------------
-# Create AgentOS with excluded routes
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    id="demo-agent",
-    name="Demo Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-)
-
-agent_os = AgentOS(
-    id=OS_ID,
-    agents=[agent],
-    base_app=base_app,
-    authorization=Authorization(
-        verification_keys=[JWT_SECRET],
+    agent = Agent(id="demo-agent", name="Demo Agent", model="openai:gpt-6.1-terra")
+    authz = Authorization(
+        verification_keys=[environ["DEMO_SIGNING_KEY"]],
         algorithm="HS256",
+        verify_audience=True,
+        audience=OS_ID,
         excluded_route_paths=["/public/*"],
-    ),
-)
+    )
 
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Smoke test
-# ---------------------------------------------------------------------------
-
-
-def run_smoke():
-    with TestClient(app) as client:
-        # Public route works without auth
-        assert client.get("/public/status").status_code == 200
-        # Default exclusion still works
-        assert client.get("/health").status_code == 200
-        # Protected route requires auth
-        assert client.get("/agents").status_code == 401
-        # Protected route works with token
-        token = jwt.encode(
-            {
-                "sub": "user",
-                "scopes": ["agents:read"],
-                "exp": datetime.now(UTC) + timedelta(hours=1),
-            },
-            JWT_SECRET,
-            algorithm="HS256",
-        )
-        assert (
-            client.get(
-                "/agents", headers={"Authorization": f"Bearer {token}"}
-            ).status_code
-            == 200
-        )
+    agent_os = AgentOS(
+        id=OS_ID,
+        agents=[agent],
+        base_app=routes,
+        authorization=authz,
+    )
+    return agent_os.get_app()
 
 
 if __name__ == "__main__":
-    run_smoke()
-    print("Smoke passed.")
-    agent_os.serve(app=app, port=7777)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

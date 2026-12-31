@@ -1,54 +1,61 @@
-"""
-Vertexai Structured Output
-==========================
+"""Validate a movie script from Claude on Vertex AI, optionally showing run events."""
 
-Cookbook example for `vertexai/claude/structured_output.py`.
-"""
+from argparse import ArgumentParser
 
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.vertexai.claude import Claude
+from agno.agent import Agent
+from agno.run.agent import RunErrorEvent, RunOutput, RunStartedEvent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="Describe the plot in three sentences.")
+    ending: str
 
 
-movie_agent = Agent(
-    model=Claude(id="claude-sonnet-4@20250514"),
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-)
+def print_script(response: RunOutput) -> None:
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))
 
-# Get the response in a variable
-run: RunOutput = movie_agent.run("New York")
-pprint(run.content)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync + Streaming ---
-    movie_agent.print_response("New York", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Show agent events before the final result.",
+    )
+    args = parser.parse_args()
+
+    from agno.models.vertexai.claude import Claude
+
+    agent = Agent(
+        model=Claude(id="claude-sonnet-4-6"),
+        output_schema=MovieScript,
+        instructions="Write a movie script based on the requested setting or story idea.",
+    )
+
+    if not args.stream:
+        print_script(agent.run("Set a mystery in New York."))
+    else:
+        # Agno streams run events, then validates the complete movie script.
+        for event in agent.run(
+            "Set a mystery in London.",
+            stream=True,
+            stream_events=True,
+            yield_run_output=True,
+        ):
+            if isinstance(event, RunStartedEvent):
+                print("Started writing the script")
+            elif isinstance(event, RunErrorEvent):
+                raise RuntimeError(event.content or "The run failed.")
+            elif isinstance(event, RunOutput):
+                print_script(event)
+                break
+        else:
+            raise RuntimeError("No final script was returned.")

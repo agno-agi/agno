@@ -1,95 +1,203 @@
 # Factories
 
-Factories let AgentOS construct an Agent, Team, or Workflow from the current
-request instead of registering one long-lived component. They are useful when
-tenant identity, validated client configuration, or trusted authorization
-claims must change the component that handles each run.
+Use a factory when the caller changes which tools, model settings, or steps
+a run needs. Register an `AgentFactory`, `TeamFactory`, or `WorkflowFactory`
+with AgentOS and call its ID through the usual run endpoint.
 
-The public run routes do not change: register an `AgentFactory`,
-`TeamFactory`, or `WorkflowFactory` in the matching AgentOS collection, then
-call the factory ID through the normal `/agents`, `/teams`, or `/workflows`
-API.
+## Preview a factory without a model key
 
-## Files
-
-| File | What it teaches |
-|---|---|
-| `01_basic.py` | Build a fresh tenant-aware Agent per request and verify the factory identity and persistence contract. |
-| `02_with_input_schema.py` | Validate untrusted `factory_input` with Pydantic and observe invalid input map to HTTP 400. |
-| `03_with_jwt_rbac.py` | Grant tools from verified JWT claims and scopes, with `FactoryPermissionError` mapped to HTTP 403. |
-| `04_tiered_model.py` | Select an approved model configuration from a trusted subscription tier. |
-| `05_team_factory.py` | Generalize per-request construction to a two-member Team. |
-| `06_workflow_factory.py` | Generalize per-request construction to a two-step Workflow. |
-| `07_async_factory.py` | Register synchronous and asynchronous factory callables on one AgentOS. |
-| `08_durable_queue.py` | Run factory background runs on the durable job queue, and see a factory that reads `ctx.request` fail on the worker. |
-
-## Prerequisites
-
-Install the demo environment and export an OpenAI key:
+From the repository root, install the local SDK in your active environment.
+Build the same assistant for two callers.
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
+uv pip install -e 'libs/agno[os,sqlite]' openai pyjwt
+python cookbook/05_agent_os/21_factories/agent_factory.py --preview mira
+python cookbook/05_agent_os/21_factories/agent_factory.py --preview sol
 ```
 
-The examples use SQLite files under `tmp/`; no external database service is
-required, except `08_durable_queue.py`, whose job queue needs PostgreSQL
-(`./cookbook/scripts/run_pgvector.sh`).
+Compare the first line of each instruction string. The preview passes the
+name in a `RequestContext`, just as AgentOS does for an incoming request.
+It skips the server, database and model call.
 
-## Run
+## Run an example
 
-Start one factory server at a time:
+Set `OPENAI_API_KEY` in the server terminal. Start one server at a time on port 7777. Leave it running
+and send the matching request from another terminal. Successful requests
+make paid OpenAI calls. Stop the server with Ctrl+C before switching examples.
+
+The first seven examples store sessions in SQLite under `tmp/`. Use fictional names and sample messages. Keep these servers on loopback.
+For `durable_queue.py`, set
+`FACTORY_DEMO_DATABASE_URL` to an isolated PostgreSQL database before
+starting the server. Install `uv pip install -e "libs/agno[postgres]"`. The default is `postgresql+psycopg://ai:ai@localhost:5532/ai`.
+The durable queue creates tables and runs a worker in the server process.
+
+### 01. Start a project
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/01_basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/02_with_input_schema.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/03_with_jwt_rbac.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/04_tiered_model.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/05_team_factory.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/06_workflow_factory.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/07_async_factory.py
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/08_durable_queue.py
+python cookbook/05_agent_os/21_factories/agent_factory.py
 ```
-
-Then run the same file with `--demo` in another terminal. The demo checks
-`/health`, discovers the factory through its collection endpoint, and performs
-the live run or error-path assertions for that lesson:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/01_basic.py --demo
+curl -sS http://127.0.0.1:7777/agents/tenant-assistant/runs \
+  -F 'user_id=mira' \
+  -F 'message=Help me launch a newsletter.' \
+  -F 'stream=false'
 ```
 
-Every standalone server uses `http://localhost:7777`.
+Look for a greeting addressed to mira and a suggested first step. Change
+`user_id` and try again. The name is supplied by the caller and is suitable
+for personalization only.
 
-## Resolution contract
+### 02. Choose a research perspective
 
-AgentOS invokes a registered factory for every request. Resolution validates
-`factory_input`, calls the factory, checks the returned component type, and
-then applies these invariants:
+```bash
+python cookbook/05_agent_os/21_factories/with_input_schema.py
+```
 
-- the factory ID overrides the ID returned by the component;
-- the factory database is inherited when the component does not set one; and
-- `store_events` is enabled on the resolved component.
+```bash
+curl -sS http://127.0.0.1:7777/agents/research-assistant/runs \
+  -F 'message=Should we move the installation guide into the main README?' \
+  -F 'factory_input={"persona":"skeptic","depth":2}' \
+  -F 'stream=false'
+```
 
-The returned component is fresh and request-scoped. A factory callable is
-therefore on the request's latency and cost path: keep reusable model clients,
-database objects, and other expensive resources outside the callable, and
-construct only the configuration that must vary per request.
+Look for two numbered points in `content`. Change `depth` to 99 and repeat.
+AgentOS returns HTTP 400 because the allowed range is 1 to 5. You can
+inspect the schema at `GET /agents`.
 
-## Trusted and untrusted inputs
+### 03. Grant tools by role
 
-`factory_input` is supplied by the caller. Use `input_schema` to validate its
-shape and use it only for configuration the caller is allowed to choose.
+```bash
+python cookbook/05_agent_os/21_factories/with_jwt_rbac.py
+```
 
-Authorization belongs in `ctx.trusted`. Authentication middleware populates
-`ctx.trusted.claims` with verified token claims and
-`ctx.trusted.scopes` with verified scopes. `03_with_jwt_rbac.py` demonstrates
-that boundary: a role claim controls tool grants, while unsupported roles raise
-`FactoryPermissionError` before a model runs.
+Replace `TOKEN` with the viewer token printed by the server. Each local
+token expires in 15 minutes and a restart invalidates previous tokens.
 
-## Synchronous and asynchronous factories
+```bash
+curl -sS http://127.0.0.1:7777/agents/workspace-assistant/runs \
+  -H 'Authorization: Bearer TOKEN' \
+  -F 'message=List my documents and invite pat@example.com.' \
+  -F 'stream=false'
+```
 
-AgentOS resolves both callable kinds through the same async request path. A
-synchronous factory may do ordinary in-memory construction; an asynchronous
-factory can await request-time discovery or policy work. Avoid blocking I/O in
-a synchronous factory.
+A viewer can list documents. Try the admin token to preview an invitation.
+The tool sends no email. The guest token returns HTTP 403 before a model runs.
+
+### 04. Compare subscription tiers
+
+```bash
+python cookbook/05_agent_os/21_factories/tiered_model.py
+```
+
+Replace `TOKEN` with the standard token printed by the server. Repeat
+with the enterprise token. Each token expires after 15 minutes or on restart.
+
+```bash
+curl -sS http://127.0.0.1:7777/agents/tiered-assistant/runs \
+  -H 'Authorization: Bearer TOKEN' \
+  -F 'message=Which tier am I on? How can I plan my next project?' \
+  -F 'stream=false'
+```
+
+Look for the tier in each reply. The factory sets low reasoning effort for
+standard and high effort for enterprise. Both use the same model.
+
+### 05. Ask two specialists
+
+```bash
+python cookbook/05_agent_os/21_factories/team_factory.py
+```
+
+```bash
+curl -sS http://127.0.0.1:7777/teams/tenant-support-team/runs \
+  -F 'user_id=acme' \
+  -F 'message=I have a duplicate invoice and cannot log in. What should I try?' \
+  -F 'stream=false'
+```
+
+Look for one response covering both billing and login issues for acme.
+The support team coordinates the two specialists.
+
+### 06. Draft and edit a release note
+
+```bash
+python cookbook/05_agent_os/21_factories/workflow_factory.py
+```
+
+```bash
+curl -sS http://127.0.0.1:7777/workflows/tenant-content-pipeline/runs \
+  -F 'user_id=acme' \
+  -F 'message=Announce that users can now export their invoices as PDFs.' \
+  -F 'stream=false'
+```
+
+Look for an edited announcement that mentions acme. The second step edits
+the first step’s draft before the workflow returns it.
+
+### 07. Recognize a returning user
+
+```bash
+python cookbook/05_agent_os/21_factories/async_factory.py
+```
+
+```bash
+curl -sS http://127.0.0.1:7777/agents/sync-factory-agent/runs \
+  -F 'user_id=mira' \
+  -F 'message=What can this help desk do?' \
+  -F 'stream=false'
+```
+
+```bash
+curl -sS http://127.0.0.1:7777/agents/async-factory-agent/runs \
+  -F 'user_id=mira' \
+  -F 'message=I need help exporting an invoice.' \
+  -F 'stream=false'
+```
+
+The second factory looks up mira’s previous sessions in SQLite. Look for
+“Welcome back” in the reply. Try the second request with a new user ID
+to get a first-time greeting.
+
+### 08. Queue a writing request
+
+```bash
+python cookbook/05_agent_os/21_factories/durable_queue.py
+```
+
+```bash
+curl -sS http://127.0.0.1:7777/agents/durable-writer/runs \
+  -F 'background=true' \
+  -F 'factory_input={"style":"limerick"}' \
+  -F 'user_id=mira' \
+  -F 'message=Write about a busy job queue.' \
+  -F 'stream=false'
+```
+
+The server returns HTTP 202. Substitute the returned `run_id` and
+`session_id` in this command and repeat until the status is `COMPLETED`.
+
+```bash
+curl -sS 'http://127.0.0.1:7777/agents/durable-writer/runs/RUN_ID?session_id=SESSION_ID'
+```
+
+Look for a limerick in the result. A worker can reconstruct validated
+`factory_input` from the queued job. It cannot read the original HTTP
+request, so avoid depending on `ctx.request` in a queued factory.
+
+## How AgentOS resolves a factory
+
+AgentOS validates the caller's `factory_input`, invokes the factory and
+checks the type of the returned component. It applies the registered ID,
+supplies the factory database when the component has none and enables
+`store_events`. Keep shared resources like database connections outside
+the factory. Return a fresh component per request.
+
+Use `input_schema` for settings a caller can choose. For permissions, read
+verified claims and scopes from `ctx.trusted` after authentication. In
+`with_jwt_rbac.py`, the verified role determines which tools are available.
+The tokens printed by `with_jwt_rbac.py` and `tiered_model.py` are for local demonstrations only.
+
+A synchronous factory works well for in-memory configuration. Use an
+asynchronous factory when configuration requires a lookup. In `async_factory.py`,
+`asyncio.to_thread` keeps the SQLite query off the event loop.

@@ -12,7 +12,7 @@ Control thinking mode with the `use_thinking` flag:
 
 - `use_thinking=None` (default): the flag is not sent, so the API uses the model default.
 - `use_thinking=True`: force thinking on; the model returns `reasoning_content`.
-- `use_thinking=False`: force thinking off for a faster, cheaper response.
+- `use_thinking=False`: disable thinking.
 
 ```python
 MiMo(id="mimo-v2.5-pro", use_thinking=True)
@@ -33,7 +33,7 @@ See the repository [Development setup](https://github.com/agno-agi/agno/blob/mai
 ### 2. Export your API key
 
 ```shell
-export MIMO_API_KEY=***
+export MIMO_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -43,6 +43,10 @@ uv pip install -U openai ddgs agno
 ```
 
 ## Examples
+
+The [movie pitch](structured_output.py) makes one request. Check the title, cast and ending against the prompt. Use `--adapter-default` on a separate run to let Agno choose the response format. Both modes request a JSON object with this adapter. The script checks the parsed `MovieScript` before printing it.
+
+Choose a single mode for [basic.py](basic.py) with `--stream`, `--async` or both. [Thinking mode](thinking_mode.py) accepts `--thinking on`, `off` or `default`. Try one setting at a time. For [reasoning](reasoning_agent.py), check the boat capacity and both banks after every crossing. Model calls can incur charges. [Web search](tool_use.py) may send queries to third parties and trigger extra model requests.
 
 ```shell
 # Basic agent (sync, async, streaming)

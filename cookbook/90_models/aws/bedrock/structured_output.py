@@ -1,56 +1,29 @@
-"""
-Aws Structured Output
-=====================
+"""Turn a story idea into a typed movie script with Amazon Bedrock."""
 
-Cookbook example for `aws/bedrock/structured_output.py`.
-"""
-
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.aws import AwsBedrock
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="Describe the plot in three sentences.")
+    ending: str
 
-
-movie_agent = Agent(
-    model=AwsBedrock(id="us.anthropic.claude-3-5-haiku-20241022-v1:0"),
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# Get the response in a variable
-# movie_agent: RunOutput = movie_agent.run("New York")
-# pprint(movie_agent.content)
-
-movie_agent.print_response("New York")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.aws import AwsBedrock
+
+    agent = Agent(
+        model=AwsBedrock(id="us.anthropic.claude-sonnet-4-6"),
+        output_schema=MovieScript,
+        instructions="Write a movie script based on the requested setting or story idea.",
+    )
+
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

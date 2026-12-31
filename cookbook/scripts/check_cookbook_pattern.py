@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Validate cookbook Python example structure.
-
-This checker enforces a lightweight, teachable pattern for runnable cookbook
-examples:
-1. Module docstring at top.
-2. Sectioned layout using banner comments.
-3. A "Create ..." section and a "Run ..." section, in that order.
-4. Main execution gate: if __name__ == "__main__": (except underscore-prefixed
-   support modules).
-5. No emoji characters in Python source.
-"""
+"""Check cookbook examples for docstrings, main guards and work done on import."""
 
 from __future__ import annotations
 
@@ -21,8 +11,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF]")
-MAIN_GATE_RE = re.compile(r'if __name__ == ["\']__main__["\']:')
-SECTION_RE = re.compile(r"^# [-=]+\n# (?P<title>.+?)\n# [-=]+$", re.MULTILINE)
 SKIP_FILE_NAMES = {"__init__.py", "__main__.py"}
 SKIP_DIR_NAMES = {"__pycache__", ".git", ".context"}
 
@@ -49,24 +37,144 @@ def iter_python_files(base_dir: Path, recursive: bool) -> list[Path]:
     return files
 
 
-def find_sections(text: str) -> list[tuple[str, int]]:
-    sections: list[tuple[str, int]] = []
-    for match in SECTION_RE.finditer(text):
-        title = match.group("title").strip()
-        # 1-based line number of the section title line
-        line = text[: match.start()].count("\n") + 2
-        sections.append((title, line))
-    return sections
+def is_main_guard(node: ast.stmt) -> bool:
+    if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
+        return False
+    test = node.test
+    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    if isinstance(left, ast.Constant):
+        left, right = right, left
+    return (
+        isinstance(left, ast.Name)
+        and left.id == "__name__"
+        and isinstance(right, ast.Constant)
+        and right.value == "__main__"
+    )
 
 
-def find_first_section_line(
-    sections: list[tuple[str, int]], keyword: str
-) -> int | None:
-    needle = re.compile(rf"\b{re.escape(keyword)}\b", re.IGNORECASE)
-    for title, line in sections:
-        if needle.search(title):
-            return line
-    return None
+def _data_operation(func: ast.Attribute, keywords: list[ast.keyword]) -> bool:
+    """Recognize common file, HTTP and ingestion calls without importing SDKs."""
+    if func.attr in {"write_text", "write_bytes", "upload_to_file_search_store"}:
+        return True
+    if func.attr in {
+        "insert_many",
+        "ainsert_many",
+        "download_knowledge_filters_sample_data",
+    }:
+        return True
+    if func.attr in {"insert", "ainsert"}:
+        # list.insert() does not take a knowledge source.
+        return any(
+            kw.arg in {"url", "path", "text_content", "remote_content"}
+            for kw in keywords
+        )
+    if func.attr in {
+        "clear_memories",
+        "clear_user_memories",
+        "aclear_user_memories",
+        "delete_user_memory",
+        "delete_user_memories",
+        "delete_session",
+        "delete_sessions",
+        "adelete_session",
+    }:
+        return True
+    owner = func.value
+    if func.attr == "clear":
+        # Avoid flagging list.clear() and other local collection operations.
+        if isinstance(owner, ast.Name):
+            return owner.id in {"memory_manager", "db"}
+        if isinstance(owner, ast.Attribute):
+            return owner.attr in {"memory_manager", "db"}
+    if func.attr in {"unlink", "rmdir"}:
+        return True
+    if isinstance(owner, ast.Name):
+        if owner.id == "os" and func.attr in {"remove", "removedirs"}:
+            return True
+        if owner.id == "shutil" and func.attr == "rmtree":
+            return True
+    if isinstance(owner, ast.Name) and owner.id in {"requests", "httpx"}:
+        return func.attr in {"get", "post", "put", "patch", "delete", "request"}
+    if isinstance(owner, ast.Attribute):
+        if owner.attr == "files":
+            return func.attr in {"get", "upload", "delete", "create"}
+        if owner.attr in {"caches", "file_search_stores"}:
+            return func.attr in {"create", "delete"}
+    return False
+
+
+class ImportCalls(ast.NodeVisitor):
+    """Find direct calls that run a demo or access external data during import."""
+
+    def __init__(self) -> None:
+        self.calls: list[ast.Call] = []
+
+    def visit_If(self, node: ast.If) -> None:
+        if is_main_guard(node):
+            for statement in node.orelse:
+                self.visit(statement)
+        else:
+            self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        # Decorators and default arguments execute when the function is defined.
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        self.visit(node.args)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.visit(node.args)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if (
+            isinstance(func, ast.Name)
+            and func.id == "download_knowledge_filters_sample_data"
+        ):
+            self.calls.append(node)
+        if isinstance(func, ast.Attribute):
+            # Avoid flagging unrelated calls such as subprocess.run().
+            model_run = (
+                func.attr in {"run", "arun"}
+                and isinstance(func.value, ast.Name)
+                and func.value.id.split("_")[-1] in {"agent", "team", "workflow"}
+            )
+            demo_call = func.attr in {
+                "print_response",
+                "aprint_response",
+                "serve",
+                "drop",
+                "drop_table",
+            }
+            if demo_call or model_run or _data_operation(func, node.keywords):
+                self.calls.append(node)
+        self.generic_visit(node)
+
+
+def in_process_clients(tree: ast.Module) -> list[ast.Call]:
+    """Find in-process HTTP clients, even inside a main guard or helper."""
+    names = {"TestClient", "ASGITransport"}
+    aliases = {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in names and alias.asname
+    }
+    constructors = names | aliases
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id in constructors)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr in names)
+        )
+    ]
 
 
 def validate_file(path: Path) -> list[Violation]:
@@ -96,7 +204,10 @@ def validate_file(path: Path) -> list[Violation]:
             )
         )
 
-    if not path.name.startswith("_") and not MAIN_GATE_RE.search(text):
+    guards = [
+        stmt for stmt in tree.body if isinstance(stmt, ast.If) and is_main_guard(stmt)
+    ]
+    if not path.name.startswith("_") and not guards:
         violations.append(
             Violation(
                 path=path.as_posix(),
@@ -106,47 +217,42 @@ def validate_file(path: Path) -> list[Violation]:
             )
         )
 
-    sections = find_sections(text)
-    if not sections:
+    for guard in guards:
+        if all(
+            isinstance(stmt, ast.Pass)
+            or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+            for stmt in guard.body
+        ):
+            violations.append(
+                Violation(
+                    path=path.as_posix(),
+                    line=guard.lineno,
+                    code="empty_main_gate",
+                    message="Put the runnable example inside the main guard.",
+                )
+            )
+
+    for call in in_process_clients(tree):
         violations.append(
             Violation(
                 path=path.as_posix(),
-                line=1,
-                code="missing_sections",
-                message="Expected section banners (# --- or # === style).",
+                line=call.lineno,
+                code="in_process_client",
+                message="Move the test client to libs/agno/tests and show how to run the server in the cookbook.",
             )
         )
-    else:
-        create_line = find_first_section_line(sections=sections, keyword="create")
-        run_line = find_first_section_line(sections=sections, keyword="run")
 
-        if create_line is None:
-            violations.append(
-                Violation(
-                    path=path.as_posix(),
-                    line=1,
-                    code="missing_create_section",
-                    message='Missing section title containing the word "Create".',
-                )
+    visitor = ImportCalls()
+    visitor.visit(tree)
+    for call in visitor.calls:
+        violations.append(
+            Violation(
+                path=path.as_posix(),
+                line=call.lineno,
+                code="call_on_import",
+                message=f"Move {ast.unparse(call.func)}() behind the main guard.",
             )
-        if run_line is None:
-            violations.append(
-                Violation(
-                    path=path.as_posix(),
-                    line=1,
-                    code="missing_run_section",
-                    message='Missing section title containing the word "Run".',
-                )
-            )
-        if create_line is not None and run_line is not None and create_line > run_line:
-            violations.append(
-                Violation(
-                    path=path.as_posix(),
-                    line=create_line,
-                    code="section_order",
-                    message='"Create ..." section must appear before "Run ..." section.',
-                )
-            )
+        )
 
     for match in EMOJI_RE.finditer(text):
         line = text[: match.start()].count("\n") + 1

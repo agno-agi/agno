@@ -122,7 +122,6 @@ async def run_agent(task: str) -> None:
                 If a call returns a quota-exceeded error, surface remaining
                 quota and stop the batch cleanly.
             """),
-            markdown=True,
         )
         await agent.aprint_response(input=task, stream=True)
 

@@ -1,59 +1,49 @@
-"""
-Use WorkOS AuthKit for MCP OAuth
-================================
-
-Keep AgentOS as the MCP resource server while WorkOS AuthKit owns login,
-consent, and token issuance. Configure AuthKit to issue AgentOS resource
-scopes such as ``config:read`` and ``agents:run``.
-
-Prerequisites: OPENAI_API_KEY, AUTHKIT_DOMAIN, and public AGENTOS_URL
-Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_authkit.py
-Try: Inspect GET /.well-known/oauth-protected-resource/mcp
-"""
+"""Use WorkOS AuthKit to authorize MCP clients for AgentOS."""
 
 import os
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from fastmcp.server.auth.providers.workos import AuthKitProvider
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create an AuthKit-protected AgentOS
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="mcp-oauth-authkit-db",
-    db_file="tmp/mcp_oauth_authkit.db",
-)
+def create_app() -> FastAPI:
+    from fastmcp.server.auth.providers.workos import AuthKitProvider
 
-authkit_agent = Agent(
-    id="authkit-assistant",
-    name="AuthKit Assistant",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Answer authenticated users concisely.",
-)
+    if not os.getenv("AUTHKIT_DOMAIN") or not os.getenv("AGENTOS_URL"):
+        raise ValueError(
+            "Set AUTHKIT_DOMAIN and AGENTOS_URL to the tenant and AgentOS origins."
+        )
+    auth = AuthKitProvider(
+        authkit_domain=os.environ["AUTHKIT_DOMAIN"],
+        base_url=os.environ["AGENTOS_URL"],
+    )
+    db = SqliteDb(id="mcp-oauth-authkit-db", db_file="tmp/mcp_oauth_authkit.db")
+    assistant = Agent(
+        id="authkit-assistant",
+        name="AuthKit Assistant",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
+Summarize the connector user's message in one sentence.
+Keep the key decision and any due date.""",
+    )
 
-mcp_auth = AuthKitProvider(
-    authkit_domain=os.environ["AUTHKIT_DOMAIN"],
-    base_url=os.environ["AGENTOS_URL"],
-)
+    agent_os = AgentOS(
+        telemetry=False,
+        id="mcp-oauth-authkit-os",
+        description="MCP connections use WorkOS AuthKit.",
+        db=db,
+        agents=[assistant],
+        mcp=True,
+        mcp_auth=auth,
+    )
+    return agent_os.get_app()
 
-agent_os = AgentOS(
-    id="mcp-oauth-authkit-os",
-    description="AgentOS using WorkOS AuthKit for MCP OAuth.",
-    db=db,
-    agents=[authkit_agent],
-    mcp=True,
-    mcp_auth=mcp_auth,
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run AuthKit AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this server.")
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)

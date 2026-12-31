@@ -6,9 +6,9 @@ Call the server from full_os.py through its raw FastAPI surface. This example
 discovers the OS, runs one non-streaming request, consumes one SSE stream, and
 then lists the resulting persisted session.
 
-Prerequisites: full_os.py running on http://localhost:7777
+Prerequisites: full_os.py running on http://127.0.0.1:7777
 Run: .venvs/demo/bin/python cookbook/05_agent_os/01_getting_started/run_over_http.py
-Try: Compare the discovered components with http://localhost:7777/config
+Try: Compare the discovered components with http://127.0.0.1:7777/config
 """
 
 import json
@@ -19,7 +19,7 @@ import httpx
 # Create HTTP Request Helpers
 # ---------------------------------------------------------------------------
 
-BASE_URL = "http://localhost:7777"
+BASE_URL = "http://127.0.0.1:7777"
 AGENT_ID = "getting-started-agent"
 SESSION_ID = "getting-started-http-session"
 USER_ID = "getting-started-user"

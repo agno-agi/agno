@@ -1,5 +1,13 @@
 # Test Log — 25_agentos_tools
 
+## 28 December 2026 · platform_ops_agent.py after formatting
+
+**PASS** Both interpreters served the local configuration and replayed --report with model calls blocked. The stored totals came from a temporary SQLite database with scripted worker responses.
+
+## 28 December 2026 · Report from the saved database
+
+**PASS** Ran the demo against a temporary SQLite file with scripted model responses. The two real calculator calls produced two worker traces. A second --report invocation without a model key read both traces, tool usage, sessions and token totals with agent execution blocked. Also checked an absent database, failed worker and ASGI config in both interpreters.
+
 Tested 2026-07-27 on branch `feat/agentos-tools` (tip `567cbdaa0` plus the
 review-fix pass: schedule error redaction, page-scoped history summary,
 span-stats paging tiebreak, performance eval run times) with
@@ -42,3 +50,13 @@ monetary cost, only token totals" instead of estimating a spend figure.
 - Reading the same database after the demo shows the ops agent's own run in the
   platform data (sessions rise to 2, model mix to 3 runs): the toolkit observes
   the OS it runs on, including itself.
+
+## 2026-12-24 offline startup checks
+
+Imported without creating files in both development and demo environments. Ran with temporary SQLite databases and scripted provider responses where needed. All network access was blocked.
+
+### platform_ops_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the two worker requests and the summary using actual SQLite tracing and metrics. A failed worker stopped the demo. A separate ASGI startup served `/config`.

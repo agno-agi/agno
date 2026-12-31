@@ -1,55 +1,29 @@
-"""
-Executor Events
-===============
+"""Choose whether to show agent events alongside workflow and step events."""
 
-Demonstrates filtering internal executor events during streamed workflow runs.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="ResearchAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You are a helpful research assistant. Be concise.",
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Research Workflow",
-    steps=[Step(name="Research", agent=agent)],
-    stream=True,
-    stream_executor_events=False,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
-def main() -> None:
-    print("\n" + "=" * 70)
-    print("Workflow Streaming Example: stream_executor_events=False")
-    print("=" * 70)
-    print(
-        "\nThis will show only workflow and step events and will not yield RunContent and TeamRunContent events"
-    )
-    print("Filtering out internal agent/team events for cleaner output.\n")
-
-    for event in workflow.run(
-        "What is Python?",
-        stream=True,
-        stream_events=True,
-    ):
-        event_name = event.event if hasattr(event, "event") else type(event).__name__
-        print(f"  -> {event_name}")
-
+from agno.workflow import Step, Workflow
 
 if __name__ == "__main__":
-    main()
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--include-agent", action="store_true", help="Show the agent's content events."
+    )
+    options = parser.parse_args()
+
+    explainer = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Explain the concept in one sentence.
+Include a short Python example.
+""",
+    )
+    workflow = Workflow(
+        name="Python tutor",
+        steps=[Step(name="Explain", agent=explainer)],
+        stream_executor_events=options.include_agent,
+    )
+
+    for event in workflow.run("What is a list?", stream=True, stream_events=True):
+        print(event.event)

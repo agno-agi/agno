@@ -1,19 +1,9 @@
-"""
-Jev Async
-=========
-
-Triage several tickets concurrently with `adecide`. Each call answers every
-question in one request, so the batch takes about as long as one ticket.
-"""
+"""Route three support tickets concurrently and print results in input order."""
 
 import asyncio
 
 from agno.models.decision import Choice, Noul
 from agno.models.typesafe import Jev
-
-# ---------------------------------------------------------------------------
-# Create Model
-# ---------------------------------------------------------------------------
 
 jev = Jev()
 
@@ -34,15 +24,12 @@ tickets = [
 
 async def triage_all() -> None:
     results = await asyncio.gather(
-        *(jev.adecide(state=t, questions=questions) for t in tickets)
+        *(jev.adecide(state=ticket, questions=questions) for ticket in tickets)
     )
     for ticket, result in zip(tickets, results):
         print(ticket)
         print(f"  area={result['area'].value} urgent={result['urgent'].value}")
 
 
-# ---------------------------------------------------------------------------
-# Run Model
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     asyncio.run(triage_all())

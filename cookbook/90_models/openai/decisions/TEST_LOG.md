@@ -1,4 +1,13 @@
-# TEST_LOG
+# OpenAI Decisions test log
+
+## 2026-12-28 · Decision requests
+
+**PASS** — Used the development interpreter with OpenAI 3.76.1. The demo SDK predates Decisions, so only the model-level refusal tests ran there. Verified request construction and result handling with scripted HTTP responses. No live service calls.
+
+- [basic.py](basic.py) used the Decisions endpoint with three named questions. Sync and async each sent one request.
+- [schema.py](schema.py) filled a typed ticket, rejected a refused severity by default and accepted it as `None` with `--allow-refusals`. A refused team still stopped the script. Verified both clients and one request per invocation.
+
+## Earlier live checks on the previous scripts
 
 ### basic.py
 

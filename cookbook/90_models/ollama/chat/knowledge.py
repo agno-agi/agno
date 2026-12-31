@@ -1,33 +1,56 @@
-"""Run `uv pip install ddgs sqlalchemy pgvector pypdf openai ollama` to install dependencies."""
+"""Ask Ollama about a recipe stored in a temporary LanceDB index.
 
-from agno.agent import Agent
-from agno.knowledge.embedder.ollama import OllamaEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.ollama import Ollama
-from agno.vectordb.pgvector import PgVector
+Install lancedb and pull llama3.2 for both chat and embeddings.
+Leave OLLAMA_API_KEY unset to run locally.
+"""
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        embedder=OllamaEmbedder(id="llama3.2", dimensions=3072),
-    ),
-)
-# Add content to the knowledge
-knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-
-agent = Agent(model=Ollama(id="llama3.2"), knowledge=knowledge)
-agent.print_response("How to make Thai curry?", markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from os import getenv
+from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
-    pass
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
+    from agno.agent import Agent
+    from agno.knowledge.embedder.ollama import OllamaEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.ollama import Ollama
+    from agno.vectordb.lancedb import LanceDb
+
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=f"{directory}/index",
+                table_name="recipes",
+                embedder=OllamaEmbedder(
+                    host="http://localhost:11434", id="llama3.2", dimensions=3072
+                ),
+            ),
+        )
+
+        knowledge.insert(
+            name="Moonlight curry",
+            text_content=(
+                "Simmer the Moonlight curry for 11 minutes. Turn off the heat "
+                "before adding lime zest. Serve with jasmine rice."
+            ),
+        )
+        if knowledge.vector_db.get_count() < 1:
+            raise RuntimeError(
+                "Check the embedding configuration. The index is incomplete."
+            )
+
+        agent = Agent(
+            model=Ollama(host="http://localhost:11434", id="llama3.2"),
+            knowledge=knowledge,
+            search_knowledge=True,
+            instructions="""\
+Search the recipe notes before answering.
+If a detail is missing, say so instead of guessing.
+""",
+        )
+
+        agent.print_response(
+            "How long should I simmer the Moonlight curry and when do I add the lime zest?",
+            stream=True,
+        )

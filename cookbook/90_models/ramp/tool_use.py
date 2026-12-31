@@ -1,38 +1,28 @@
-"""
-Router Tool Use
-===============
-
-Cookbook example for `ramp/tool_use.py`.
-"""
+"""Give Ramp Router a web search tool through the Responses API."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.ramp import RampRouter
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=RampRouter(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Whats happening in France?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
+    from agno.models.ramp import RampRouter
+    from agno.tools.websearch import WebSearchTools
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Whats happening in France?"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats happening in France?", stream=True))
+    agent = Agent(model=RampRouter(id="gpt-5.6-luna"), tools=[WebSearchTools()])
+    prompt = (
+        "Search the web for two recent news stories from France and cite both sources."
+    )
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

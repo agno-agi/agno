@@ -1,6 +1,7 @@
 """Session-busy conflicts preserve keep-alive; other Agno errors retain their existing handling."""
 
 import http.client
+import json
 import socket
 import threading
 import time
@@ -29,9 +30,10 @@ class QuietAgent(BaseExternalAgent):
         return "ok"
 
 
-def _busy_app(tmp_path, base_app=None):
-    """An AgentOS whose only session has a turn in flight, so every run is a 409."""
-    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+def _busy_app(tmp_path, base_app=None, *, db=None):
+    """Start with a turn in flight so that overlapping requests get a 409."""
+    if db is None:
+        db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     agent = QuietAgent(id="quiet", db=db)
     db.upsert_session(AgentSession(session_id="s", agent_id="quiet"))
     db.upsert_run(
@@ -90,7 +92,8 @@ def test_other_agno_errors_keep_existing_handling(tmp_path, error, use_base_app)
 
 @pytest.mark.parametrize("use_base_app", [False, True])
 def test_session_busy_409_keeps_the_connection_open(tmp_path, use_base_app):
-    app = _busy_app(tmp_path, FastAPI() if use_base_app else None)
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    app = _busy_app(tmp_path, FastAPI() if use_base_app else None, db=db)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -115,14 +118,27 @@ def test_session_busy_409_keeps_the_connection_open(tmp_path, use_base_app):
                 "POST", "/agents/quiet/runs", body=body, headers={"Content-Type": "application/x-www-form-urlencoded"}
             )
             response = conn.getresponse()
-            response.read()
+            payload = json.loads(response.read())
+            assert payload["error_id"] == "session_busy"
             assert conn.sock is original_socket
             statuses.append((response.status, response.will_close))
         assert statuses == [(409, False)] * 3
+
+        # Finish the blocking turn, then retry on the original HTTP connection.
+        db.upsert_run(
+            run=RunOutput(run_id="busy", session_id="s", agent_id="quiet", status=RunStatus.completed), session_id="s"
+        )
+        conn.request(
+            "POST", "/agents/quiet/runs", body=body, headers={"Content-Type": "application/x-www-form-urlencoded"}
+        )
+        response = conn.getresponse()
+        assert json.loads(response.read())["content"] == "ok"
+        assert response.status == 200 and conn.sock is original_socket
     finally:
         conn.close()
         server.should_exit = True
         thread.join(timeout=5)
+        db.close()
 
 
 @pytest.mark.parametrize("error_type", [SessionBusyError, AgnoError])

@@ -1,31 +1,18 @@
-"""Tool use example using OpenRouter with the Responses API.
-
-This demonstrates using tools with OpenRouter's Responses API endpoint.
-GPT reasoning items are replayed with tool calls between stateless requests.
-
-Requirements:
-- Set OPENROUTER_API_KEY environment variable
-"""
-
-from agno.agent import Agent
-from agno.models.openrouter import OpenRouterResponses
-from agno.tools.duckduckgo import DuckDuckGoTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenRouterResponses(id="openai/gpt-5.6-luna", reasoning_effort="high"),
-    tools=[DuckDuckGoTools()],
-    markdown=True,
-)
-
-agent.print_response("What is the latest news about AI?", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+"""Combine high reasoning effort with DuckDuckGo search using OpenRouter Responses."""
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.openrouter import OpenRouterResponses
+    from agno.tools.duckduckgo import DuckDuckGoTools
+
+    agent = Agent(
+        model=OpenRouterResponses(id="openai/gpt-oss-120b", reasoning_effort="high"),
+        tools=[
+            DuckDuckGoTools(enable_search=False, fixed_max_results=5, timelimit="w")
+        ],
+    )
+
+    agent.print_response(
+        "Find two AI news reports from this week. Compare them and link to each source.",
+        stream=True,
+    )

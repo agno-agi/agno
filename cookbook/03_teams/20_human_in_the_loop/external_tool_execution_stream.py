@@ -1,89 +1,100 @@
-"""Team HITL Streaming: Member agent tool with external execution.
+"""Resume a stream with a file listing supplied by the calling application."""
 
-This example demonstrates how a team pauses when a member agent's tool
-requires external execution in streaming mode. The tool result is provided
-by the caller rather than being executed by the agent.
-
-Note: When streaming with member agents, use isinstance() with TeamRunPausedEvent
-to distinguish the team's pause from member agent pauses.
-"""
-
-import shlex
-import subprocess
+from collections.abc import Iterable
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.run.team import RunPausedEvent as TeamRunPausedEvent
-from agno.team.team import Team
+from agno.run import team as team_events
+from agno.run.agent import RunErrorEvent as MemberError
+from agno.team import Team
 from agno.tools import tool
-from agno.utils import pprint
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(db_file="tmp/team_hitl_stream.db")
 
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
 @tool(external_execution=True)
-def run_shell_command(command: str) -> str:
-    """Execute a shell command on the server.
-
-    Args:
-        command (str): The shell command to execute
-    """
-    return subprocess.check_output(shlex.split(command)).decode("utf-8")
+def list_files(folder: str) -> str:
+    """Request the names in a sample folder from the caller."""
+    raise RuntimeError("The caller provides the file list.")
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-ops_agent = Agent(
-    name="Ops Agent",
-    role="Handles server operations",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[run_shell_command],
-    db=db,
-)
+def show_stream(events: Iterable[object]) -> team_events.RunPausedEvent | None:
+    """Display the leader's reply and pause only on a team event."""
+    outcome = None
+    for event in events:
+        if isinstance(event, team_events.RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, (team_events.RunErrorEvent, MemberError)):
+            raise RuntimeError(str(event.content))
+        elif isinstance(
+            event, (team_events.RunPausedEvent, team_events.RunCompletedEvent)
+        ):
+            outcome = event
+
+    print()
+    if isinstance(outcome, team_events.RunPausedEvent):
+        return outcome
+    if outcome is None:
+        raise RuntimeError("The team stream ended without a result.")
+    for member in outcome.member_responses:
+        member.raise_for_status()
+    return None
 
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="SRE Team",
-    members=[ops_agent],
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=db,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    for run_event in team.run("List the files in the current directory", stream=True):
-        # Use isinstance to check for team's pause event (not the member agent's)
-        if isinstance(run_event, TeamRunPausedEvent):
-            print("Team paused - requires external execution")
-            for req in run_event.active_requirements:
-                if req.needs_external_execution:
-                    print(f"  Tool: {req.tool_execution.tool_name}")
-                    print(f"  Args: {req.tool_execution.tool_args}")
+    db = SqliteDb(db_file="tmp/team_decisions.db")
+    assistant = Agent(
+        id="files",
+        name="File Assistant",
+        model="openai:gpt-6.1-terra",
+        tools=[list_files],
+        instructions="""\
+Use list_files once with the requested folder name.
+If the caller declines access, stop and report that outcome.
+""",
+        db=db,
+    )
+    team = Team(
+        name="Operations",
+        model="openai:gpt-6.1-terra",
+        members=[assistant],
+        db=db,
+        instructions="""\
+Ask the File Assistant to list the sample files.
+Report only the returned names or the refusal. Do not retry.
+""",
+    )
 
-                    # Execute the tool externally
-                    result = run_shell_command.entrypoint(
-                        **req.tool_execution.tool_args
-                    )
-                    req.set_external_execution_result(result)
-
-            response = team.continue_run(
-                run_id=run_event.run_id,
-                session_id=run_event.session_id,
-                requirements=run_event.requirements,
-                stream=True,
-            )
-            pprint.pprint_run_response(response)
+    paused = show_stream(
+        team.run(
+            "Which files are in the sample folder named reports?",
+            stream=True,
+            stream_events=True,
+        )
+    )
+    if paused:
+        for requirement in paused.active_requirements:
+            call = requirement.tool_execution
+            if (
+                not requirement.needs_external_execution
+                or not call
+                or call.tool_name != "list_files"
+            ):
+                raise RuntimeError("Unexpected external request.")
+            print(requirement.member_agent_name, call.tool_name, call.tool_args)
+            # Only the caller's sample folder is available.
+            if call.tool_args == {"folder": "reports"}:
+                listing = "april.csv, may.csv"
+            else:
+                listing = "Access declined. Only reports is available."
+            print("Caller returned:", listing)
+            requirement.set_external_execution_result(listing)
+        resumed = team.continue_run(
+            run_id=paused.run_id,
+            session_id=paused.session_id,
+            requirements=paused.requirements,
+            stream=True,
+            stream_events=True,
+        )
+        if show_stream(resumed):
+            raise RuntimeError("A second pause needs a separate decision.")
+    else:
+        print("No pause requested.")

@@ -12,7 +12,6 @@ Try: fetch GET http://127.0.0.1:7781/a2a/agents/a2a-assistant/.well-known/agent-
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.tools.calculator import CalculatorTools
 
@@ -33,14 +32,11 @@ a2a_assistant = Agent(
     id="a2a-assistant",
     name="A2A Assistant",
     description="An Agno Agent served through the standard A2A interface.",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions=[
-        "Answer requests received over A2A.",
-        "Use the calculator for arithmetic.",
-        "Keep responses concise.",
-    ],
+    model="openai:gpt-6.1-terra",
+    instructions="""Answer requests received over A2A.
+Use the calculator for arithmetic.
+Keep responses concise.""",
     tools=[CalculatorTools()],
-    markdown=True,
 )
 
 # ---------------------------------------------------------------------------

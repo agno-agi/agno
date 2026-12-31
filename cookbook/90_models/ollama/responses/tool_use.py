@@ -1,32 +1,28 @@
-"""Tool use example using Ollama with the OpenAI Responses API.
+"""Give Ollama’s Responses API a web search tool and ask for sources."""
 
-This demonstrates using tools with Ollama's Responses API endpoint.
+from argparse import ArgumentParser
 
-Requirements:
-- Ollama v0.13.3 or later running locally
-- Run: ollama pull llama3.1:8b
-"""
-
-from agno.agent import Agent
-from agno.models.ollama import OllamaResponses
-from agno.tools.duckduckgo import DuckDuckGoTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OllamaResponses(id="gpt-oss:20b"),
-    tools=[DuckDuckGoTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What is the latest news about AI?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("What is the latest news about AI?", stream=True)
+    from agno.agent import Agent
+    from agno.models.ollama import OllamaResponses
+    from agno.tools.duckduckgo import DuckDuckGoTools
+
+    agent = Agent(
+        model=OllamaResponses(
+            id="gpt-oss:20b", host="http://localhost:11434", api_key=None
+        ),
+        tools=[DuckDuckGoTools()],
+        instructions="""\
+Search for recent reporting and cite the source of each claim.
+If you cannot verify a development, leave it out.
+""",
+    )
+    prompt = "What are two recent developments in open source AI?"
+
+    agent.print_response(prompt, stream=args.stream)

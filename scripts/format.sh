@@ -4,7 +4,7 @@
 #
 #    Agno Format
 #
-#    ruff format + import sort for agno, agnoctl, agno_infra and cookbook.
+#    ruff format + import sort for agno, agnoctl, agno_infra, benchmarks and cookbook.
 #
 #    Usage: ./scripts/format.sh
 #
@@ -69,6 +69,10 @@ run_step "import sort" ruff check --select I --fix "${REPO_ROOT}/libs/agnoctl"
 target "agno_infra"
 run_step "ruff format" ruff format "${REPO_ROOT}/libs/agno_infra"
 run_step "import sort" ruff check --select I --fix "${REPO_ROOT}/libs/agno_infra"
+
+target "benchmarks"
+run_step "ruff format" ruff format "${REPO_ROOT}/benchmarks/agno"
+run_step "import sort" ruff check --select I --fix "${REPO_ROOT}/benchmarks/agno"
 
 target "cookbook"
 run_step "ruff format" ruff format "${REPO_ROOT}/cookbook"

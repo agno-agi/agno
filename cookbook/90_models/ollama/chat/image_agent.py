@@ -1,34 +1,23 @@
-"""
-Ollama Image Agent
-==================
+"""Use llama3.2-vision to write a short story inspired by a restaurant receipt."""
 
-Cookbook example for `ollama/chat/image_agent.py`.
-"""
-
+from os import getenv
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.ollama import Ollama
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Ollama(id="llama3.2-vision"),
-    markdown=True,
-)
-
-image_path = Path(__file__).parent.joinpath("super-agents.png")
-agent.print_response(
-    "Write a 3 sentence fiction story about the image",
-    images=[Image(filepath=image_path)],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
+    from agno.models.ollama import Ollama
+
+    agent = Agent(model=Ollama(host="http://localhost:11434", id="llama3.2-vision"))
+
+    cookbook = Path(__file__).resolve().parents[3]
+    receipt = cookbook / "11_knowledge/assets/restaurant_invoice.png"
+    agent.print_response(
+        "Write a three-sentence story about the meal on this receipt.",
+        images=[Image(filepath=receipt)],
+        stream=True,
+    )

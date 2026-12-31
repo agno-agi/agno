@@ -1,16 +1,180 @@
 # Test Log: 26_authorization
 
+## 28 December 2026 · Authorization walkthroughs
+
+**PASS** Exercised all 17 scripts locally in both environments. Checked Bob's three role states, the two-user inbox, the local issuer, console and API-only routes, admin-only token creation, scopes, disabled users, metrics, audit and session deletion. Reused the same token across changes to a role and a user's status. Used temporary SQLite databases and synthetic identities. No external identity provider, browser or model call.
+
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### managed_roles.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/26_authorization/managed_roles.py` from the repository root.
+
+**Result:** Bob moved from read-only to run access, then lost both permissions.
+
+---
+
+### idp_roles_claim.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/26_authorization/idp_roles_claim.py` from the repository root.
+
+**Result:** Local role claims produced read and management decisions.
+
+---
+
+### custom_authorization_provider.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/26_authorization/custom_authorization_provider.py` from the repository root.
+
+**Result:** The tier examples printed both allowed and blocked operations.
+
+---
+
+### built_ins_need_their_own_scope.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/26_authorization/built_ins_need_their_own_scope.py` from the repository root.
+
+**Result:** Compared team visibility under several scopes. The output included both visible and hidden results.
+
+---
+
+## 24 December 2026
+
+From the repository root, run `.venvs/demo/bin/python cookbook/05_agent_os/26_authorization/<filename>`.
+Use the [local setup and request examples](README.md) for server commands and
+flags. The checks used this worktree's Agno code, temporary SQLite files and
+synthetic identities. All 17 modules imported without writing files or building
+apps. The four terminal examples ran twice. Server checks intercepted the
+entry point to bind Uvicorn on individual loopback ports. The demo run made
+103 HTTP checks plus a console page load. External sockets were blocked.
+Successful model runs used scripted responses. Browser interactions, external
+issuers, remote FGA and paid models remain untested.
+
+### managed_roles.py
+
+**Status:** PASS offline
+
+**Result:** Bob could read as viewer, could run as member and lost both grants after removal.
+
+### managed_users.py
+
+**Status:** PASS offline
+
+**Result:** Bob read the agent, got 403 after disabling and read it again with the same token after reactivation. Dave was provisioned as viewer. A missing token and wrong audience returned 401.
+
+### directory_without_auth.py
+
+**Status:** PASS offline
+
+**Result:** Three anonymous workflow runs produced the expected echo and two distinct directory users.
+
+### managed_roles_sessions.py
+
+**Status:** PASS offline
+
+**Result:** Bob could list two sessions. His update and deletion returned 403. Val deleted one with 204 and the count fell to one.
+
+### managed_roles_audit.py
+
+**Status:** PASS offline
+
+**Result:** Alice saw both role changes and allow and deny decisions. Bob received 403 on both audit routes.
+
+### complete_setup.py
+
+**Status:** PASS offline
+
+**Result:** Bob could inspect both agents and could not run the research agent. Carol got the scripted reply. Both an assigned admin and scoped operator could list users.
+
+### manage_users_and_roles.py
+
+**Status:** PASS offline
+
+**Result:** The API had no persona endpoint. In console mode the HTML loaded, an unrelated token failed and Bob could not mint a token. The same persona token went from blocked to a successful scripted run after promotion and was denied after disabling. A configured key prevented console startup.
+
+### manage_users.py
+
+**Status:** PASS offline
+
+**Result:** Admin scope listed users. The seeded subject alone had no admin grant. The roles endpoint returned 404 even with admin scope.
+
+### user_management_metrics.py
+
+**Status:** PASS offline
+
+**Result:** Metrics showed six users, five active, one disabled and two without a role. Daily counts were two, one and three. Bob received 403.
+
+### idp_roles_claim.py
+
+**Status:** PASS offline
+
+**Result:** Checked seven combinations of single, list, missing and unknown role claims. Erin's local assignment supplied the fallback.
+
+### custom_audit_sink.py
+
+**Status:** PASS offline
+
+**Result:** The temporary JSON Lines file recorded a role edit plus successful and denied reads.
+
+### custom_authorization_provider.py
+
+**Status:** PASS offline
+
+**Result:** Checked five tiers, missing and malformed claims, visible resources and rejection of unrelated route scopes.
+
+### idp_workos_auth0.py
+
+**Status:** PASS offline
+
+**Result:** Both the built-in demo issuer and a separate local JWKS fixture worked. Member read access and admin config access succeeded. Wrong issuer or audience returned 401. Unknown and malformed roles returned 403.
+
+### custom_policy_engine.py
+
+**Status:** PASS offline
+
+**Result:** Carol could run after a scope update. Denied reads disappeared from both the detail and collection endpoints. Replacing the role with only sessions access removed the agent grant.
+
+### fga_relationship_based.py
+
+**Status:** PASS offline
+
+**Result:** Alice ran with a relationship, Bob could only read, and Carol needed a matching scope to read.
+
+### roles_and_default_role.py
+
+**Status:** PASS offline
+
+**Result:** Dana's config request changed from 403 to 200 after promotion. Erin remained a member and the operator could use a token scope.
+
+### built_ins_need_their_own_scope.py
+
+**Status:** PASS offline
+
+**Result:** Member and wildcard team reads excluded Super Agent. Platform, admin and the named scope included it.
+
+## Earlier checks
+
 Last updated: 2026-12-04 (the `PLATFORM` list now holds `filesystem:read`, so a platform user
 reads files through Super Agent. Ran 16 and 17 with the branch's `libs/agno` and with `main`'s,
 each from a clean `tmp/` database: both exit 0 with no traceback and print the same ALLOWED and
 BLOCKED lines on both. 16 keeps its database between runs, so a second run finds dana already on
 `platform` and prints ALLOWED for her first `GET /config`.)
 
-Earlier (2026-11-25): (added `17_built_ins_need_their_own_scope.py`: a wildcard or type-wide
+Earlier (2026-11-25): (added `built_ins_need_their_own_scope.py`: a wildcard or type-wide
 scope no longer reaches Super Agent, Platform Builder or Mini Agent. Ran 16 and 17 with the
 branch's `.venv`: both exit 0.)
 
-Earlier (2026-11-24): (added `16_roles_and_default_role.py` for roles as objects, the scope
+Earlier (2026-11-24): (added `roles_and_default_role.py` for roles as objects, the scope
 lists and the default role on the user directory. On this branch the role store and `/authz` are
 on whenever authorization is on, and token scopes count beside roles unless
 `trust_token_scopes=False` is set. Re-ran 01 to 06 and 09 to 15 with the branch's `.venv` and with
@@ -73,7 +237,7 @@ authorization engine: managed roles persist to throwaway SQLite under `tmp/`, th
 FGA example runs on an in-memory store, and the IdP example mints its own
 throwaway keys.
 
-### 01_managed_roles.py
+### managed_roles.py
 
 **Status:** PASS
 
@@ -88,7 +252,7 @@ runtime role change took effect on the next request with no new token.
 
 ---
 
-### 02_managed_users.py
+### managed_users.py
 
 **Status:** PASS
 
@@ -106,7 +270,7 @@ ALLOWED (200) immediately with `role=viewer` rather than landing inert.
 
 ---
 
-### 03_directory_without_auth.py
+### directory_without_auth.py
 
 **Status:** PASS
 
@@ -123,12 +287,12 @@ switch and isolation are advisory. Directory started empty; a no-token run as
 `chegizkhan` auto-registered him (`get` False -> True), and `subotai` registered
 on his run too, leaving a two-person roster. After `set_disabled("chegizkhan",
 True)`, his next no-token run still returned ALLOWED (200) -- confirming the flag
-is advisory, not enforced, without auth. Points to 02_managed_users.py for the
+is advisory, not enforced, without auth. Points to managed_users.py for the
 enforced kill switch.
 
 ---
 
-### 04_managed_roles_sessions.py
+### managed_roles_sessions.py
 
 **Status:** PASS
 
@@ -142,7 +306,7 @@ otherwise.
 
 ---
 
-### 05_managed_roles_audit.py
+### managed_roles_audit.py
 
 **Status:** PASS
 
@@ -156,7 +320,7 @@ were written and printed.
 
 ---
 
-### 06_complete_setup.py
+### complete_setup.py
 
 **Status:** PASS
 
@@ -177,7 +341,7 @@ alice (admin) listed both; bob was refused (403). No `include_router` in the fil
 
 ---
 
-### 07_manage_users_and_roles.py
+### manage_users_and_roles.py
 
 **Status:** PASS
 
@@ -192,7 +356,7 @@ unauthenticated request returned 401; a viewer token on an admin route returned
 
 ---
 
-### 08_manage_users.py
+### manage_users.py
 
 **Status:** PASS
 
@@ -200,7 +364,7 @@ unauthenticated request returned 401; a viewer token on an admin route returned
 
 **Description:** A users-ONLY serving backend -- a user directory with authorization
 (scope plane) but NO role store, mounting only `/users`. The users-only counterpart
-of 07_manage_users_and_roles.py, for a frontend that renders a plain User-Management
+of manage_users_and_roles.py, for a frontend that renders a plain User-Management
 page (no role selector).
 
 **Result:** Admin token (agent_os:admin scope) listed the seeded users
@@ -212,7 +376,7 @@ so a frontend gets a clean users-only API.
 
 ---
 
-### 09_user_management_metrics.py
+### user_management_metrics.py
 
 **Status:** PASS
 
@@ -237,7 +401,7 @@ for the role defined without one), and `GET /users/bob` returned `role_slug anal
 
 ---
 
-### 10_idp_roles_claim.py
+### idp_roles_claim.py
 
 **Status:** PASS
 
@@ -256,7 +420,7 @@ claim-less user with a stored viewer assignment read (200); the token-role admin
 
 ---
 
-### 11_custom_audit_sink.py
+### custom_audit_sink.py
 
 **Status:** PASS
 
@@ -274,7 +438,7 @@ without a database reader.
 
 ---
 
-### 12_custom_authorization_provider.py
+### custom_authorization_provider.py
 
 **Status:** PASS
 
@@ -288,7 +452,7 @@ route gate and the per-resource gate.
 
 ---
 
-### 13_idp_workos_auth0.py
+### idp_workos_auth0.py
 
 **Status:** PASS
 
@@ -308,7 +472,7 @@ verified. It is now enforced, and this example is the regression demo for it.
 
 ---
 
-### 14_custom_policy_engine.py
+### custom_policy_engine.py
 
 **Status:** PASS
 
@@ -327,7 +491,7 @@ the engine's own dict showed the new scope.
 
 ---
 
-### 15_fga_relationship_based.py
+### fga_relationship_based.py
 
 **Status:** PASS
 
@@ -342,7 +506,7 @@ relationship; bob and carol denied.
 
 ---
 
-### 16_roles_and_default_role.py
+### roles_and_default_role.py
 
 **Status:** PASS
 
@@ -361,7 +525,7 @@ role was created (201) and listed beside `member` (default, 8 scopes) and `platf
 
 ---
 
-### 17_built_ins_need_their_own_scope.py
+### built_ins_need_their_own_scope.py
 
 **Status:** PASS
 
@@ -387,7 +551,7 @@ and `teams:*:read` were BLOCKED (403); the token with `teams:superagent:read` wa
 
 **Description:** The static browser console for the `/authz` admin API, served
 from `http://localhost:3000` (a CORS-allowed origin) against a running
-`07_manage_users_and_roles.py` and driven end to end in a real browser: connect
+`manage_users_and_roles.py` and driven end to end in a real browser: connect
 with the printed admin token, become bob (viewer), exercise the playground,
 change his role live, and read every admin tab.
 

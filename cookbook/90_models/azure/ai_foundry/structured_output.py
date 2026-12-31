@@ -1,66 +1,32 @@
-"""
-Azure Structured Output
-=======================
+"""Validate a movie pitch locally with the classic Azure AI Foundry adapter."""
 
-Cookbook example for `azure/ai_foundry/structured_output.py`.
-"""
+from os import environ
 
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.azure import AzureAIFoundry
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="Describe the plot in three sentences.")
+    ending: str
 
-
-# Agent that uses structured outputs with strict_output=True (default)
-structured_output_agent = Agent(
-    model=AzureAIFoundry(id="gpt-5.6-luna"),
-    description="You write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# Agent with strict_output=False (guided mode)
-# strict_output=False: Attempts to follow the schema as a guide but may occasionally deviate
-guided_output_agent = Agent(
-    model=AzureAIFoundry(id="gpt-5.6-luna", strict_output=False),
-    description="You write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# Get the response in a variable
-# structured_output_response: RunOutput = structured_output_agent.run("New York")
-# pprint(structured_output_response.content)
-
-structured_output_agent.print_response("New York")
-guided_output_agent.print_response("New York")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.azure import AzureAIFoundry
+
+    # This adapter uses the prompt to describe the schema and parses the response locally.
+    agent = Agent(
+        model=AzureAIFoundry(id=environ["AZURE_FOUNDRY_DEPLOYMENT"]),
+        output_schema=MovieScript,
+        instructions="Write a movie script based on the requested setting or story idea.",
+    )
+
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

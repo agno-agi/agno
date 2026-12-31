@@ -1,5 +1,99 @@
 # Test Log: 22_studio
 
+## 28 December 2026 · Local Studio lifecycle
+
+**PASS** Ran all nine examples with temporary databases and scripted provider replies as needed in both environments. Verified the keyless coach, unknown machine refusal, named and default learning, repeated HTTP creation and publication of version 1, registry refusal for the direct runner, dispatcher list/run tools, inline schema, workflow conflict and approval paths. No hosted model or remote Studio service.
+
+## Studio review · 24 December 2026
+
+The six checks below passed in the development and demo environments with temporary SQLite databases, in-process HTTP clients and simulated model responses. Imports created no databases. No real provider or server was contacted. The focused Studio tests also passed in both environments (186 each).
+
+### studio_hitl_agent.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Review the proposed calculator agent before saving it. Run `python cookbook/05_agent_os/22_studio/studio_hitl_agent.py`.
+
+**Result:** Interactive approval, decline and automatic approval worked. Declining saved no draft. Either question could come first. Invalid choices, altered proposals and a seventh continuation stopped before any extra draft was written.
+
+---
+
+### studio_hitl_agent_os.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Continue the paused AgentOS run using the HTTP client. Run `python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py`. Run the same command with `--demo` in a second terminal.
+
+**Result:** The local app saved a draft owned by the requester and hid it from another scoped user. The client refused changed inputs, publication, a repeated decision and a seventh continuation. Drafts survived app restart.
+
+---
+
+### standalone_studio_agent.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compose a tutor and try two concurrent workflow edits. Run `python cookbook/05_agent_os/22_studio/standalone_studio_agent.py --workflow-only`.
+
+**Result:** The simulated Claude builder published two tutor versions under one author. The direct workflow ran with both keys absent, created draft 2 and returned version_conflict for the stale edit.
+
+---
+
+### inline_output_schema.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Load a stored schema and inspect structured output. Run `python cookbook/05_agent_os/22_studio/inline_output_schema.py`.
+
+**Result:** The simulated response loaded as a Person with the expected role. The unsupported uniqueItems constraint returned invalid_request.
+
+---
+
+### studio_tools_agent.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Publish an arithmetic agent over HTTP. Run `python cookbook/05_agent_os/22_studio/studio_tools_agent.py`. Run the same command with `--demo` in a second terminal.
+
+**Result:** The local app published version 1 for studio-demo-user. A second user could read it after publication. The client stopped on missing registry entries and a simulated connection failure.
+
+---
+
+### registry_learning.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Attach and detach a registered learning machine. Run `python cookbook/05_agent_os/22_studio/registry_learning.py`.
+
+**Result:** The default local run reused the registered machine, then detached it. The optional provider run was skipped.
+
+---
+
+### studio_runner_direct.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Run a Studio agent directly. Run `python cookbook/05_agent_os/22_studio/studio_runner_direct.py`.
+
+**Result:** Both local components appeared in the list. The greeter ran and the second runner refused the calculator without making a model request. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
+### studio_runner_dispatcher.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Delegate to a Studio component. Run `python cookbook/05_agent_os/22_studio/studio_runner_dispatcher.py`.
+
+**Result:** The dispatcher listed the published component and ran the haiku writer. The sample haiku reached the dispatcher and the terminal showed its reply. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
+### registry_learning.py · 2026-12-24
+
+**PASS local** — Ran `python cookbook/05_agent_os/22_studio/registry_learning.py` twice in both environments with sockets blocked. The example listed two namespaces, resolved the named machine by identity, refused an unknown name, showed user-specific and entity tools, initialized both default stores and detached the reference. A pre-existing database placeholder remained untouched on import and all runs. Checked the optional `--run` branch with a substitute for `print_response`. No live model call. The focused Studio, registry and learning suite passed 234 tests.
+
+## Earlier checks
+
 All seven examples record the 2026-08-18 live pass for the Studio 3.0 rewrite
 (draft-by-default lifecycle, StudioResult envelopes, archive/restore), against
 worktree commit `9ea0b121a` on branch `feat/studio-3.0`, loaded through
@@ -163,5 +257,55 @@ live pass.
 **Description:** Created a published Agent through `StudioTools.create_agent` with a plain JSON Schema, read it back with `get_component`, loaded it with `get_agent_by_id`, ran it on `gpt-5.6-luna`, then submitted a schema using `uniqueItems`.
 
 **Result:** The Agent loaded with a `Person` model and the run returned a `Person` instance with `nickname: None`, a field the text did not state. The `uniqueItems` schema was refused with `invalid_request` and the reason `at properties/tags: unsupported keyword(s): uniqueItems`.
+
+---
+
+## 2026-12-24 offline startup checks
+
+Imported without creating files in both development and demo environments. Ran with temporary SQLite databases and scripted provider responses where needed. All network access was blocked.
+
+### inline_output_schema.py
+
+**Status:** PASS (offline)
+
+**Result:** Created and reloaded a typed `Person`, returned Dana as a designer with no nickname, and refused `uniqueItems` with `invalid_request`.
+
+### registry_and_components.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the HTTP demo against the app in memory. Observed a draft 404, stale write 409, published version 2, archive 204, disappearance and restore. The component survived another startup.
+
+### standalone_studio_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the Claude sequence with scripted tool calls. Checked two published versions, created the loop workflow, appended a draft and observed `version_conflict` on the stale edit.
+
+### studio_hitl_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Resolved all three pauses with automatic approval and repeated with manual rejection. Only the approved run saved a draft. Automatic confirmation refused deletion, a different ID and immediate publication.
+
+### studio_hitl_agent_os.py
+
+**Status:** PASS (offline)
+
+**Result:** Continued the same run through feedback, free text and confirmation. The draft survived a restart and stayed hidden from a second user. Automatic confirmation refused archiving, a different ID and immediate publication.
+
+### studio_tools_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the in-process HTTP demo and checked version 1 and its owner. A second user could read the published agent after restart.
+
+### registry_and_components.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/22_studio/registry_and_components.py` using temporary SQLite, both through the local app and over loopback in each environment.
+
+**Result:** The client found the registered model and promoted a new draft to current version 1. Repeated invocations produced distinct component IDs. No provider calls. Separate regression checks covered draft dispatch, version conflicts and restore.
 
 ---

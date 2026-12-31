@@ -20,9 +20,6 @@ import sys
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.anthropic import Claude
-from agno.models.google import Gemini
-from agno.models.openai import OpenAIResponses
 from agno.run.agent import (
     ModelRequestStartedEvent,
     RunOutput,
@@ -32,13 +29,12 @@ from agno.run.agent import (
 )
 from agno.tools import report_tool_progress
 from agno.tools.mcp import MCPTools
-
-SERVER = Path(__file__).parent / "server.py"
+from mcp import StdioServerParameters
 
 MODELS = {
-    "openai": lambda: OpenAIResponses(id="gpt-5.6-luna"),
-    "anthropic": lambda: Claude(id="claude-sonnet-5-5"),
-    "gemini": lambda: Gemini(id="gemini-3.7-flash"),
+    "openai": "openai:gpt-6.1-terra",
+    "anthropic": "anthropic:claude-sonnet-5-5",
+    "gemini": "google:gemini-3.7-flash",
 }
 
 # ---------------------------------------------------------------------------
@@ -79,14 +75,18 @@ async def get_exchange_rate(currency: str) -> str:
 
 async def run_agent(provider: str) -> None:
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=StdioServerParameters(
+            command=sys.executable,
+            args=[str(Path(__file__).with_name("server.py").resolve())],
+        ),
         enable_tasks=True,
         include_tools=["generate_report"],
         timeout_seconds=10,
         task_timeout_seconds=120,
     ) as report_tools:
         agent = Agent(
-            model=MODELS[provider](),
+            model=MODELS[provider],
             tools=[report_tools, check_inventory, get_exchange_rate],
             instructions="Call every tool the user asks for in the same turn, all at once.",
         )
@@ -117,4 +117,7 @@ async def run_agent(provider: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(run_agent(sys.argv[1] if len(sys.argv) > 1 else "openai"))
+    provider = sys.argv[1] if len(sys.argv) > 1 else "openai"
+    if provider not in MODELS:
+        raise SystemExit("Choose openai, anthropic or gemini.")
+    asyncio.run(run_agent(provider))

@@ -1,14 +1,14 @@
-# 04_workflows/07_cel_expressions
+# Common Expression Language (CEL) in workflows
 
-## Scope
-Runnable workflow examples under: cookbook/04_workflows/07_cel_expressions
+Control a workflow with short CEL expressions. All 14 examples run locally with deterministic Python steps and require no model or credentials.
 
-## Subdirectories
-- condition/: Additional examples for condition.
-- loop/: Additional examples for loop.
-- router/: Additional examples for router.
+From the repository root with your environment active, try a condition that selects a queue.
 
-## Prerequisites
-- Activate the demo environment: .venvs/demo/bin/python
-- Load API keys with direnv allow (requires a local .envrc file).
-- CEL examples require cel-python installed.
+```bash
+uv pip install -U agno cel-python
+python cookbook/04_workflows/07_cel_expressions/condition/cel_additional_data.py
+```
+
+- [Conditions](./condition/) use inputs, previous results or session state to choose a branch.
+- [Loops](./loop/) stop on a marker, a review result or an iteration count.
+- [Routers](./router/) select a named step or an indexed choice.

@@ -13,7 +13,7 @@ The interface needs Python 3.11 or newer. Replies go out through the Microsoft
 Teams Python SDK (`microsoft-teams-apps`). Install the optional extra:
 
 ```bash
-pip install -U "agno[msteams]"
+uv pip install -e "libs/agno[os,sqlite,msteams]" openai ddgs
 ```
 
 On Python 3.9 and 3.10 the extra still installs, but importing the interface
@@ -34,9 +34,29 @@ process environment to turn this off (needs python-dotenv 1.2 or newer).
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
 | `authorize_senders.py` | Run each Teams sender as their own AgentOS user (their UPN), under the user directory and authorization |
 
+## Check the route locally
+
+From the repository root, use sample credentials for one process. Run this
+on loopback without a public proxy. You do not need a model key for this check.
+
+```bash
+PYTHON_DOTENV_DISABLED=1 MICROSOFT_APP_ID=local-bot \
+MICROSOFT_APP_PASSWORD=local-only MICROSOFT_APP_TENANT_ID=local-tenant \
+python cookbook/05_agent_os/33_msteams/basic.py
+```
+
+In another terminal, check that the interface is available.
+
+```bash
+curl -sS http://127.0.0.1:7777/msteams/status
+```
+
+Look for `{"status":"available"}`. This checks the local route only. Stop the
+server with Ctrl+C before configuring the bot for real messages.
+
 ## Prerequisites
 
-Every example needs a Teams bot with three values, plus a public HTTPS address
+Live messaging needs a Teams bot with three values, plus a public HTTPS address
 that Teams can reach:
 
 | Variable | Purpose |
@@ -117,27 +137,13 @@ not supported.
    export OPENAI_API_KEY="..."
    ```
 
-3. Start the example and expose port 7777 through an HTTPS tunnel or a
-   deployment, then point the bot's messaging endpoint at that address
+3. Start the example and forward only `POST /msteams/messages` through an HTTPS
+   proxy to `127.0.0.1:7777`. For two bots use their respective paths under
+   [Multiple Bots](#multiple-bots). Keep all other routes private. Point the
+   messaging endpoint at the matching public URL
    (Option A step 5, Option B step 2). The endpoint must be reachable when
    Teams delivers the first message, because the Bot Connector times out after
    about fifteen seconds.
-
-Verify the credentials before sending a message. This is the same token request
-the interface makes for every reply:
-
-```bash
-curl -s -o /dev/null -w "%{http_code}\n" \
-  -X POST "https://login.microsoftonline.com/$MICROSOFT_APP_TENANT_ID/oauth2/v2.0/token" \
-  -d "grant_type=client_credentials" \
-  -d "client_id=$MICROSOFT_APP_ID" \
-  -d "client_secret=$MICROSOFT_APP_PASSWORD" \
-  -d "scope=https://api.botframework.com/.default"
-```
-
-`200` means replies will send. `401` means the secret is wrong, and `400` means
-the tenant or app ID is wrong; drop the `-o /dev/null` to read Microsoft's
-error.
 
 ## Install the Bot in Teams
 
@@ -191,14 +197,19 @@ AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 ## Run an Example
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/team.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/workflow.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/reasoning_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/multiple_bots.py
+python cookbook/05_agent_os/33_msteams/basic.py
+python cookbook/05_agent_os/33_msteams/team.py
+python cookbook/05_agent_os/33_msteams/workflow.py
+python cookbook/05_agent_os/33_msteams/reasoning_agent.py
+python cookbook/05_agent_os/33_msteams/multiple_bots.py
 ```
 
-Only one standalone example should bind to port 7777 at a time.
+Run one example at a time from the repository root. The five basic, reasoning, team, workflow and multiple-bot examples use
+an `app()` factory and listen on `127.0.0.1:7777`. Use dedicated test
+accounts and synthetic messages. Messages may reach external services and
+incur charges. Local SQLite files in `tmp/` persist after shutdown. Send
+`/new` to start another session. Disconnect the webhook, close the proxy
+and stop the server with Ctrl+C.
 
 ## Sessions and Commands
 
@@ -252,6 +263,15 @@ A streamed reply longer than one message, or still streaming near Teams'
 ten-minute stream limit, continues in a new message marked _(continued)_.
 
 ## Sender Authorization
+
+Use Python 3.11 or newer with the three `MICROSOFT_APP_*` credentials above and `OPENAI_API_KEY`. Set `JWT_VERIFICATION_KEY` to your AgentOS public key (RS256) or a private random local secret of at least 32 bytes (HS256). Keep Bot Framework JWT validation enabled. This example refuses the bypass setting below.
+
+```bash
+uv pip install -e "libs/agno[os,msteams]" openai
+python cookbook/05_agent_os/33_msteams/authorize_senders.py
+```
+
+Run from the repository root in an active environment. The server uses port 7777 and persists directory entries and sessions in `tmp/teams_senders.db`. Forward only `POST /msteams/messages` from the bot. Send a personal message as a test member, disable that user in the directory and check the next message is refused. Model requests can incur charges. Stop the server with Ctrl+C.
 
 By default (`authorize_senders=True`) each message, in a personal chat, a group
 chat or a channel, runs as its sender's own user in the AgentOS user directory, under the AgentOS authorization
@@ -347,14 +367,8 @@ outside AgentOS's central authorization middleware.
 Delivery is best effort: a redelivered activity is dropped within one process,
 and accepted work runs in a background task that can be lost at shutdown.
 
-For local testing with no credentials only, the library supports:
-
-```bash
-export MICROSOFT_APP_SKIP_JWT_VALIDATION=true
-```
-
-It applies only when neither `MICROSOFT_APP_ID` nor `MICROSOFT_APP_PASSWORD` is
-set, so it cannot weaken a configured bot. Never use that bypass in production.
+Leave `MICROSOFT_APP_SKIP_JWT_VALIDATION` unset. These examples require
+credentials even when that library setting is enabled.
 
 ## Remote Entities
 
@@ -364,7 +378,7 @@ this bot."
 
 ## Multiple Bots
 
-`multiple_bots.py` requires two bots. Create each one with either option in
+`multiple_bots.py` requires two distinct application IDs. Create each one with either option in
 [Create the Bot](#create-the-bot); the two can use different options:
 
 ```bash

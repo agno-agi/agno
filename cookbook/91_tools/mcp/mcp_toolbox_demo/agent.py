@@ -1,101 +1,45 @@
-"""
-Simple test script that connects to the MCP toolbox server
-"""
+"""Explore a hotel catalog with an interactive, search-only Toolbox agent."""
 
 import asyncio
-from textwrap import dedent
+import os
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.mcp_toolbox import MCPToolbox
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
-url = "http://127.0.0.1:5001"
+async def main() -> None:
+    from agno.tools.mcp_toolbox import MCPToolbox
 
-
-async def run_agent(message: str) -> None:
-    """Run an interactive CLI for the Hotel agent with the given message."""
-
-    # Approach 1: Load specific toolset at initialization
-    async with MCPToolbox(
-        url=url, toolsets=["hotel-management", "booking-system"]
-    ) as db_tools:
-        # returns a list of tools from a toolset
+    searches = MCPToolbox(
+        url="http://127.0.0.1:5001",
+        toolsets=["hotel-management"],
+        include_tools=[
+            "search-hotels-by-name",
+            "search-hotels-by-location",
+            "find-hotels-by-tier-and-location",
+        ],
+    )
+    try:
+        await searches.connect()
+        if not searches.functions:
+            raise SystemExit("No hotel search tools. Check the demo server.")
+        print("Search tools:", ", ".join(searches.functions))
         agent = Agent(
-            model=OpenAIChat(),
-            tools=[db_tools],
-            instructions=dedent(
-                """ \
-                You're a helpful hotel assistant. You handle hotel searching, booking and
-                cancellations. When the user searches for a hotel, mention it's name, id,
-                location and price tier. Always mention hotel ids while performing any
-                searches. This is very important for any operations. For any bookings or
-                cancellations, please provide the appropriate confirmation. Be sure to
-                update checkin or checkout dates if mentioned by the user.
-                Don't ask for confirmations from the user.
-            """
-            ),
-            markdown=True,
+            model="openai:gpt-6.1-terra",
+            tools=[searches],
+            instructions="""\
+Search the sample hotels by name, location or price tier.
+Give the ID, name, location and tier for each match.
+Explain that reservations cannot be changed in this chat.""",
         )
-
-        # Run an interactive command-line interface to interact with the agent.
-        await agent.acli_app(input=message, stream=True)
-
-
-async def run_agent_manual_loading(message: str) -> None:
-    """Alternative approach: Manual loading with custom auth parameters."""
-
-    # Approach 2: Manual loading with custom auth parameters
-    async with MCPToolbox(url=url) as toolbox:  # No filter parameters
-        # Load specific toolsets with custom auth
-        hotel_tools = await toolbox.load_toolset(
-            "hotel-management",
-            auth_token_getters={"hotel_api": lambda: "your-hotel-api-key"},
-            bound_params={"region": "us-east-1"},
+        print("Ask another search question or type exit.")
+        await agent.acli_app(
+            input="Find boutique hotels in Zurich.", emoji="", exit_on=["exit", "quit"]
         )
+    finally:
+        await searches.close()
 
-        booking_tools = await toolbox.load_toolset(
-            "booking-system",
-            auth_token_getters={"booking_api": lambda: "your-booking-api-key"},
-            bound_params={"environment": "production"},
-        )
-
-        # Combine tools as needed
-        selected_tools = []
-        selected_tools.extend(hotel_tools)
-        selected_tools.extend(booking_tools[:2])  # Only first 2 booking tools
-
-        agent = Agent(
-            tools=selected_tools,
-            instructions=dedent(
-                """ \
-                You're a helpful hotel assistant. You handle hotel searching, booking and
-                cancellations. When the user searches for a hotel, mention it's name, id,
-                location and price tier. Always mention hotel ids while performing any
-                searches. This is very important for any operations. For any bookings or
-                cancellations, please provide the appropriate confirmation. Be sure to
-                update checkin or checkout dates if mentioned by the user.
-                Don't ask for confirmations from the user.
-            """
-            ),
-            markdown=True,
-            add_history_to_context=True,
-        )
-
-        await agent.acli_app(input=message, stream=True)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # Use the original approach
-    asyncio.run(run_agent(message=""))
-
-    # Or use the manual loading approach
-    # asyncio.run(run_agent_manual_loading(message=None))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    asyncio.run(main())

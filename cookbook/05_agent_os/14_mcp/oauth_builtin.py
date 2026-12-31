@@ -1,53 +1,40 @@
-"""
-Use the built-in MCP authorization server
-=========================================
+"""Let AgentOS issue MCP tokens after a connector user enters the shared secret."""
 
-Make AgentOS its own OAuth 2.1 authorization server for MCP connector clients.
-The synchronous OS-level SQLite database stores clients, codes, signing keys,
-and refresh tokens for local development; use synchronous PostgresDb for a
-restart-safe, multi-replica production deployment.
+import os
 
-Prerequisites: OPENAI_API_KEY, AGENTOS_URL, and MCP_CONNECT_SECRET (16+ chars)
-Optional: AGENTOS_MCP_SIGNING_KEY (32+ high-entropy chars)
-Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_builtin.py
-Try: Inspect GET /.well-known/oauth-protected-resource/mcp
-"""
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, AgentOSBuiltinAuth
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create an OAuth-enabled AgentOS
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="mcp-oauth-builtin-db",
-    db_file="tmp/mcp_oauth_builtin.db",
-)
+def create_app() -> FastAPI:
+    auth = AgentOSBuiltinAuth.from_env()
+    db = SqliteDb(id="mcp-oauth-builtin-db", db_file="tmp/mcp_oauth_builtin.db")
+    assistant = Agent(
+        id="oauth-assistant",
+        name="OAuth Assistant",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
+Summarize the connector user's message in one sentence.
+Keep the key decision and any due date.""",
+    )
 
-oauth_agent = Agent(
-    id="oauth-assistant",
-    name="OAuth Assistant",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Answer authenticated connector users concisely.",
-)
+    agent_os = AgentOS(
+        telemetry=False,
+        id="mcp-oauth-builtin-os",
+        description="MCP connections use the built-in authorization server.",
+        db=db,
+        agents=[assistant],
+        mcp=True,
+        mcp_auth=auth,
+    )
+    return agent_os.get_app()
 
-agent_os = AgentOS(
-    id="mcp-oauth-builtin-os",
-    description="AgentOS with its built-in MCP OAuth authorization server.",
-    db=db,
-    agents=[oauth_agent],
-    mcp=True,
-    mcp_auth=AgentOSBuiltinAuth.from_env(),
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run OAuth AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this server.")
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)

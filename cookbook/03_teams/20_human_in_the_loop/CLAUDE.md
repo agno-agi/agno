@@ -1,89 +1,21 @@
-# CLAUDE.md - Team Human-in-the-Loop Cookbook
+# Team human-in-the-loop cookbook
 
-Instructions for Claude Code when testing the Team HITL cookbooks.
+Use the setup, commands and example inputs in [README.md](README.md). Record the script, result and limits in [TEST_LOG.md](TEST_LOG.md). Use synthetic data and a disposable working directory. Live runs require an OpenAI key and can incur charges.
 
----
+## What to verify
 
-## Quick Reference
+- In `confirmation_required.py`, check the city before approving. Compare the sample forecast with a second run declined by pressing Enter.
+- In `confirmation_required_async.py`, `confirmation_required_stream.py` and `confirmation_required_async_stream.py`, inspect the member’s proposed release. In `team_tool_confirmation.py` and `team_tool_confirmation_stream.py`, the tool belongs to the leader.
+- Only a trimmed `y` or `Y` approves a proposal. Test rejection as well as approval. Check the actual tool call and returned value because a model can describe an action it did not perform.
+- Both `confirmation_rejected` examples decline account removal without a prompt. Check that the member receives the refusal and the tool body never runs.
+- In `confirmation_required_with_dependencies.py`, verify the same owner reaches the resumed tool. Only an approval changes the local watchlist.
+- In `user_input_required.py`, supply a fictional destination and budget. In the streamed version only the fictional passenger name comes from the user. In `multi_round_user_input.py`, check both pauses. Blank answers stop the script.
+- In `external_tool_execution.py`, type a simulated delivery outcome. In `external_tool_execution_stream.py`, check the caller returns only the fixed sample listing for `reports` and refuses other requests. Neither example executes the decorated tool body. Keep the lookup independent of the host filesystem and shell.
 
-**Test Environment:**
-```bash
-# Virtual environment with all dependencies
-.venvs/demo/bin/python
-```
+## State and failure paths
 
-**Run a cookbook:**
-```bash
-.venvs/demo/bin/python cookbook/03_teams/20_human_in_the_loop/<example>.py
-```
+A request can finish without a tool call. Check the team pause separately from member pause events and verify a second pause never inherits the first approval. Inspect member failures as well as team failures.
 
-| Pattern | Examples |
-|---------|----------|
-| Member confirmation | `confirmation_required.py`, `confirmation_required_async.py`, `confirmation_required_stream.py`, `confirmation_required_async_stream.py` |
-| Dependency forwarding | `confirmation_required_with_dependencies.py` |
-| Member rejection | `confirmation_rejected.py`, `confirmation_rejected_stream.py` |
-| User input | `user_input_required.py`, `user_input_required_stream.py`, `multi_round_user_input.py` |
-| External execution | `external_tool_execution.py`, `external_tool_execution_stream.py` |
-| Team-level tool confirmation | `team_tool_confirmation.py`, `team_tool_confirmation_stream.py` |
+The six streaming scripts and the weather, trip brief and delivery scripts use SQLite under `tmp/team_decisions.db`. Verify a stream resumes its own run in the same session. The dinner example uses a temporary SQLite file. Other runs stay in process. No database service is needed.
 
-**Test results file:**
-```
-cookbook/03_teams/20_human_in_the_loop/TEST_LOG.md
-```
-
----
-
-## Testing Workflow
-
-### 1. Before Testing
-
-- Ensure the virtual environment exists (run `./scripts/demo_setup.sh` if needed)
-- Set `OPENAI_API_KEY` environment variable
-- Start PostgreSQL with `./cookbook/scripts/run_pgvector.sh` before running
-  `team_tool_confirmation_stream.py`
-
-### 2. Running Tests
-
-These scripts require terminal input:
-- **confirmation_required.py** -- Prompts y/n to approve/deny a weather lookup
-- **external_tool_execution.py** -- Prompts for the result of an external email send
-- **user_input_required.py** -- Prompts for destination and budget values
-- **multi_round_user_input.py** -- Prompts for name, then cuisine/budget (2 HITL rounds)
-
-The other examples resolve their requirements programmatically after the model
-pauses, so they require no terminal input.
-
-### 3. Expected Behavior
-
-Member-tool examples follow this pattern:
-1. Team delegates task to a member agent
-2. Member encounters a HITL tool and pauses
-3. Pause propagates to the team level with member context
-4. User resolves the requirement (confirm/reject, provide input, or provide result)
-5. `team.continue_run()` or `team.acontinue_run()` routes the resolution back to the member and completes
-
-Team-level tool examples pause when the Team calls its own guarded tool. The
-caller resolves that requirement and resumes the Team directly with
-`team.continue_run()`.
-
-### 4. Persistence Prerequisites
-
-- Most persisted examples use SQLite under `tmp/`
-- `team_tool_confirmation_stream.py` uses PostgreSQL at
-  `postgresql+psycopg://ai:ai@localhost:5532/ai`
-- `confirmation_required_async.py`, `confirmation_rejected.py`,
-  `confirmation_required_with_dependencies.py`, and `team_tool_confirmation.py`
-  configure no `db`, so they need no database setup and write no session rows
-- The `tmp/` directory must be writable (created automatically)
-
----
-
-## Code Locations
-
-| What | Where |
-|------|-------|
-| RunRequirement | `libs/agno/agno/run/requirement.py` |
-| Team HITL pause handlers | `libs/agno/agno/team/_hooks.py` |
-| Team continue_run dispatch | `libs/agno/agno/team/_run.py` |
-| Member pause propagation | `libs/agno/agno/team/_tools.py` |
-| Integration tests | `libs/agno/tests/integration/teams/human_in_the_loop/` |
+Framework references include `libs/agno/agno/run/requirement.py`, `libs/agno/agno/team/_run.py` and `libs/agno/tests/unit/team/test_paused_member_persistence.py`.

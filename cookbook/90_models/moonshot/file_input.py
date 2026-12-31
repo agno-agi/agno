@@ -1,41 +1,45 @@
-"""
-Moonshot File Input
-===================
+"""Ask a follow-up question about a recipe file uploaded to Moonshot."""
 
-Kimi does not accept inline file attachments. Instead each file is uploaded to Kimi's
-Files endpoint with purpose="file-extract", its text is extracted server-side, and that
-text is injected into the message - all handled automatically by the MoonShot model.
-
-Files are uploaded once - the Moonshot file id is stored on the File object - so
-add_history_to_context does not re-upload the same file on later turns.
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.media import File
 from agno.models.moonshot import MoonShot
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=MoonShot(id="kimi-k3", reasoning_effort="low"),
-    db=SqliteDb(db_file="tmp/moonshot_file_input.db"),
-    markdown=True,
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent.print_response(
-        "Summarize the contents of the attached file.",
-        files=[
-            File(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-        ],
+    recipes = File(
+        filename="recipes.txt",
+        mime_type="text/plain",
+        content=(
+            b"Lemon rice: simmer rice 15 minutes, then stir in lemon zest.\n"
+            b"Mint peas: steam peas 4 minutes, then add fresh mint.\n"
+        ),
     )
-    # The file is not re-uploaded here - its stored file id is reused.
-    agent.print_response("Suggest me a recipe from the attached file.")
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/recipes.db")) as db,
+    ):
+        agent = Agent(
+            model=MoonShot(id="kimi-k3", reasoning_effort="low"),
+            db=db,
+            session_id="recipes",
+            add_history_to_context=True,
+        )
+        # Moonshot stores the upload independently of this temporary local session.
+        first = agent.run(
+            "Summarize the two recipes in the attached file.", files=[recipes]
+        )
+        first.raise_for_status()
+        if not recipes.id or not recipes.id.startswith("ms://"):
+            raise RuntimeError(
+                "Moonshot did not return an upload ID. Check the file before retrying."
+            )
+        print("Moonshot file:", recipes.id)
+        print(first.content)
+        follow_up = agent.run(
+            "Which of those recipes takes under five minutes? Include the steps."
+        )
+        follow_up.raise_for_status()
+        print(follow_up.content)

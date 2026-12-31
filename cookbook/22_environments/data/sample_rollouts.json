@@ -1,0 +1,103 @@
+{
+  "format_version": 1,
+  "env_name": "sample-packing-list",
+  "k": 2,
+  "env_fingerprint": "sample-packing-tasks",
+  "policy_fingerprint": "sample-policy",
+  "duration_seconds": 0,
+  "stopped_early": null,
+  "task_results": [
+    {
+      "task": {
+        "id": "cartons",
+        "input": "How many 6-bottle cartons are needed to pack 25 bottles?",
+        "expected": 5,
+        "metadata": {}
+      },
+      "attempts": [
+        {
+          "run": {
+            "content": "4",
+            "status": "COMPLETED",
+            "messages": [
+              {"role": "user", "content": "How many 6-bottle cartons are needed to pack 25 bottles?"},
+              {"role": "assistant", "content": "4"}
+            ]
+          },
+          "score": {
+            "passed": false,
+            "value": 0
+          },
+          "stop_reason": "completed",
+          "duration_seconds": 0,
+          "error": null,
+          "tool_call_limit_hit": false
+        },
+        {
+          "run": {
+            "content": "5",
+            "status": "COMPLETED",
+            "messages": [
+              {"role": "user", "content": "How many 6-bottle cartons are needed to pack 25 bottles?"},
+              {"role": "assistant", "content": "5"}
+            ]
+          },
+          "score": {
+            "passed": true,
+            "value": 1
+          },
+          "stop_reason": "completed",
+          "duration_seconds": 0,
+          "error": null,
+          "tool_call_limit_hit": false
+        }
+      ]
+    },
+    {
+      "task": {
+        "id": "total",
+        "input": "How many bottles are in three full 6-bottle cartons?",
+        "expected": 18,
+        "metadata": {}
+      },
+      "attempts": [
+        {
+          "run": {
+            "content": "18",
+            "status": "COMPLETED",
+            "messages": [
+              {"role": "user", "content": "How many bottles are in three full 6-bottle cartons?"},
+              {"role": "assistant", "content": "18"}
+            ]
+          },
+          "score": {
+            "passed": true,
+            "value": 1
+          },
+          "stop_reason": "completed",
+          "duration_seconds": 0,
+          "error": null,
+          "tool_call_limit_hit": false
+        },
+        {
+          "run": {
+            "content": "18",
+            "status": "COMPLETED",
+            "messages": [
+              {"role": "user", "content": "How many bottles are in three full 6-bottle cartons?"},
+              {"role": "assistant", "content": "18"}
+            ]
+          },
+          "score": {
+            "passed": true,
+            "value": 1
+          },
+          "stop_reason": "completed",
+          "duration_seconds": 0,
+          "error": null,
+          "tool_call_limit_hit": false
+        }
+      ]
+    }
+  ]
+}

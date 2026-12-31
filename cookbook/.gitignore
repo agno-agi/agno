@@ -1,16 +1,32 @@
 data/
 docs/examples/
 
-# data_labeling numbered folders commit hand-written fixtures in data/;
+# 23_data_labeling numbered folders commit hand-written fixtures in data/;
 # generated output stays ignored via data/generated/
-!data_labeling/_*/data/
-data_labeling/_*/data/generated/
+!23_data_labeling/[0-9][0-9]_*/data/
+23_data_labeling/[0-9][0-9]_*/data/generated/
 
 # environments numbered folders commit hand-written task fixtures in data/;
 # rollout exports and saved baselines stay ignored via data/generated/
-!environments/_*/data/
-environments/_*/data/generated/
+!22_environments/data/
+!22_environments/[0-9][0-9]_*/data/
+22_environments/[0-9][0-9]_*/data/generated/
 
 # quickstart commits its small, versioned knowledge fixture.
 !00_quickstart/data/
 !00_quickstart/data/agno_overview.md
+
+# Ship only the sample inputs used by coding agents and the SDK setup guide.
+!06_coding_agents/data/
+06_coding_agents/data/*
+!06_coding_agents/data/sample_project/
+06_coding_agents/data/sample_project/*
+!06_coding_agents/data/sample_project/README.md
+!06_coding_agents/data/sample_project/TEST_LOG.md
+!06_coding_agents/data/sample_project/orders.json
+!06_coding_agents/data/sample_project/shipping.py
+!99_docs/sdk/setup/data/
+99_docs/sdk/setup/data/*
+!99_docs/sdk/setup/data/ideas.md
+!99_docs/sdk/setup/data/itinerary.md
+!99_docs/sdk/setup/data/receipts.csv

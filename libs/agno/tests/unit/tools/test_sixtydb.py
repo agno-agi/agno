@@ -19,6 +19,7 @@ from agno.agent import Agent
 from agno.tools import sixtydb as provider
 from agno.tools.sixtydb import SixtyDBTools
 
+COOKBOOK = Path(__file__).resolve().parents[5] / "cookbook/91_tools/speech/sixtydb_tools.py"
 PCM = b"\x01\x00" * 480
 
 
@@ -324,9 +325,7 @@ def test_cookbook_discovers_voice_and_reports_output(monkeypatch, tmp_path, caps
             return SimpleNamespace(audio=[SimpleNamespace(content=wav_bytes())] if has_audio else None)
 
         monkeypatch.setattr(Agent, "run", run)
-        runpy.run_path(
-            str(Path(__file__).resolve().parents[5] / "cookbook/91_tools/sixtydb_tools.py"), run_name="__main__"
-        )
+        runpy.run_path(str(COOKBOOK), run_name="__main__")
     output = capsys.readouterr().out
     assert requests[0][:2] == ("GET", "/voices?model=quality")
     assert not (tmp_path / "greeting.wav").exists()
@@ -384,9 +383,7 @@ def test_cookbook_without_available_voices_exits_clearly(monkeypatch, tmp_path, 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(SixtyDBTools, "get_voices", lambda self: "[]")
     with pytest.raises(SystemExit) as error:
-        runpy.run_path(
-            str(Path(__file__).resolve().parents[5] / "cookbook/91_tools/sixtydb_tools.py"), run_name="__main__"
-        )
+        runpy.run_path(str(COOKBOOK), run_name="__main__")
     assert error.value.code == 1
     assert "No workspace voice" in capsys.readouterr().out
     assert not (tmp_path / "tmp/greeting.wav").exists()
@@ -406,5 +403,5 @@ def test_cookbook_explicit_voice_skips_discovery(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(SixtyDBTools, "get_voices", discovery)
     monkeypatch.setattr(Agent, "run", run)
-    runpy.run_path(str(Path(__file__).resolve().parents[5] / "cookbook/91_tools/sixtydb_tools.py"), run_name="__main__")
+    runpy.run_path(str(COOKBOOK), run_name="__main__")
     assert "No audio" in capsys.readouterr().out

@@ -1,5 +1,83 @@
 # Test Log: 05_human_in_the_loop
 
+## 28 December 2026 · Review a release and handle failed runs
+
+**PASS** Confirmed the workflow finished with COMPLETED or CANCELLED without a model key. Reproduced four clients returning successfully for an ERROR response, plus unhandled ERROR and PAUSED responses after a confirmation. All eight regression cases passed after the change. Replayed all seven examples with temporary storage, scripted replies and loopback HTTP in both interpreters. Checked tool owners, rejected mismatches, external receipts, repeated questions and audit decisions. No real services or approvals involved.
+
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/basic.py`. Start the server, then run with `--demo` and with `--demo --approve`.
+
+**Result:** The loopback server paused in both environments. Only approval returned the simulated billing restart to the model. Three unexpected requests were refused. All model responses in this batch were simulated.
+
+---
+
+### user_input.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/user_input.py`. Run with `--demo`, then add `--destination Osaka`.
+
+**Result:** Both environments handled the two survey pauses and returned the answers to the team. The second pause included the completed first question, which the client skipped. Unknown, repeated and empty fields stopped before another submission.
+
+---
+
+### external_execution.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/external_execution.py`. Run the server and use `--demo` twice.
+
+**Result:** Both environments previewed a sample message and returned the local receipt to the member. Two unsupported tool requests stopped before continuation. No email was sent.
+
+---
+
+### team_approval.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/team_approval.py`. Start the server and run with `--demo`, trying both decisions for the leader and the member.
+
+**Result:** Four distinct SQLite sessions per environment. Rejection returned a rejected tool result. Approval returned the matching simulation. The member's approval belonged to the member run. Two mismatched release requests remained pending.
+
+---
+
+Offline recheck on 24 December 2026 passed in both environments. Both workflow decisions passed with the dictionary input schema. Both deployment decisions passed with an explicit required approval.
+
+### with_approval_record.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py`. Start the local server. Use `--demo` in another terminal to reject the simulated deployment or `--approve` to approve.
+
+**Result:** In both environments the loopback server persisted each decision and continued the matching run. Only approval ran the simulated billing 2.4.1 tool. A different service and a different version stayed pending. Six model responses were intercepted per environment. No live model or deployment calls.
+
+---
+
+### audit_record.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/audit_record.py`. Use `--demo` from a second terminal to decline the simulated key rotation or `--approve` to allow it.
+
+**Result:** Both environments recorded rejected and approved decisions over loopback using temporary SQLite and scripted model responses. Only approval ran the simulated tool. Unexpected operations, arguments, missing confirmation, missing tools and multiple calls stopped before continuation. No external model or credential change.
+
+---
+
+### workflow_hitl.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py`. Run `--demo` against the local server to accept the staging change record. Try `--decline` to cancel it.
+
+**Result:** Development and demo showed the actual staged draft and returned COMPLETED or CANCELLED. An unknown step stopped before continuation. A repeated pause stopped after three decisions. No model required.
+
+---
+
+## Earlier versions
+
 Tested on 2026-07-24 against Agno source commit
 `37496c5ccd3be632cdbb97a9111a4a09999850fb`.
 

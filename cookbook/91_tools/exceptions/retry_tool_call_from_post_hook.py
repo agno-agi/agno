@@ -1,73 +1,44 @@
-"""
-Retry Tool Call From Post Hook
-=============================
-
-Demonstrates retry tool call from post hook.
-"""
+"""Ask for missing ingredients from a tool's post-hook."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.exceptions import RetryAgentRun
-from agno.models.openai import OpenAIChat
 from agno.run import RunContext
-from agno.tools import FunctionCall, tool
-from agno.utils.log import logger
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.tools import tool
 
 
-def post_hook(run_context: RunContext, fc: FunctionCall):
-    logger.info(f"Post-hook: {fc.function.name}")
-    logger.info(f"Arguments: {fc.arguments}")
-
-    if run_context.session_state is None:
-        run_context.session_state = {}
-
-    shopping_list = (
-        run_context.session_state.get("shopping_list", [])
-        if run_context.session_state
-        else []
-    )
-    if len(shopping_list) < 3:
-        raise RetryAgentRun(
-            f"Shopping list is: {shopping_list}. Minimum 3 items in the shopping list. "
-            + f"Add {3 - len(shopping_list)} more items."
-        )
+def check_list(run_context: RunContext) -> None:
+    items = (run_context.session_state or {}).get("shopping_list", [])
+    if len(items) < 3:
+        print("Items still needed", 3 - len(items))
+        raise RetryAgentRun(f"Saved {items}. Add another ingredient from the request.")
 
 
-@tool(post_hook=post_hook)
+@tool(post_hook=check_list)
 def add_item(run_context: RunContext, item: str) -> str:
-    """Add an item to the shopping list."""
+    """Save one ingredient on the shopping list."""
     if run_context.session_state is None:
         run_context.session_state = {}
-
-    if "shopping_list" not in run_context.session_state:
-        run_context.session_state["shopping_list"] = []
-
-    run_context.session_state["shopping_list"].append(item)
-    return f"The shopping list is now {run_context.session_state['shopping_list']}"
+    items = run_context.session_state.setdefault("shopping_list", [])
+    if item not in items:
+        items.append(item)
+    return f"Shopping list {items}"
 
 
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    session_id="retry_tool_call_from_post_hook_session",
-    db=SqliteDb(
-        session_table="retry_tool_call_from_post_hook_session",
-        db_file="tmp/retry_tool_call_from_post_hook.db",
-    ),
-    # Initialize the session state with empty shopping list
-    session_state={"shopping_list": []},
-    tools=[add_item],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Add milk", stream=True)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[add_item],
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        session_id="shopping",
+        instructions="""\
+Call add_item for one ingredient at a time, in the order requested.
+If asked for another, add the next ingredient. Stop when all three are saved.
+""",
+        tool_call_limit=5,
+    )
+    agent.print_response("Add milk, oats and bananas to my shopping list.", stream=True)
     print(
-        f"Final session state: {agent.get_session_state(session_id='retry_tool_call_from_post_hook_session')}"
+        "Saved items",
+        agent.get_session_state(session_id="shopping").get("shopping_list"),
     )

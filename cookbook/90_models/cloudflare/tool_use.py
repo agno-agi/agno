@@ -1,42 +1,35 @@
-"""
-Cloudflare AI Gateway — tool use
-================================
-
-Runs a Workers AI chat model through Cloudflare AI Gateway's OpenAI-compatible
-``/compat`` endpoint with a tool. The OpenAI ``tools`` / ``tool_calls`` schema
-is forwarded as-is by the gateway; the upstream Workers AI model must support
-function calling. ``@cf/zai-org/glm-4.7-flash`` does.
-
-Requires:
-- CLOUDFLARE_API_TOKEN
-- CLOUDFLARE_ACCOUNT_ID
-
-Optional:
-- CLOUDFLARE_AI_GATEWAY_ID  (defaults to ``default``)
-
-Install:
-    uv pip install ddgs
-"""
+"""Search for news from France through Cloudflare Workers AI."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.cloudflare import Cloudflare
-from agno.tools.websearch import WebSearchTools
-
-agent = Agent(
-    model=Cloudflare(id="@cf/zai-org/glm-4.7-flash"),
-    tools=[WebSearchTools()],
-    markdown=True,
-    add_datetime_to_context=True,
-)
 
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Whats happening in France?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
+    from agno.models.cloudflare import Cloudflare
+    from agno.tools.websearch import WebSearchTools
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats happening in France?", stream=True))
+    agent = Agent(
+        model=Cloudflare(id="@cf/zai-org/glm-4.7-flash"),
+        tools=[WebSearchTools(enable_news=False, fixed_max_results=3)],
+        add_datetime_to_context=True,
+        instructions="""\
+Search for a recent news story about France.
+Summarize it in two sentences. Include the publication date and source URL.
+If the date is unclear, say so.
+""",
+    )
+    question = "What has happened recently in France?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=args.stream))
+    else:
+        agent.print_response(question, stream=args.stream)

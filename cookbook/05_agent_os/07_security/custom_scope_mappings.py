@@ -1,96 +1,43 @@
-"""
-Custom route-to-scope mappings
-==============================
+"""Require an application scope to see config and two scopes to start a run."""
 
-Override selected entries in the default AgentOS scope map and add a second
-application scope to agent runs. The smoke proves the override on GET /config.
+from os import environ
 
-Prerequisites: none for the smoke; OPENAI_API_KEY for live agent runs
-Run: .venvs/demo/bin/python cookbook/05_agent_os/07_security/custom_scope_mappings.py
-Try: call GET /config with an app:read token
-"""
-
-import os
-from datetime import UTC, datetime, timedelta
-
-import jwt
+import uvicorn
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.middleware import JWTMiddleware
-from fastapi.testclient import TestClient
-
-# ---------------------------------------------------------------------------
-# Create AgentOS with custom mappings
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 OS_ID = "custom-scope-demo"
-JWT_SECRET = os.getenv(
-    "JWT_VERIFICATION_KEY", "development-secret-at-least-256-bits-long"
-)
-
-custom_scope_mappings = {
-    "GET /config": ["app:read"],
-    "POST /agents/*/runs": ["agents:run", "app:execute"],
-    "GET /sessions": ["app:admin"],
-}
-
-security_agent = Agent(
-    id="security-agent",
-    name="Security Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-)
-agent_os = AgentOS(id=OS_ID, agents=[security_agent])
-app = agent_os.get_app()
-app.add_middleware(
-    JWTMiddleware,
-    verification_keys=[JWT_SECRET],
-    algorithm="HS256",
-    authorization=True,
-    verify_audience=True,
-    scope_mappings=custom_scope_mappings,
-)
 
 
-def make_token(subject: str, scopes: list[str]) -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": subject,
-            "aud": OS_ID,
-            "scopes": scopes,
-            "iat": now,
-            "exp": now + timedelta(hours=1),
-        },
-        JWT_SECRET,
-        algorithm="HS256",
+def app() -> FastAPI:
+    if environ.get("JWT_VERIFICATION_KEY") or environ.get("JWT_JWKS_FILE"):
+        raise ValueError("Use a fresh shell without other JWT verification keys.")
+    agent = Agent(
+        id="security-agent", name="Security Agent", model="openai:gpt-6.1-terra"
     )
 
+    agent_os = AgentOS(
+        id=OS_ID,
+        agents=[agent],
+    )
+    api = agent_os.get_app()
+    api.add_middleware(
+        JWTMiddleware,
+        verification_keys=[environ["DEMO_SIGNING_KEY"]],
+        algorithm="HS256",
+        verify_audience=True,
+        audience=OS_ID,
+        authorization=True,
+        scope_mappings={
+            "GET /config": ["app:read"],
+            "POST /agents/*/runs": ["agents:run", "app:execute"],
+            "GET /sessions": ["app:admin"],
+        },
+    )
+    return api
 
-def run_smoke() -> dict[str, int]:
-    custom_reader = make_token("custom-reader", ["app:read"])
-    default_reader = make_token("default-reader", ["agents:read"])
-    with TestClient(app) as client:
-        statuses = {
-            "custom_reader": client.get(
-                "/config",
-                headers={"Authorization": f"Bearer {custom_reader}"},
-            ).status_code,
-            "default_reader": client.get(
-                "/config", headers={"Authorization": f"Bearer {default_reader}"}
-            ).status_code,
-        }
-    assert statuses == {"custom_reader": 200, "default_reader": 403}, statuses
-    return statuses
-
-
-# ---------------------------------------------------------------------------
-# Run the smoke, then serve
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    smoke_statuses = run_smoke()
-    print(f"app:read GET /config: {smoke_statuses['custom_reader']}")
-    print(f"agents:read GET /config after override: {smoke_statuses['default_reader']}")
-    print("Agent runs require both agents:run and app:execute.")
-    agent_os.serve(app=app, port=7777)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

@@ -1,70 +1,52 @@
-"""Loop with CEL end condition: check a named step's output.
-=========================================================
+"""Stop when a named review step approves a draft."""
 
-Uses step_outputs map to access a specific step by name and
-check its content before deciding to stop the loop.
+from agno.run import RunContext
+from agno.run.workflow import StepCompletedEvent, StepErrorEvent, WorkflowErrorEvent
+from agno.workflow import CEL_AVAILABLE, Loop, Step, StepInput, StepOutput, Workflow
 
-Requirements:
-    pip install cel-python
-"""
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow import CEL_AVAILABLE, Loop, Step, Workflow
+def revise(step_input: StepInput, run_context: RunContext | None = None) -> StepOutput:
+    state = run_context.session_state if run_context else None
+    if state is None:
+        raise ValueError("Expected a draft.")
+    draft = state.get("draft", str(step_input.input))
+    state["draft"] = draft.replace("[date]", "Friday")
+    return StepOutput(content=draft)
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-if not CEL_AVAILABLE:
-    print("CEL is not available. Install with: pip install cel-python")
-    exit(1)
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Researcher",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Research the given topic.",
-    markdown=True,
-)
+def review(step_input: StepInput) -> StepOutput:
+    draft = str(step_input.previous_step_content)
+    return StepOutput(content="Missing date" if "[date]" in draft else "APPROVED")
 
-reviewer = Agent(
-    name="Reviewer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions=(
-        "Review the research. If the research is thorough and complete, "
-        "include APPROVED in your response."
-    ),
-    markdown=True,
-)
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="CEL Step Outputs Check Loop",
-    steps=[
-        Loop(
-            name="Research Loop",
-            max_iterations=5,
-            # Stop when the Reviewer step approves the research
-            end_condition='step_outputs.Review.contains("APPROVED")',
-            steps=[
-                Step(name="Research", agent=researcher),
-                Step(name="Review", agent=reviewer),
-            ],
-        ),
-    ],
-)
+def archive(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Review noted.")
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    print('Loop with CEL end condition: step_outputs.Review.contains("APPROVED")')
-    print("=" * 60)
-    workflow.print_response(
-        input="Research renewable energy trends",
-        stream=True,
+    if not CEL_AVAILABLE:
+        raise SystemExit("Install cel-python to run this example.")
+
+    workflow = Workflow(
+        name="CEL Step Outputs Check Loop",
+        steps=[
+            Loop(
+                name="Review draft",
+                max_iterations=5,
+                end_condition='step_outputs.Review.contains("APPROVED")',
+                steps=[
+                    Step(name="Revise", executor=revise),
+                    Step(name="Review", executor=review),
+                    Step(name="Archive", executor=archive),
+                ],
+            ),
+        ],
     )
+    events = workflow.run(
+        "The workshop starts [date].", stream=True, stream_events=True
+    )
+    for event in events:
+        if isinstance(event, StepCompletedEvent):
+            print(event.step_name, event.content)
+        elif isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)

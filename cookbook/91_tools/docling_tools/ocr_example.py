@@ -1,12 +1,10 @@
-from agno.agent import Agent
-from agno.tools.docling import DoclingTools
-from paths import pdf_path
+"""Extract text from a local PDF with full-page OCR and preview the Markdown."""
 
+if __name__ == "__main__":
+    from agno.tools.docling import DoclingTools
+    from paths import sample_path
 
-def run_ocr_example() -> None:
-    # pdf_ocr_engine accepts: auto | easyocr | tesseract | tesseract_cli | ocrmac | rapidocr
-    # Some engines may require extra runtime dependencies in your environment.
-    ocr_tools = DoclingTools(
+    tools = DoclingTools(
         pdf_enable_ocr=True,
         pdf_ocr_engine="easyocr",
         pdf_ocr_lang=["pt", "en"],
@@ -15,13 +13,7 @@ def run_ocr_example() -> None:
         pdf_enable_picture_description=False,
         pdf_document_timeout=120.0,
     )
-
-    ocr_agent = Agent(
-        tools=[ocr_tools],
-        description="You are an agent that converts PDFs using advanced OCR.",
-    )
-
-    ocr_agent.print_response(
-        f"Convert to Markdown: {pdf_path}",
-        markdown=True,
-    )
+    markdown = tools.convert_to_markdown(str(sample_path("pdf")))
+    if not markdown.strip() or markdown.startswith("Error converting document:"):
+        raise RuntimeError(markdown or "Docling returned no content.")
+    print(markdown[:800])

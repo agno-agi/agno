@@ -1,38 +1,27 @@
-# AgentOS Cookbook
+# AgentOS
 
-AgentOS is a FastAPI-based runtime that turns agents, teams, workflows, and
-knowledge into roughly 80 REST endpoints and makes them available to the
-[AgentOS control plane](https://os.agno.com). The same runtime can also expose
-MCP, A2A, AG-UI, Slack, Telegram, WhatsApp, and Microsoft Teams interfaces.
+Serve an agent on your machine, make a request and inspect the stored session. Then add a team, a workflow or a knowledge base to the same API.
 
 ## Start here
 
-Run the smallest useful AgentOS:
+From the repository root, use the [demo environment](../../scripts/demo_setup.sh) to start [Agno Assist](./00_quickstart/).
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/basic.py
+.venvs/demo/bin/python cookbook/05_agent_os/00_quickstart/agno_assist.py
 ```
 
-Then open [http://localhost:7777/config](http://localhost:7777/config).
-`GET /config` is the payoff: it describes the registered agent, model,
-database, domains, and enabled interfaces that clients and the control plane
-can use. Open `/openapi.json` or `/docs` to inspect the complete REST route
-surface. To turn off the [API docs and schema](./06_customize/#api-documentation),
-pass `docs_enabled=False` to `AgentOS`.
+Open [the configuration](http://127.0.0.1:7777/config) and find `agno-assist`. You can inspect the server without a model key. Follow the [quickstart](./00_quickstart/) to ask a question using OpenAI and the Agno docs.
 
-## Files
+For a complete exercise without a model or external service, try [searching six sample sessions](./31_session_filters/) or [changing a schedule in memory](./12_scheduler/#preview-a-schedule-locally).
 
-| File | Description |
-|---|---|
-| `basic.py` | Serves the canonical one-agent AgentOS with SQLite persistence and the Agno documentation MCP tools. |
-| `TEST_PROMPT.md` | Defines the repeatable live-testing workflow for this cookbook. |
-| `TEST_LOG.md` | Records dated, observed results for the root example. |
+For the built-in manager, see [Super Agent](../07_super_agent/). For goals, projects, tasks, sources and routines, see [Company OS](../08_company_os/).
 
 ## Learning path
 
 | Lesson | What it teaches |
 |---|---|
-| [01_getting_started](./01_getting_started/) | Mount every core primitive, inspect the generated API, and run an agent over raw HTTP and SSE. |
+| [00_quickstart](./00_quickstart/) | Serve one documentation agent and send it a question. |
+| [01_getting_started](./01_getting_started/) | Serve an agent, team, workflow and knowledge base together. Compare a regular HTTP response with a stream. |
 | [02_databases](./02_databases/) | Set one default AgentOS database, choose a production backend, and manage schema migrations. |
 | [03_python_client](./03_python_client/) | Use `AgentOSClient` for configuration, runs, sessions, memory, knowledge, evals, and authentication. |
 | [04_run_lifecycle](./04_run_lifecycle/) | Treat runs as durable objects that can execute in the background, be cancelled, resumed, and checkpointed. |
@@ -58,17 +47,25 @@ pass `docs_enabled=False` to `AgentOS`.
 | [24_showcase](./24_showcase/) | Run the secure, traced capstone with RAG, web and finance research, a Team, and a real evaluation. |
 | [25_agentos_tools](./25_agentos_tools/) | Answer platform ops questions (usage, latency, tool statistics) with an agent using AgentOSTools. |
 | [26_authorization](./26_authorization/) | Replace the built-in scope check with managed roles, a user directory, an IdP, ReBAC, or your own provider. |
+| [27_public_pages](./27_public_pages/) | Serve public documentation search and chat, then follow a protected page sync. |
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
+| [29_filesystem](./29_filesystem/) | Give two agents different permissions on the same files. |
+| [30_background_tasks](./30_background_tasks/) | Persist jobs, follow background runs and recover interrupted work. |
+| [31_session_filters](./31_session_filters/) | Search saved sessions by user, name or date and page through the matches. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
 | [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
+| [34_components](./34_components/) | Save and restore agents, teams and workflows, discover registry entries and compare draft and published visibility. |
+| [35_chart_responses](./35_chart_responses/) | Turn your data into a chart and compare it with a report assembled by a team. |
 
-## Canonical ports
+## Local ports
+
+Stop a server with Ctrl+C before starting another on the same port.
 
 | Port | Owner |
 |---|---|
-| 7777 | Every standalone example |
+| 7777 | Most standalone servers |
 | 7778 | `03_python_client/_server.py` and other in-folder `_server.py` files |
-| 7779 | Standalone `15_a2a` server examples |
+| 7779 | Standalone `15_a2a` servers or `31_session_filters/server.py` |
 | 7780 | `20_remote/servers/agentos_server.py` |
 | 7781 | `20_remote/servers/a2a_server.py` |
 | 7782 | `15_a2a/multi_agent/weather_agent.py` |
@@ -79,63 +76,46 @@ pass `docs_enabled=False` to `AgentOS`.
 
 | Scope | Environment | Runtime |
 |---|---|---|
-| Root `basic.py` | `OPENAI_API_KEY` for agent runs | Internet access to `https://docs.agno.com/mcp` |
-| `01_getting_started` | `OPENAI_API_KEY` | Local SQLite and Chroma; no external service |
+| `00_quickstart` | `OPENAI_API_KEY` for agent runs | Internet access to `https://docs.agno.com/mcp` |
+| `01_getting_started` | `OPENAI_API_KEY` | Local SQLite and Chroma |
 | `02_databases/basic.py` | `OPENAI_API_KEY` for agent runs | Local SQLite |
+| [Session media](./02_databases/) | `OPENAI_API_KEY` for agent runs | Local files by default. Use `--s3` only with a disposable prefix. |
 | `02_databases/postgres.py` | `OPENAI_API_KEY`; optional `AGENTOS_USE_ASYNC_POSTGRES=true` | `./cookbook/scripts/run_pgvector.sh` |
 | `02_databases/surreal.py` | `OPENAI_API_KEY`; optional `SURREALDB_*` overrides | `agno[surrealdb]` and `./cookbook/scripts/run_surrealdb.sh` |
 | `03_python_client` | `OPENAI_API_KEY`; optional `OS_SECURITY_KEY` | In-folder server on port 7778 |
 | `04_run_lifecycle` | `OPENAI_API_KEY` | Local SQLite |
 | `05_human_in_the_loop` | `OPENAI_API_KEY` | Local SQLite for persistent approvals |
-| `06_customize` | `OPENAI_API_KEY`; optional `OS_SECURITY_KEY` | Local FastAPI app on port 7777 |
-| `07_security` | `OPENAI_API_KEY`; WorkOS values only for `workos_byot.py` | Local JWT keys and SQLite; WorkOS example may use construction smoke |
+| `06_customize` | `OPENAI_API_KEY` for agent runs and `OS_SECURITY_KEY` for the CORS example | Local FastAPI app on port 7777 |
+| `07_security` | Local signing keys. WorkOS needs a trusted JWKS file, issuer and audience. | [Local requests](./07_security/README.md#run-locally) use no model key. |
 | `08_os_config` | `OPENAI_API_KEY` for agent runs | Python or YAML configuration on port 7777 |
-| `09_serving_workflows` | `OPENAI_API_KEY` | Local workflow server on port 7777 |
+| `09_serving_workflows` | No key for the input form. `OPENAI_API_KEY` for model calls. | Local workflow server on port 7777 |
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |
-| `11_learnings` | `OPENAI_API_KEY` | Local SQLite |
-| `12_scheduler` | `OPENAI_API_KEY` | `agno[scheduler]` and `./cookbook/scripts/run_pgvector.sh` |
-| `13_observability` | `OPENAI_API_KEY` | Local SQLite; Postgres and ClickHouse only for the split trace-store example |
+| `11_learnings` | No key for `--manual`. `OPENAI_API_KEY` for the agent. | Local SQLite |
+| `12_scheduler` | No key for local previews. `--minute` can bill every minute until stopped. | SQLite for previews and PostgreSQL for recurring work |
+| `13_observability` | No key for `filtering.py --request`. Set `OPENAI_API_KEY` for model calls. | Local SQLite and OpenTelemetry. The split trace store also needs a development ClickHouse instance. |
 | `14_mcp` | `OPENAI_API_KEY`; `OS_SECURITY_KEY` for PAT security; provider values for AuthKit OAuth | Local SQLite and an MCP client |
 | `15_a2a` | `OPENAI_API_KEY`; `OPENWEATHER_API_KEY` for the weather specialist | Standalone servers on ports 7779, 7782, and 7783; Node.js, `npx`, and internet access for OpenBNB |
 | `16_agui` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for the media example | Local AG-UI servers; a CopilotKit frontend is optional for interactive UI testing |
 | `17_slack` | Slack bot tokens and signing secrets; provider keys used by each served entity | Slack app configuration and a public HTTPS callback; construction smoke is valid without a live workspace |
-| `18_telegram` | Telegram bot tokens; provider keys used by each served entity | `agno[telegram]` and a public HTTPS callback; construction smoke is valid without live bots |
+| `18_telegram` | Bot tokens, `TELEGRAM_WEBHOOK_SECRET_TOKEN` and provider keys | `agno[telegram]` and a public HTTPS callback; construction smoke is valid without live bots |
 | `19_whatsapp` | Meta access, phone-number, verify-token, and app-secret values; provider keys used by each served entity | A Meta app and public HTTPS callback; construction smoke is valid without live phone numbers |
-| `20_remote` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for ADK; `OS_SECURITY_KEY` for the auth example | AgentOS on 7780, Agno A2A on 7781, Google ADK on 8001, and gateway on 7777 |
-| `21_factories` | `OPENAI_API_KEY` | Local SQLite; no external service |
+| `20_remote` | Use `remote_agent.py --describe` without a model key. Set `OPENAI_API_KEY` for model calls, `GOOGLE_API_KEY` for ADK and `OS_SECURITY_KEY` for auth. | AgentOS on 7780, Agno A2A on 7781, Google ADK on 8001 and gateway on 7777 |
+| `21_factories` | No key for `agent_factory.py --preview mira`. Set `OPENAI_API_KEY` for model calls. | SQLite or PostgreSQL via `FACTORY_DEMO_DATABASE_URL` for the durable queue |
 | `22_studio` | `OPENAI_API_KEY`; `ANTHROPIC_API_KEY` for Claude-backed runs | Local synchronous SQLite for Registry and components CRUD |
 | `23_skills` | `OPENAI_API_KEY` | Local sample-skill files with executable Python scripts |
-| `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | `./cookbook/scripts/run_pgvector.sh`, internet access, and tracing |
-| `25_agentos_tools` | `OPENAI_API_KEY` | Local SQLite with tracing enabled |
-| `26_authorization` | None for the local examples | Throwaway SQLite; `agno[os]`, and `agno[fga]` only to swap in a real OpenFGA |
-| `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
-| `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
+| `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | PostgreSQL with pgvector. `--prepare` indexes content and runs a paid evaluation. |
+| `25_agentos_tools` | No key for `--report`. Set `OPENAI_API_KEY` to generate activity. | Local SQLite with tracing enabled |
+| `26_authorization` | None for the terminal examples, a temporary JWT key for the API exercises | Disposable SQLite and local issuers. See the [server commands](./26_authorization/README.md). |
+| `27_public_pages` | `OPENAI_API_KEY` and `PAGE_DEMO_SYNC_TOKEN` for the protected workflow | A dedicated pgvector database and a public HTTPS page index |
+| `28_compaction` | `OPENAI_API_KEY` | SQLite by default, optional PostgreSQL via `COMPACTION_DB_URL`. AgentOS on 7777 for REST. |
+| `29_filesystem` | No key for browsing local files | SQLite for the shared store, PostgreSQL for production examples |
+| `30_background_tasks` | `OPENAI_API_KEY` and `DATABASE_URL` for the durable agent | An empty, dedicated PostgreSQL database for the queue |
+| `31_session_filters` | None | In-memory SQLite and a local server on port 7779 |
+| `32_github` | Use a temporary webhook secret and a fictional repository for [local delivery](./32_github/#try-a-local-delivery). | curl and OpenSSL locally. GitHub App credentials and a tunnel for live read-back. |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
-
-Run cookbook files with `.venvs/demo/bin/python`. Development checks use
-`.venv`.
+| `34_components` | `OPENAI_API_KEY` for model runs, `JWT_VERIFICATION_KEY` for user isolation | Local SQLite, PostgreSQL for the PgVector demo and optional sandbox configuration |
+| `35_chart_responses` | `OPENAI_API_KEY` for model runs. The optional dashboard `--seed` runs twelve prompts. | Local SQLite and Agno OS to view interactive charts |
 
 ## One agent, several interfaces
 
-An agent does not have to belong to only one protocol. The same object can be
-mounted on several interfaces without duplicating its instructions, tools, or
-state:
-
-```python
-from agno.os.interfaces.a2a import A2A
-from agno.os.interfaces.agui import AGUI
-from agno.os.interfaces.slack import Slack
-
-agent_os = AgentOS(
-    agents=[agent],
-    interfaces=[
-        A2A(agents=[agent]),
-        AGUI(agent=agent, prefix="/agui"),
-        Slack(agent=agent),
-    ],
-)
-```
-
-The cookbook teaches those interfaces separately so each example has honest
-credentials and a focused test surface; it deliberately does not ship one
-all-credentials demo.
+To serve one agent over multiple protocols, pass it to each interface in the same process. Start with [A2A](./15_a2a/), [AG-UI](./16_agui/) or [Slack](./17_slack/) to set up that interface's dependencies and credentials.

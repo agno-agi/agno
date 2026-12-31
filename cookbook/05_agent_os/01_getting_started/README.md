@@ -1,4 +1,4 @@
-# 01 Getting Started
+# Explore the AgentOS API
 
 This lesson shows what serving an AgentOS actually creates. It mounts an agent,
 team, workflow, and local knowledge base together, then uses raw HTTP to
@@ -28,8 +28,11 @@ as `{ "data": [...], "meta": {...} }`.
 
 ## Prerequisites
 
-Set `OPENAI_API_KEY`. SQLite and Chroma run locally and require no external
-service.
+Set `OPENAI_API_KEY` for paid model calls and document embeddings.
+The server stores sessions and content metadata in `tmp/getting_started.db`
+and vectors in `tmp/getting_started_chroma`. Start it from the repository
+root to reuse both stores on restart. Use sample data on this local server.
+Stop it with Ctrl+C after the walkthrough.
 
 ## Run
 
@@ -45,8 +48,10 @@ In another terminal, run the HTTP walkthrough:
 .venvs/demo/bin/python cookbook/05_agent_os/01_getting_started/run_over_http.py
 ```
 
-You can also inspect the full discovery document directly:
+Look for a run ID, a streamed answer and a completed run ID. Both calls use `getting-started-http-session`, so a fresh database should show one session.
+
+Inspect the full discovery document directly.
 
 ```bash
-curl http://localhost:7777/config
+curl http://127.0.0.1:7777/config
 ```

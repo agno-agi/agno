@@ -1,45 +1,25 @@
-# Tuning Engines Cookbook
+# Tuning Engines
 
-Tuning Engines exposes an OpenAI-compatible endpoint for teams that want Agno
-agents to run through a governed AI control plane. Agno owns the agent behavior,
-tools, memory, and orchestration. Tuning Engines centralizes model access,
-policy checks, audit logs, traces, and usage/cost reporting.
+Use a deployment alias enabled for your team. The example sends a hypothetical support incident to Tuning Engines and can incur charges.
 
-## 1. Create an inference key
+## Configure access
 
-Create a Tuning Engines inference key and enable the model alias you want the
-agent to use.
+Choose an [inference key](https://app.tuningengines.com/docs/inference-api) authorized for the alias and role you want to use. Keep management credentials separate. Set both values before running.
 
-## 2. Export environment variables
-
-```shell
-export TUNING_ENGINES_API_KEY=sk-te-your-inference-key
-export TUNING_ENGINES_MODEL=gpt-5.6-luna
+```bash
+export TUNING_ENGINES_API_KEY="your-inference-key"
+export TUNING_ENGINES_MODEL="your-enabled-alias"
 ```
 
-If you run Tuning Engines behind a custom host, also set:
+The default API root is `https://api.tuningengines.com/v1`. Set `TUNING_ENGINES_BASE_URL` only to a trusted custom inference endpoint. It will receive the key and prompt.
 
-```shell
-export TUNING_ENGINES_BASE_URL=https://your-host.example.com/v1
-```
+## Ask for an investigation plan
 
-## 3. Install libraries
+Run [basic.py](basic.py) from the Agno repository root with a Python environment active.
 
-```shell
+```bash
 uv pip install -U agno openai
-```
-
-## 4. Run the example
-
-```shell
 python cookbook/90_models/tuning_engines/basic.py
 ```
 
-The example uses the dedicated `TuningEngines` model provider:
-
-```python
-from agno.agent import Agent
-from agno.models.tuning_engines import TuningEngines
-
-agent = Agent(model=TuningEngines(id="gpt-5.6-luna"))
-```
+Look for three checks to distinguish a rise in request volume from longer prompts. The script asks for suggestions without retrieving your tenant’s traces. Try a different approved alias and compare the answers.

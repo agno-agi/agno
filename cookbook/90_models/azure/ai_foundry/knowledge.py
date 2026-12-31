@@ -1,36 +1,54 @@
-"""Run `uv pip install ddgs sqlalchemy pgvector pypdf openai` to install dependencies."""
+"""Ask Azure AI Foundry about a recipe stored in a temporary LanceDB index.
 
-from agno.agent import Agent
-from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.azure import AzureAIFoundry
-from agno.vectordb.pgvector import PgVector
+Set AZURE_FOUNDRY_DEPLOYMENT to an existing classic deployment.
+Install lancedb. Configure the Azure OpenAI embedder for text-embedding-3-small.
+Both the model and embedding calls may incur charges.
+"""
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        embedder=AzureOpenAIEmbedder(),
-    ),
-)
-# Add content to the knowledge
-knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-
-agent = Agent(
-    model=AzureAIFoundry(id="Cohere-command-r-08-2024"),
-    knowledge=knowledge,
-)
-agent.print_response("How to make Thai curry?", markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from os import environ
+from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.azure import AzureAIFoundry
+    from agno.vectordb.lancedb import LanceDb
+
+    model = AzureAIFoundry(id=environ["AZURE_FOUNDRY_DEPLOYMENT"])
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=f"{directory}/index",
+                table_name="recipes",
+                embedder=AzureOpenAIEmbedder(),
+            ),
+        )
+
+        knowledge.insert(
+            name="Moonlight curry",
+            text_content=(
+                "Simmer the Moonlight curry for 11 minutes. Turn off the heat "
+                "before adding lime zest. Serve with jasmine rice."
+            ),
+        )
+        if knowledge.vector_db.get_count() < 1:
+            raise RuntimeError(
+                "Check the embedding configuration. The index is incomplete."
+            )
+
+        agent = Agent(
+            model=model,
+            knowledge=knowledge,
+            add_knowledge_to_context=True,
+            search_knowledge=False,
+            instructions="""\
+Use only the supplied recipe notes.
+If a detail is missing, say so instead of guessing.
+""",
+        )
+
+        agent.print_response(
+            "How long should I simmer the Moonlight curry and when do I add the lime zest?",
+            stream=True,
+        )

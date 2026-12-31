@@ -1,26 +1,16 @@
-"""
-Async example using Gemini with tool calls.
-"""
+"""Stream an asynchronous answer with Gemini's thinking level set to low."""
 
 import asyncio
 
 from agno.agent import Agent
 from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-3.1-pro-preview", thinking_level="low"),
-    markdown=True,
-)
-
-asyncio.run(agent.aprint_response("Whats the current news in France?", stream=True))
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent = Agent(model=Gemini(id="gemini-3.1-pro-preview", thinking_level="low"))
+    asyncio.run(
+        agent.aprint_response(
+            "A workshop has 18 attendees. Tables seat four. "
+            "How many tables are needed and how many seats will be empty?",
+            stream=True,
+        )
+    )

@@ -1,64 +1,36 @@
-"""Show how to decorate a custom hook with a tool execution hook."""
+"""Measure how long a tool takes to fetch two headlines."""
 
 import json
-import time
-from typing import Any, Callable, Dict
+from collections.abc import Callable
+from time import perf_counter
+from typing import Any
 
-import httpx
 from agno.agent import Agent
 from agno.tools import tool
-from agno.utils.log import logger
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.tools.hackernews import HackerNewsTools
 
 
-def duration_logger_hook(
-    function_name: str, function_call: Callable, arguments: Dict[str, Any]
+def log_duration(
+    function_name: str, function_call: Callable, arguments: dict[str, Any]
 ):
-    """Log the duration of the function call"""
-    start_time = time.time()
-
-    result = function_call(**arguments)
-
-    end_time = time.time()
-    duration = end_time - start_time
-    logger.info(f"Function {function_name} took {duration:.2f} seconds to execute")
-    return result
+    """Time just the tool call, including unsuccessful attempts."""
+    start = perf_counter()
+    try:
+        return function_call(**arguments)
+    finally:
+        print(f"{function_name} took {perf_counter() - start:.2f} seconds")
 
 
-@tool(tool_hooks=[duration_logger_hook])
-def get_top_hackernews_stories(agent: Agent) -> str:
-    num_stories = agent.dependencies.get("num_stories", 5) if agent.dependencies else 5
-
-    # Fetch top story IDs
-    response = httpx.get("https://hacker-news.firebaseio.com/v0/topstories.json")
-    story_ids = response.json()
-
-    final_stories = {}
-    for story_id in story_ids[:num_stories]:
-        story_response = httpx.get(
-            f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
-        )
-        story = story_response.json()
-        if "text" in story:
-            story.pop("text", None)
-        final_stories[story_id] = story
-
-    return json.dumps(final_stories)
+@tool(tool_hooks=[log_duration])
+def headlines(agent: Agent) -> list[str]:
+    """Fetch titles using the limit supplied by the application."""
+    limit = (agent.dependencies or {}).get("limit", 2)
+    data = HackerNewsTools().get_top_hackernews_stories(num_stories=limit)
+    return [item["title"] for item in json.loads(data)]
 
 
-agent = Agent(
-    dependencies={
-        "num_stories": 2,
-    },
-    tools=[get_top_hackernews_stories],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What are the top hackernews stories?", stream=True)
+    agent = Agent(
+        model="openai:gpt-6.1-terra", tools=[headlines], dependencies={"limit": 2}
+    )
+    agent.print_response("List the latest Hacker News headlines.", stream=True)

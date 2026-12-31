@@ -1,2 +1,2 @@
-agno[google,os,yfinance]
-chromadb
+agno[openai,os,yfinance]>=3.3.6,<4
+chromadb>=1.5,<2

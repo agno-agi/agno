@@ -1,25 +1,23 @@
-"""
-Synthorai Basic
-===============
+"""Ask Synthorai for a two-sentence story."""
 
-Cookbook example for `synthorai/basic.py`.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.synthorai import Synthorai
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Synthorai(id="claude-opus-5"), markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story.")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story.", stream=True)
+    from agno.models.synthorai import Synthorai
+
+    agent = Agent(model=Synthorai(id="claude-opus-5"))
+    prompt = "Write a two-sentence horror story set in a library."
+    if args.stream:
+        agent.print_response(prompt, stream=True)
+    else:
+        result = agent.run(prompt)
+        result.raise_for_status()
+        print(result.content)

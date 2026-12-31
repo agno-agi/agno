@@ -1,69 +1,46 @@
-"""
-Drive File Search
-=================
-Search and inspect Drive files with structured output.
+"""Turn Drive search results into typed PDF records without downloading files."""
 
-The agent searches Drive, fetches metadata, and returns a structured report.
+import json
+from tempfile import TemporaryDirectory
 
-Key concepts:
-- output_schema: Forces structured JSON matching FileSearchResult
-- search_files: Returns full metadata including parents, description, and links
-
-Setup:
-1. Create OAuth credentials at https://console.cloud.google.com (enable Google Drive API)
-2. Export GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_PROJECT_ID env vars
-3. pip install openai google-api-python-client google-auth-httplib2 google-auth-oauthlib
-4. First run opens browser for OAuth consent, saves token.json for reuse
-"""
-
-from typing import List, Optional
-
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.google.drive import GoogleDriveTools
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class FileInfo(BaseModel):
-    file_id: str = Field(..., description="Google Drive file ID")
-    name: str = Field(..., description="File name")
-    mime_type: str = Field(..., description="MIME type")
-    modified: str = Field(..., description="Last modified timestamp")
-    owner: Optional[str] = Field(None, description="File owner name or email")
-    parents: Optional[List[str]] = Field(None, description="Parent folder IDs")
-    description: Optional[str] = Field(
-        None, description="File description set by the owner"
-    )
-    web_link: Optional[str] = Field(None, description="Web view link")
-    download_link: Optional[str] = Field(None, description="Direct download link")
+    id: str
+    name: str
+    mimeType: str
+    modifiedTime: str | None = None
+    webViewLink: str | None = None
+    description: str | None = None
+    parents: list[str] | None = None
+    owners: list[dict] | None = None
 
 
 class FileSearchResult(BaseModel):
-    query: str = Field(..., description="The search query used")
-    total_found: int = Field(..., description="Number of files found")
-    files: List[FileInfo] = Field(default_factory=list, description="Matching files")
+    query: str
+    files: list[FileInfo]
+    count: int
+    incompleteSearch: bool
+    nextPageToken: str | None
 
-
-agent = Agent(
-    name="Drive Search Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[GoogleDriveTools()],
-    instructions=[
-        "Search for files matching the user's criteria.",
-        "search_files returns full metadata including parents, description, and links.",
-    ],
-    output_schema=FileSearchResult,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent.print_response("Find all PDF files in my Drive")
+    from agno.tools.google.drive import GoogleDriveTools
 
-    # Search by name pattern
-    # agent.print_response("Search for files with 'report' in the name")
-
-    # Search within a folder
-    # agent.print_response("What files are inside the folder called 'Projects'?")
+    with TemporaryDirectory() as folder:
+        drive = GoogleDriveTools(
+            include_tools=["search_files"],
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+            token_path=f"{folder}/google.json",
+            oauth_port=0,
+        )
+        page = json.loads(
+            drive.search_files(query="mimeType='application/pdf'", max_results=10)
+        )
+        if "error" in page:
+            raise SystemExit(page["error"])
+    matches = FileSearchResult.model_validate(page)
+    print(matches.model_dump_json(indent=2))
+    if matches.incompleteSearch or matches.nextPageToken:
+        print("This is a partial result.")

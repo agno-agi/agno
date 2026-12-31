@@ -1,29 +1,15 @@
-"""
-Orchestrate Multiple A2A Agents
-===============================
-
-Serve a trip-planning Agent whose async tools call the weather and Airbnb
-specialists through the first-party `A2AClient`. `TaskResult.content` is the
-already-unwrapped downstream response.
-
-Prerequisites: Start weather_agent.py on 7782 and airbnb_agent.py on 7783, then set OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/15_a2a/multi_agent/trip_planning_a2a_client.py
-Try: With all servers running, rerun this file with --demo to call POST http://127.0.0.1:7779/a2a/agents/trip-planner
-"""
+"""Serve a trip planner with two A2A specialists or request a plan with --demo."""
 
 import asyncio
 import os
-import sys
+from argparse import ArgumentParser
+from datetime import date, timedelta
 
 from agno.agent import Agent
 from agno.client.a2a import A2AClient, TaskResult
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-
-# ---------------------------------------------------------------------------
-# Create Downstream A2A Clients
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 WEATHER_URL = os.getenv(
     "WEATHER_A2A_URL",
@@ -60,66 +46,57 @@ async def ask_airbnb_agent(request: str) -> str:
     return response_content(result, "Airbnb")
 
 
-# ---------------------------------------------------------------------------
-# Create Trip Planner
-# ---------------------------------------------------------------------------
+def create_app() -> FastAPI:
+    db = SqliteDb(
+        id="a2a-trip-planner-db",
+        db_file="tmp/a2a_trip_planner.db",
+    )
 
-db = SqliteDb(
-    id="a2a-trip-planner-db",
-    db_file="tmp/a2a_trip_planner.db",
-)
+    trip_planner = Agent(
+        id="trip-planner",
+        name="Trip Planner",
+        description="An orchestrator that coordinates weather and accommodation A2A Agents.",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[ask_weather_agent, ask_airbnb_agent],
+        instructions="""\
+Coordinate the weather and Airbnb specialists for every trip request.
+Call ask_weather_agent first for the destination.
+Then call ask_airbnb_agent for the requested dates and party size.
+Synthesize both downstream responses into a compact trip plan.
+If one specialist reports an error, identify it and use the other result.""",
+    )
 
-trip_planner = Agent(
-    id="trip-planner",
-    name="Trip Planner",
-    description="An orchestrator that coordinates weather and accommodation A2A Agents.",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    tools=[ask_weather_agent, ask_airbnb_agent],
-    instructions=[
-        "Coordinate the weather and Airbnb specialists for every trip request.",
-        "Call ask_weather_agent first for the destination.",
-        "Then call ask_airbnb_agent for the requested dates and party size.",
-        "Synthesize both downstream responses into a compact trip plan.",
-        "If one specialist reports an error, identify it and use the other result.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
-
-agent_os = AgentOS(
-    id="a2a-trip-planner-os",
-    description="AgentOS orchestrating two downstream A2A specialists.",
-    agents=[trip_planner],
-    a2a_interface=True,
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="a2a-trip-planner-os",
+        description="AgentOS orchestrating two downstream A2A specialists.",
+        agents=[trip_planner],
+        a2a_interface=True,
+    )
+    return agent_os.get_app()
 
 
 async def run_demo() -> None:
     """Call the running orchestrator through its own A2A interface."""
     client = A2AClient(TRIP_PLANNER_URL, timeout=180)
+    arrival = date.today() + timedelta(days=7)
     result = await client.send_message(
-        "Plan a two-night Paris trip from 2026-09-10 for two adults. "
+        f"Plan a two-night Paris trip from {arrival.isoformat()} for two adults. "
         "Check current weather and suggest two stays."
     )
-    if not result.is_completed:
-        raise RuntimeError(f"Trip planner task ended with status {result.status}")
+    plan = response_content(result, "Trip planner")
 
     print(f"Task ID: {result.task_id}")
     print(f"Context ID: {result.context_id}")
-    print(result.content)
+    print(plan)
 
-
-# ---------------------------------------------------------------------------
-# Run Trip Planner Server or Client Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    if "--demo" in sys.argv:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", action="store_true", help="Call the running server")
+    if parser.parse_args().demo:
         asyncio.run(run_demo())
     else:
-        agent_os.serve(app=app, port=7779)
+        import uvicorn
+
+        uvicorn.run(create_app(), host="127.0.0.1", port=7779)

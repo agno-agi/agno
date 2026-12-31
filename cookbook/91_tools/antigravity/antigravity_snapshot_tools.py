@@ -1,57 +1,53 @@
-"""
-Download an Antigravity sandbox snapshot through AntigravityTools.
+"""Download a snapshot of a new Antigravity workspace and list its files."""
 
-`download_antigravity_environment_snapshot` hits the Files API endpoint:
-    GET /v1beta/files/environment-{env_id}:download?alt=media
-
-Pass `environment_id="current"` to resolve the env id from the calling Agno
-agent's `session_state` — it's set there by a prior `run_antigravity_task` call
-within the same session.
-
-Useful for letting an Agno agent introspect or archive what the Antigravity
-sandbox produced during a task.
-
-Requirements:
-    export GEMINI_API_KEY=...
-    uv pip install agno google-genai
-
-Usage:
-    .venvs/demo/bin/python cookbook/91_tools/antigravity/antigravity_snapshot_tools.py
-"""
-
+import json
 import tarfile
+from itertools import islice
 from pathlib import Path
+from shutil import copyfileobj
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from agno.agent import Agent
-from agno.models.google import Gemini
 from agno.tools.antigravity import AntigravityTools
 
-OUT_PATH = Path("tmp/antigravity_snapshot_from_tools.tar")
-OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-agent = Agent(
-    name="Snapshot Demo",
-    model=Gemini(id="gemini-2.5-pro"),
-    tools=[AntigravityTools()],
-    markdown=True,
-    instructions=[
-        "Step 1: Use run_antigravity_task to ask the sandbox to create a few files under /workspace/ "
-        "(e.g. notes.txt with 'hello', summary.md with a brief intro).",
-        f"Step 2: Use download_antigravity_environment_snapshot with environment_id='current' and "
-        f"output_path='{OUT_PATH}' to save the snapshot tar.",
-        "Step 3: Tell the user where the tar was saved.",
-    ],
-)
-
 if __name__ == "__main__":
-    agent.print_response(
-        "Have the sandbox create a couple of files under /workspace, then archive the environment to disk."
+    tools = AntigravityTools()
+    # Both calls share the environment ID through the agent's session state.
+    agent = Agent(session_state={})
+    reply = tools.run_antigravity_task(
+        agent=agent,
+        task=(
+            "Create /workspace/notes.txt with three ideas for a garden workshop. "
+            "Summarize them in /workspace/summary.md. Report the two file names."
+        ),
     )
+    if not agent.session_state or not agent.session_state.get("antigravity_env_id"):
+        raise RuntimeError(
+            "The task returned no workspace. Check Managed Agents access."
+        )
+    print(reply)
 
-    if OUT_PATH.exists():
-        print(f"\nSnapshot saved: {OUT_PATH} ({OUT_PATH.stat().st_size} bytes)")
-        with tarfile.open(OUT_PATH, "r") as tf:
-            members = tf.getnames()
-            print(f"Archive contains {len(members)} entries. First 10:")
-            for name in members[:10]:
-                print(f"  {name}")
+    with TemporaryDirectory() as directory:
+        archive = Path(directory) / "workspace.tar"
+        result = tools.download_antigravity_environment_snapshot(
+            environment_id="current",
+            output_path=str(archive),
+            agent=agent,
+        )
+        status = json.loads(result)
+        if status["status"] != "ok":
+            raise RuntimeError(status["message"])
+
+        # Preview the archive without extracting remote files.
+        with tarfile.open(archive) as snapshot:
+            for member in islice(snapshot, 10):
+                print(repr(member.name))
+
+        with (
+            archive.open("rb") as source,
+            NamedTemporaryFile(
+                prefix="workspace-", suffix=".tar", delete=False
+            ) as output,
+        ):
+            copyfileobj(source, output)
+        print("Saved snapshot:", output.name)

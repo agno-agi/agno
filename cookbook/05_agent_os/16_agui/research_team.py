@@ -12,64 +12,63 @@ Try: Request a sourced technology brief at http://localhost:7777/research-team/a
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.agui import AGUI
 from agno.team import Team
-from agno.tools.websearch import WebSearchTools
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Research Team
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="agui-research-team-db",
-    db_file="tmp/agui_research_team.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.agui import AGUI
+    from agno.tools.websearch import WebSearchTools
 
-researcher = Agent(
-    id="agui-researcher",
-    name="Researcher",
-    role="Find current, relevant source material.",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    tools=[WebSearchTools()],
-    instructions="Search the web, prefer primary sources, and return concise findings with URLs.",
-)
+    db = SqliteDb(
+        id="agui-research-team-db",
+        db_file="tmp/agui_research_team.db",
+    )
 
-writer = Agent(
-    id="agui-writer",
-    name="Writer",
-    role="Turn research into a short, readable brief.",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Synthesize supplied research without inventing unsupported facts.",
-)
+    researcher = Agent(
+        id="agui-researcher",
+        name="Researcher",
+        role="Find current, relevant source material.",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[WebSearchTools()],
+        instructions="Search the web, prefer primary sources, and return concise findings with URLs.",
+    )
 
-research_team = Team(
-    id="agui-research-team",
-    name="AG-UI Research Team",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    members=[researcher, writer],
-    instructions=[
-        "Delegate research to the Researcher and synthesis to the Writer.",
-        "Return a concise brief with source links.",
-    ],
-    show_members_responses=True,
-)
+    writer = Agent(
+        id="agui-writer",
+        name="Writer",
+        role="Turn research into a short, readable brief.",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="Synthesize supplied research without inventing unsupported facts.",
+    )
 
-agent_os = AgentOS(
-    id="agui-research-team-os",
-    description="A coordinated research Team served through AG-UI.",
-    teams=[research_team],
-    interfaces=[AGUI(team=research_team, prefix="/research-team")],
-)
-app = agent_os.get_app()
+    research_team = Team(
+        id="agui-research-team",
+        name="AG-UI Research Team",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        members=[researcher, writer],
+        instructions="""\
+Ask the Researcher to gather sources and the Writer to synthesize them.
+Return a concise brief with source links.
+""",
+        show_members_responses=True,
+    )
 
-# ---------------------------------------------------------------------------
-# Run Research Team Server
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="agui-research-team-os",
+        description="A coordinated research Team served through AG-UI.",
+        teams=[research_team],
+        interfaces=[AGUI(team=research_team, prefix="/research-team")],
+    )
+
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

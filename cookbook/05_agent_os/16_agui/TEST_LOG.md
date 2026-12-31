@@ -1,5 +1,9 @@
 # Test Log: 16_agui
 
+## 28 December 2026 · Document input and reasoning events
+
+**PASS** In both environments agent_with_media.py and reasoning_agent.py refused missing credentials before startup, selected loopback, served status and rejected malformed requests. Posted the guide's example to each real ASGI router with a scripted agent stream. The document reached the agent as text/plain bytes containing Raven 52. The reasoning stream emitted start and end events before the answer. No hosted Gemini or OpenAI request, browser or frontend build.
+
 Tested on 2026-07-24 against Agno source commit
 `a463d3be3563d30d11d32d4f0f9dc23ccefdb4d2`.
 
@@ -214,5 +218,113 @@ TypeScript compilation, and the Vite production build passed.
 **Description:** Moved the reasoning model off `o3-mini`, which OpenAI shut down on 2026-10-23 (404), to its listed replacement `gpt-5.6-sol`. Served with `agent_os.serve` and called over HTTP on `POST /reasoning/agui`.
 
 **Result:** HTTP 200 with `REASONING_START`, 21 `REASONING_MESSAGE_CONTENT` events, `REASONING_END` and the text answer.
+
+---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### reasoning_agent.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/reasoning_agent.py`
+
+**Description:** Checked the dedicated reasoning model configuration and /reasoning/status, then posted an AG-UI request with synthetic run events.
+
+**Result:** The stream included reasoning start, message content, reasoning end, answer text and run completion. Live provider event behavior remains untested.
+
+---
+
+## 2026-12-25 · Offline app factory checks
+
+Dev and demo Python 3.12 imported each example without credentials or
+optional provider SDKs, output or filesystem writes. Direct entry points
+were exercised with Uvicorn intercepted to verify the loopback address,
+port 7777 and factory mode. Requests used the actual app in process with
+outbound networking blocked.
+
+The AG-UI probes sent synthetic requests through the in-process app with
+a scripted model. Each server returned its status and rejected an incomplete
+request. Checked the event stream and final SQLite run status. No live
+inference, search, mail delivery or browser was used. The five AG-UI test
+modules passed in dev. Demo skipped four tests for list-valued tool replies
+with ag-ui-protocol 0.1.21. A separate run with the cached 1.0.0 package
+passed all 28 HITL cases in both environments.
+
+### agent_with_tools.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/agent_with_tools.py`
+
+**Result:** The weather tool returned the Tokyo sample. A separate browser tool paused, persisted and resumed with a matching tool call ID.
+
+### human_in_the_loop.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/human_in_the_loop.py`
+
+**Result:** The simulation ran after explicit acceptance and was rejected for false or an unstructured yes.
+
+### openui/server.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/openui/server.py`
+
+**Result:** Missing and empty prompts failed at startup. A temporary prompt and model override were honored. The sample revenue call returned Q4 revenue of 240 thousand USD. No React build or rendering check.
+
+### research_team.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/research_team.py`
+
+**Result:** The coordinator delegated to both members and received findings and draft text before completing the stream.
+
+### shared_state.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/shared_state.py`
+
+**Result:** The real state tool updated the recipe and emitted a delta between snapshots. The final snapshot contained the updated recipe.
+
+---
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect the default status and AG-UI stream.
+
+**Result:** A valid request yielded start, text and finish events. A malformed request returned HTTP 422.
+
+---
+
+### multiple_instances.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare two independent AG-UI prefixes.
+
+**Result:** Each status route responded. Chat and analyst streams used distinct instructions and returned complete event sequences. Both rejected malformed requests.
+
+---
+
+### structured_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Validate a complete AG-UI pitch.
+
+**Result:** The streamed deltas reconstructed a valid MoviePitch matching the fixture. A malformed request returned HTTP 422.
 
 ---

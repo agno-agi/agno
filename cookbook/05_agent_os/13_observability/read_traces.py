@@ -1,120 +1,53 @@
-"""
-Read Trace Trees Through AgentOS
-================================
-
-Generate one synchronous and one asynchronous agent run, list their traces
-through GET /traces, then fetch GET /traces/{trace_id} and print each nested
-span tree.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/13_observability/read_traces.py
-Try: Compare the .run and .arun roots and their nested model spans
-"""
+"""Print the AgentOS span trees for one synchronous run and one asynchronous run."""
 
 import asyncio
-from typing import Any
+from contextlib import closing
+from tempfile import TemporaryDirectory
+from typing import Optional
 
-import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS
-
-# ---------------------------------------------------------------------------
-# Create Trace Readback App
-# ---------------------------------------------------------------------------
-
-AGENT_ID = "trace-readback-agent"
-DB_ID = "trace-readback-db"
-
-db = SqliteDb(
-    id=DB_ID,
-    db_file="tmp/observability_read_traces.db",
-)
-
-trace_agent = Agent(
-    id=AGENT_ID,
-    name="Trace Readback Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions="Reply in one short sentence.",
-)
-
-agent_os = AgentOS(
-    id="trace-readback-os",
-    description="Generate and read complete trace trees.",
-    db=db,
-    agents=[trace_agent],
-    tracing=True,
-)
-app = agent_os.get_app()
+from agno.os.routers.traces.schemas import TraceDetail, TraceNode
+from agno.tracing import setup_tracing
 
 
-def print_span_tree(nodes: list[dict[str, Any]], depth: int = 0) -> None:
-    """Print the recursive span tree returned by GET /traces/{trace_id}."""
+def print_tree(nodes: list[TraceNode], depth: int = 0) -> None:
     for node in nodes:
         print(
-            f"{'  ' * depth}- {node['name']} "
-            f"[{node['type']}] {node['status']} ({node['duration']})"
+            f"{'  ' * depth}{node.name} [{node.type}] {node.status} ({node.duration})"
         )
-        print_span_tree(node.get("spans", []), depth + 1)
+        print_tree(node.spans or [], depth + 1)
 
 
-# ---------------------------------------------------------------------------
-# Run Trace Readback
-# ---------------------------------------------------------------------------
-
-
-async def run_trace_readback() -> None:
-    """Run both Agent APIs and read their stored traces through AgentOS."""
-    sync_run = trace_agent.run(
-        "Reply with a short greeting for the synchronous trace.",
-        session_id="trace-readback-sync",
-        user_id="observability-user",
-    )
-    async_run = await trace_agent.arun(
-        "Reply with a short greeting for the asynchronous trace.",
-        session_id="trace-readback-async",
-        user_id="observability-user",
-    )
-
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport,
-        base_url="http://agent-os",
-    ) as client:
-        response = await client.get(
-            "/traces",
-            params={"agent_id": AGENT_ID, "db_id": DB_ID, "limit": 20},
+def show_run(db: SqliteDb, run_id: Optional[str]) -> None:
+    if not run_id:
+        raise RuntimeError("The agent returned no run ID.")
+    trace = db.get_trace(run_id=run_id)
+    if not trace:
+        raise RuntimeError(
+            f"No trace for run {run_id}. Check the tracing dependencies."
         )
-        response.raise_for_status()
-        trace_page = response.json()
-
-        traces_by_run = {
-            trace["run_id"]: trace for trace in trace_page["data"] if trace["run_id"]
-        }
-        run_ids = [sync_run.run_id, async_run.run_id]
-        missing_run_ids = [run_id for run_id in run_ids if run_id not in traces_by_run]
-        if missing_run_ids:
-            raise RuntimeError(f"GET /traces omitted run IDs: {missing_run_ids}")
-
-        print(f"GET /traces returned {trace_page['meta']['total_count']} trace(s)")
-        for label, run_id in (("sync", sync_run.run_id), ("async", async_run.run_id)):
-            trace_id = traces_by_run[run_id]["trace_id"]
-            detail_response = await client.get(
-                f"/traces/{trace_id}",
-                params={"db_id": DB_ID},
-            )
-            detail_response.raise_for_status()
-            detail = detail_response.json()
-            if not detail["tree"]:
-                raise RuntimeError(f"Trace {trace_id} has no span tree")
-
-            print(
-                f"\n{label} run {run_id}: trace={trace_id}, "
-                f"spans={detail['total_spans']}"
-            )
-            print_span_tree(detail["tree"])
+    spans = db.get_spans(trace_id=trace.trace_id)
+    detail = TraceDetail.from_trace_and_spans(trace, spans)
+    print("Run", run_id)
+    print_tree(detail.tree)
 
 
 if __name__ == "__main__":
-    asyncio.run(run_trace_readback())
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/traces.db")) as db,
+    ):
+        setup_tracing(db=db)
+        agent = Agent(
+            id="trace-readback-agent",
+            model="openai:gpt-6.1-terra",
+            instructions="Answer in one short sentence.",
+        )
+        first = agent.run("What does a trace tell me?")
+        first.raise_for_status()
+        show_run(db, first.run_id)
+
+        second = asyncio.run(agent.arun("What does a span measure?"))
+        second.raise_for_status()
+        show_run(db, second.run_id)

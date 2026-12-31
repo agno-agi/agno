@@ -1,25 +1,18 @@
-"""
-N1N Basic
-=========
+"""Write a two-sentence mystery with N1N."""
 
-Cookbook example for `n1n/basic.py`.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.n1n import N1N
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=N1N(id="gpt-5.6-luna"), markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story.")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--buffered", action="store_true", help="Wait for the complete answer."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story.", stream=True)
+    from agno.models.n1n import N1N
+
+    agent = Agent(model=N1N(id="gpt-5.6-luna"))
+    question = "Write a two-sentence mystery set on a deserted island."
+    agent.print_response(question, stream=not args.buffered)

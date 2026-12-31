@@ -1,10 +1,58 @@
-# Test Log - 03_working_state
+# FileSystem tests · 03_working_state
+
+## 28 December 2026 · Offline execution
+
+Both development and demo interpreters used isolated stores. Scripted model responses exercised the real file tools.
+
+### last_seen_monitor.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/03_working_state/last_seen_monitor.py` offline.
+
+**Result:** The second session received the Monday baseline and saved the Tuesday readings.
+
+---
+
+### resume_migration.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/03_working_state/resume_migration.py` offline.
+
+**Result:** The second session read the first checkpoint and replaced it with the completed migration steps.
+
+---
+
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### resume_migration.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/03_working_state/resume_migration.py` from the repository root.
+
+**Result:** The second session read the first two steps and stored all four steps in the checkpoint.
+
+---
+
+### last_seen_monitor.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/03_working_state/last_seen_monitor.py` from the repository root.
+
+**Result:** The second request retrieved the 210 ms checkout baseline. The new file held the 540 ms reading.
+
+---
 
 Tested 2026-07-24 against `gpt-5.5` (OpenAIResponses), agno 2.8.1 (source tree, branch feat/agent-fs at 7df2fad3a).
 Re-run fresh at the final sweep (same date): every file in this folder PASS.
 Entries quote tool calls and printed state. Model prose varies run to run and is paraphrased rather than quoted.
 
-### basic.py
+### resume_migration.py
 
 **Status:** PASS
 

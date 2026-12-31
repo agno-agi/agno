@@ -1,36 +1,22 @@
-"""
-Cohere Image Agent
-==================
-
-Cookbook example for `cohere/image_agent.py`.
-"""
+"""Load a public bridge photo and ask Cohere for two visual clues."""
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.cohere import Cohere
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Cohere(id="c4ai-aya-vision-8b"),
-    markdown=True,
-)
-
-agent.print_response(
-    "Tell me about this image.",
-    images=[
-        Image(
-            url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
-        )
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.cohere import Cohere
+
+    photo = Image(
+        url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
+    )
+    # Load the photo before the model call so a failed fetch stops the example.
+    content = photo.get_content_bytes()
+    if not content or not content.startswith(b"\xff\xd8\xff"):
+        raise ValueError("Expected a JPEG photo of the bridge.")
+
+    agent = Agent(model=Cohere(id="command-a-vision-07-2025"))
+    agent.print_response(
+        "Which bridge is this? Point out two visible clues that support your answer.",
+        images=[Image(content=content, format="jpeg", mime_type="image/jpeg")],
+        stream=True,
+    )

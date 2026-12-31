@@ -17,39 +17,37 @@ Slack scopes: app_mentions:read, assistant:write, chat:write, im:history, channe
 message.channels event (groups:history and message.groups for private channels)
 """
 
+import uvicorn
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIDecisions, OpenAIResponses
 from agno.os import AgentOS, OSManager
-from agno.os.interfaces.slack import Slack
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Super Agent Slack AgentOS
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="slack-thread-decisions-db",
-    db_file="tmp/slack_thread_decisions.db",
-)
+def app() -> FastAPI:
+    from agno.models.openai import OpenAIDecisions
+    from agno.os.interfaces.slack import Slack
 
-agent_os = AgentOS(
-    id="slack-thread-decisions-os",
-    description="AgentOS whose Super Agent asks a decision model which Slack follow-ups need a reply.",
-    db=db,
-    manager=OSManager(
-        model=OpenAIResponses(id="gpt-5.6-luna"),
-        access_docs=False,
-        decision_model=OpenAIDecisions(id="gpt-6-luna"),
-    ),
-)
-# The manager exists only once AgentOS is constructed.
-agent_os.interfaces.append(
-    Slack(team=agent_os.manager, reply_to_thread_after_mention=True)
-)
-app = agent_os.get_app()
+    db = SqliteDb(
+        id="slack-thread-decisions-db",
+        db_file="tmp/slack_thread_decisions.db",
+    )
 
-# ---------------------------------------------------------------------------
-# Run Slack AgentOS
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="slack-thread-decisions-os",
+        description="AgentOS whose Super Agent asks a decision model which Slack follow-ups need a reply.",
+        db=db,
+        manager=OSManager(
+            model="openai:gpt-6.1-terra",
+            access_docs=False,
+            decision_model=OpenAIDecisions(id="gpt-6-luna"),
+        ),
+    )
+    # The manager exists only once AgentOS is constructed.
+    agent_os.interfaces.append(
+        Slack(team=agent_os.manager, reply_to_thread_after_mention=True)
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

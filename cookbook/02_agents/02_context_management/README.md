@@ -1,0 +1,174 @@
+# Choose what the agent sees
+
+Use `context` for facts that change from one request to the next. Start with a fixed description, then supply a different profile for each user.
+
+Run from the repository root in an activated environment. Set `OPENAI_API_KEY` and use sample data. Model calls can incur charges.
+
+## Compare fixed and per-user context
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/02_agents/02_context_management/static_context.py
+python cookbook/02_agents/02_context_management/user_profile.py
+```
+
+[Fixed context](static_context.py) names a disposable SQLite database. The question about dropping a table only asks for an explanation. [Per-user context](user_profile.py) switches the greeting between Spanish and English. Change the second user ID to one with no profile.
+
+## Choose what changes between runs
+
+```bash
+python cookbook/02_agents/02_context_management/instructions_via_function.py
+python cookbook/02_agents/02_context_management/instructions_with_state.py
+python cookbook/02_agents/02_context_management/support_context.py
+```
+
+- [Agent name](instructions_via_function.py) builds instructions from the agent itself. Rename Willow and check the introduction.
+- [Workshop audience](instructions_with_state.py) asks the same question in two sessions. Compare the examples for beginners and database engineers. Remove the audience to try the fallback.
+- [Support follow-up](support_context.py) uses the plan in session state and keeps up to three earlier runs in the prompt. Look for phone support followed by email. Change the plan to basic to check the policy. The agent replays the earlier question from in-memory SQLite with `store=False`. The database closes on exit.
+
+For a fixed prompt, start with [the meeting notes example](../00_quickstart/agent_with_instructions.py).
+
+## Provide a fixed policy
+
+[Support hours](additional_context.py) adds the schedule to the system message with
+`additional_context`. The customer only asks about Saturday. Look for an answer
+that explains when support reopens and how to leave a message.
+
+```bash
+python cookbook/02_agents/02_context_management/additional_context.py
+```
+
+## Set the opening message
+
+[Introduction Message](introduction_message.py) · The greeting comes before the learner’s question and the model’s answer. Change the opening line and read back the conversation. The SQLite database lives in memory.
+
+```bash
+python cookbook/02_agents/02_context_management/introduction_message.py
+```
+
+[System Message](system_message.py) · Look for three bullet points and an example about cookies. Change the audience and compare the level of detail.
+
+```bash
+python cookbook/02_agents/02_context_management/system_message.py
+```
+
+## Time and location
+
+```bash
+python cookbook/02_agents/02_context_management/instructions.py
+python cookbook/02_agents/02_context_management/datetime_format.py
+python cookbook/02_agents/02_context_management/location_instructions.py
+```
+
+[UTC time](instructions.py) gives the model a reference for converting
+time zones. [Formatted time](datetime_format.py) uses the New York offset
+for the current date. Compare the suffix with `+0000` after changing
+`timezone_identifier` to `Etc/UTC`.
+
+[Location](location_instructions.py) supplies Lisbon as a sample visitor
+city. By default the server location is unknown. The optional `--lookup`
+flag gets the host's public IP from ipify and sends it to ip-api.com over
+unencrypted HTTP. The approximate location goes to the model. Only use the
+flag if you are comfortable sharing that data. A remote server or gateway
+can be far from the person using the app.
+
+## Shorten a long conversation
+
+[Run the compaction examples](compaction/) to compare manual and automatic summaries, find archived details, change token limits and inspect stored tool exchanges.
+
+## Compare history with examples
+
+[filter_tool_calls_from_history.py](filter_tool_calls_from_history.py) · Compare past tool calls in a weather request with the full session history. With one tool call per turn, the third request includes one prior call and the session stores three. Set the limit to zero and compare the counts.
+
+```bash
+python cookbook/02_agents/02_context_management/filter_tool_calls_from_history.py
+```
+
+[few_shot_learning.py](few_shot_learning.py) · Teach a support agent a reply pattern with two example conversations. Look for a short suggestion followed by a question. Remove the second message pair and compare the style.
+
+```bash
+python cookbook/02_agents/02_context_management/few_shot_learning.py
+```
+
+## Count tokens before a request
+
+Install `tiktoken` for local tokenization. Its first use may download a tokenizer. Compare the message count with the total after adding a tool definition and an output schema.
+
+```bash
+python cookbook/02_agents/02_context_management/count_tokens.py
+```
+
+Add `--provider` with `openai` installed and `OPENAI_API_KEY` set to send the messages and tool definition to OpenAI's counting endpoint. Agno estimates the schema separately and falls back to a local estimate on failure. Use these figures for planning. Check provider usage for billing.
+
+## Give an agent context for the current turn
+
+In [user_profile.py](user_profile.py), `get_user_profile` reads the user ID from the run context. Change Sam’s language and rerun the script. The question stays the same for both users.
+
+Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Any other required parameter stops the run with an error that names it. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
+
+Agno resolves context once after loading the session and running pre-hooks. It sends the result inside a `<context>` block immediately before the current user message, after history. When you supply a list of messages, Agno looks for the last user message after the last assistant reply. It skips the lookup if there's no such message. Retries and tool calls reuse this turn's context. A new turn gets a fresh lookup.
+
+If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you resume it with `continue_run()` or `acontinue_run()`, Agno runs the lookup again and sends the result before the original message. If that lookup fails, the call raises and the run stays paused. Other continuations, such as a follow-up `input` on a finished run or a retry of a failed one, send no context message. A provider that manages conversation history is not sent the new message and may still have the earlier context.
+
+Return `None` or blank text to skip the message. A lookup error stops the run. The log names the function, the error type and the line that failed. Set `AGNO_LOG_TRACEBACKS=true` to log the full traceback. If retrieval is optional, handle the expected error in your function.
+
+| Parameter | Use it for |
+| --- | --- |
+| `instructions` | How the model should behave across turns |
+| `context` | Facts the model needs for this turn, such as a profile or a few retrieved documents |
+| `dependencies` | Runtime values for tools and functions, such as an API client |
+| `additional_context` | Text added to the system prompt |
+| `additional_input` | Explicit messages such as examples before history |
+| `add_knowledge_to_context` | Automatic retrieval from the configured Knowledge integration |
+
+Use a callable when you want control over the query, filtering or formatting. Avoid enabling automatic retrieval for the same documents. Return only data the user may see. Agno labels the block as application data and leaves template variables literal. The model can still quote the content or pass it to tools.
+
+### Prefetch an article
+
+[Prefetch Knowledge](prefetch_knowledge.py) indexes two support articles in a fresh in-memory Chroma collection. Its async `context` function searches for one article before the model sees the question. The example sets `store=False` on OpenAI Responses.
+
+OpenAI receives the articles for embedding and the matching text for the answer. These requests can incur charges.
+
+```bash
+uv pip install chromadb
+python cookbook/02_agents/02_context_management/prefetch_knowledge.py
+```
+
+Look for a 36-hour download window. Ask about a workspace invitation instead and look for seven days.
+
+### History and provider storage
+
+Agno keeps the original user input and excludes the context message from stored conversation history, memory, learning and compaction. The system prompt stays unchanged when only `context` changes. Other settings, such as `add_datetime_to_context`, can still change it.
+
+OpenAI Chat and Responses receive separate user messages. Claude and Gemini's generateContent formatter combine adjacent user messages into ordered content blocks. Check how custom endpoints handle consecutive user messages.
+
+Provider-managed history can retain earlier context. With OpenAI Responses, a request that uses `previous_response_id` can refer to the earlier context even though Agno didn't save the message. To replay only Agno's history, use `OpenAIResponses(store=False)` for foreground runs or set `use_previous_response_id=False` to disable automatic chaining independently of storage. Background mode requires storage.
+
+Other providers may also carry opaque state between turns, such as Gemini thought signatures. Treat anything sent to the model as visible to that provider. Model request traces and assistant replies may also contain the data.
+
+### Prompt caching
+
+Agno sends the context message every turn and never stores it, so the next turn's prompt doesn't begin with the previous one. What that costs depends on how the provider caches.
+
+| Model | Cached with `context` |
+| --- | --- |
+| `OpenAIResponses` (default) | Same as without. Agno sends only the new messages with `previous_response_id`, and OpenAI keeps each earlier context block. |
+| `OpenAIResponses(store=False)`, `OpenAIChat` | The system prompt only. History is never read from cache on the first request of a turn. |
+| `Claude` | Same as without. Agno caches the system prompt and tools, and the context message comes after both. |
+| `Gemini` | Same as without from the third turn. The second turn misses the cache. |
+
+Requests inside one turn are unaffected. Agno resolves context once per run, so every tool-loop request after the first starts with the request before it.
+
+Measured on 2026-12-21: one session, four turns, a system prompt of about 7,000 tokens, about 900 tokens added each turn and a context that changed every turn. Cached input tokens on the fourth turn:
+
+| Model | Without `context` | With `context` |
+| --- | --- | --- |
+| `OpenAIResponses(id="gpt-5.6-luna")` | 9,571 of 10,456 | 9,719 of 10,631 |
+| `OpenAIResponses(id="gpt-5.6-luna", store=False)` | 9,573 of 10,448 | 6,966 of 10,527 |
+| `OpenAIChat(id="gpt-5.6-luna")` | 9,568 of 10,443 | 6,967 of 10,482 |
+| `Claude(id="claude-haiku-4-5", cache_system_prompt=True)` | 8,619 | 8,616 |
+| `Gemini(id="gemini-3.7-flash")` | 10,334 of 12,509 | 10,352 of 12,567 |
+
+`gpt-5.6-luna` reads from cache only when an earlier prompt is a prefix of the new one. Sending the context after the user message gave the same 6,966. `gpt-4.1-mini` matches partial prefixes and runs one turn behind instead: 9,088 cached on the fifth turn against 10,240 without `context`.
+
+Azure OpenAI and caching on other providers were not measured.

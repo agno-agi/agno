@@ -1,128 +1,50 @@
-"""
-State In Condition
-==================
-
-Demonstrates using workflow session state in a `Condition` evaluator and executor functions.
-"""
+"""Greet a customer once per support session, then answer each question."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
+from agno.db.in_memory import InMemoryDb
 from agno.run import RunContext
-from agno.workflow.condition import Condition
-from agno.workflow.step import Step, StepInput, StepOutput
-from agno.workflow.workflow import Workflow
+from agno.workflow import Condition, Step, StepInput, StepOutput, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Session-State Functions
-# ---------------------------------------------------------------------------
-def check_user_has_context(step_input: StepInput, run_context: RunContext) -> bool:
-    print("\n=== Evaluating Condition ===")
-    print(f"User ID: {run_context.session_state.get('current_user_id')}")
-    print(f"Session ID: {run_context.session_state.get('current_session_id')}")
-    print(
-        f"Has been greeted: {run_context.session_state.get('has_been_greeted', False)}"
-    )
-
-    return run_context.session_state.get("has_been_greeted", False)
+def needs_greeting(step_input: StepInput, run_context: RunContext) -> bool:
+    return not run_context.session_state["greeted"]
 
 
-def mark_user_as_greeted(step_input: StepInput, run_context: RunContext) -> StepOutput:
-    print("\n=== Marking User as Greeted ===")
-    run_context.session_state["has_been_greeted"] = True
-    run_context.session_state["greeting_count"] = (
-        run_context.session_state.get("greeting_count", 0) + 1
-    )
-
-    return StepOutput(
-        content=f"User has been greeted. Total greetings: {run_context.session_state['greeting_count']}"
-    )
+def first_visit(step_input: StepInput, run_context: RunContext) -> StepOutput:
+    run_context.session_state["greeted"] = True
+    return StepOutput(content=f"Welcome the customer, then answer: {step_input.input}")
 
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-greeter_agent = Agent(
-    name="Greeter",
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="Greet the user warmly and introduce yourself.",
-    markdown=True,
-)
-
-contextual_agent = Agent(
-    name="Contextual Assistant",
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="Continue the conversation with context. You already know the user.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Conditional Greeting Workflow",
-    steps=[
-        Condition(
-            name="Check If New User",
-            description="Check if this is a new user who needs greeting",
-            evaluator=lambda step_input, run_context: (
-                not check_user_has_context(
-                    step_input,
-                    run_context,
-                )
-            ),
-            steps=[
-                Step(
-                    name="Greet User",
-                    description="Greet the new user",
-                    agent=greeter_agent,
-                ),
-                Step(
-                    name="Mark as Greeted",
-                    description="Mark user as greeted in session",
-                    executor=mark_user_as_greeted,
-                ),
-            ],
-        ),
-        Step(
-            name="Handle Query",
-            description="Handle the user's query with or without greeting",
-            agent=contextual_agent,
-        ),
-    ],
-    session_state={
-        "has_been_greeted": False,
-        "greeting_count": 0,
-    },
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
-def run_example() -> None:
-    print("=" * 80)
-    print("First Run - New User (Condition will be True, greeting will happen)")
-    print("=" * 80)
-
-    workflow.print_response(
-        input="Hi, can you help me with something?",
-        session_id="user-123",
-        user_id="user-123",
-        stream=True,
-    )
-
-    print("\n" + "=" * 80)
-    print("Second Run - Same Session (Skips greeting)")
-    print("=" * 80)
-
-    workflow.print_response(
-        input="Tell me a joke",
-        session_id="user-123",
-        user_id="user-123",
-        stream=True,
-    )
+def returning_visit(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Skip the greeting and answer: {step_input.input}")
 
 
 if __name__ == "__main__":
-    run_example()
+    assistant = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Help customers prepare files for printing.
+Follow the greeting instruction and keep each answer under three sentences.
+""",
+    )
+    workflow = Workflow(
+        name="Print shop",
+        db=InMemoryDb(),
+        session_state={"greeted": False},
+        steps=[
+            Condition(
+                name="First visit",
+                evaluator=needs_greeting,
+                steps=[Step(name="Welcome", executor=first_visit)],
+                else_steps=[Step(name="Continue", executor=returning_visit)],
+            ),
+            Step(name="Answer", agent=assistant),
+        ],
+    )
+
+    workflow.print_response(
+        "How do I prepare a flyer?", session_id="order-42", stream=True
+    )
+    workflow.print_response(
+        "What is a bleed margin?", session_id="order-42", stream=True
+    )

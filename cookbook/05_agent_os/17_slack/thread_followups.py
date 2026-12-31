@@ -14,52 +14,48 @@ Slack scopes: app_mentions:read, assistant:write, chat:write, im:history, channe
 message.channels event (groups:history and message.groups for private channels)
 """
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Slack AgentOS
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="slack-thread-followups-db",
-    db_file="tmp/slack_thread_followups.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
 
-assistant = Agent(
-    id="slack-thread-assistant",
-    name="Slack Thread Assistant",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    instructions=[
-        "You are a helpful assistant in Slack.",
-        "Keep answers concise and easy to scan.",
-    ],
-    add_history_to_context=True,
-    num_history_runs=3,
-    markdown=True,
-)
+    db = SqliteDb(
+        id="slack-thread-followups-db",
+        db_file="tmp/slack_thread_followups.db",
+    )
 
-agent_os = AgentOS(
-    id="slack-thread-followups-os",
-    description="AgentOS serving a Slack assistant that follows a thread after a mention.",
-    agents=[assistant],
-    interfaces=[
-        Slack(
-            agent=assistant,
-            reply_to_mentions_only=True,
-            reply_to_thread_after_mention=True,
-        )
-    ],
-)
-app = agent_os.get_app()
+    assistant = Agent(
+        id="slack-thread-assistant",
+        name="Slack Thread Assistant",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
+Answer questions in the current Slack thread.
+Keep answers concise and easy to scan.
+""",
+        add_history_to_context=True,
+        num_history_runs=3,
+    )
 
-# ---------------------------------------------------------------------------
-# Run Slack AgentOS
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="slack-thread-followups-os",
+        description="AgentOS serving a Slack assistant that follows a thread after a mention.",
+        agents=[assistant],
+        interfaces=[
+            Slack(
+                agent=assistant,
+                reply_to_mentions_only=True,
+                reply_to_thread_after_mention=True,
+            )
+        ],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

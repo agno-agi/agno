@@ -1,45 +1,27 @@
-"""
-Gemini 4 Argon
-==============
-
-Use `gemini-4-argon` with web search tools in sync, async, and streaming modes.
-
-Run `uv pip install -U google-genai ddgs agno` to install dependencies.
-Export `GOOGLE_API_KEY` before running.
-"""
+"""Use Gemini 4 Argon with a web search tool."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.google import Gemini
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-4-argon"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
+
+    agent = Agent(model=Gemini(id="gemini-4-argon"), tools=[WebSearchTools()])
     prompt = (
         "Search for the latest developments in AI agents and summarize the top three."
     )
-
-    # --- Sync ---
-    agent.print_response(prompt)
-
-    # --- Sync + Streaming ---
-    agent.print_response(prompt, stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response(prompt))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response(prompt, stream=True))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

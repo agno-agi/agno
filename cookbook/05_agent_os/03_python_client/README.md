@@ -1,57 +1,78 @@
 # Python client
 
-Use `AgentOSClient` to discover and call a running AgentOS from Python. This
-lesson covers configuration, agent runs, typed streaming events, sessions,
-memory, knowledge, evaluations, and central Bearer authentication.
-
-## Files
-
-| File | Concept |
-|---|---|
-| `_server.py` | Shared AgentOS server with an agent, team, workflow, knowledge base, and eval suite |
-| `01_connect.py` | Synchronous and asynchronous configuration discovery |
-| `02_run_and_stream.py` | Non-streaming runs, typed SSE events, and cancellation |
-| `03_sessions_and_memory.py` | Session lifecycle and memory CRUD |
-| `04_knowledge.py` | Upload, status polling, list, search, and delete |
-| `05_evals.py` | Accuracy and reliability evaluations, and eval suite runs, polling, and cancellation |
-| `06_auth.py` | Default Bearer authentication headers |
-| `07_background_agent.py` | Wait for AgentOS and run an agent in the background |
-| `08_background_team.py` | Retrieve a team run from a second client |
-| `09_background_workflow.py` | Inspect workflow results and failed steps |
-
-## Prerequisites
-
-- Use `.venvs/demo/bin/python` from the repository root.
-- Set `OPENAI_API_KEY` for model, embedding, and evaluation calls.
-- No external database is required. The server uses SQLite and local Chroma
-  storage under `tmp/`.
+Start one local server, then choose a Python client that does what you need.
+For discovery alone, you can leave the model key unset.
 
 ## Start the server
+
+Use the demo environment at the repository root with Agno's `os`, `sqlite`
+and `chromadb` extras and `openai` installed. Leave `OS_SECURITY_KEY` and
+JWT settings unset except for the authentication example. The server binds
+to `127.0.0.1:7778` and keeps SQLite and Chroma data under `tmp/`. Use
+sample data. Set `OPENAI_API_KEY` on the server before starting it for
+model calls, embeddings and evaluations. Those requests can incur charges.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/_server.py
 ```
 
-The server owns port `7778`. Its component IDs are stable:
-
-- Agent: `assistant`
-- Team: `research-team`
-- Workflow: `qa-workflow`
-- Eval suite: `assistant-quality`
-
-In another terminal, run any client:
+In a second terminal, inspect the configuration.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/01_connect.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/02_run_and_stream.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/04_knowledge.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/05_evals.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/connect.py
 ```
 
-Use `get_config()` for synchronous discovery or `await aget_config()`
-for asynchronous discovery. Agent, team and workflow submissions are
-asynchronous and share the same call shape.
+Look for `assistant`, `research-team` and `qa-workflow`. Add `--async` to
+use `aget_config()`. The [server](_server.py) also registers an evaluation
+suite called `assistant-quality`. Use `create_agent_os().get_app()` to build
+the application from Python. Stop the server with Ctrl+C.
+
+## Files
+
+Run one command at a time. Each of these clients accepts `--stream`
+to display the answer as events arrive.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/run_and_stream.py --stream
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/run_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/run_workflow.py
+```
+
+| Example | What to look for |
+|---|---|
+| [Agent](run_and_stream.py) | Calculator events before the share of a lunch bill |
+| [Team](run_team.py) | Workshop topics in the team's final reply |
+| [Workflow](run_workflow.py) | A single answer, even when the completion event contains all the text |
+| [Sessions and memory](sessions_and_memory.py) | A workshop checklist, a run preview and a saved preference. Each invocation removes its own memory and session. |
+| [Knowledge](knowledge.py) | A new note for each workshop. Search is filtered to its ID. After indexing, the client deletes the note even if search fails. If indexing stalls or fails, inspect the printed ID. |
+| [Evaluations](evals.py) | A stored calculator evaluation. Choose one mode per run. |
+| [Authentication](auth.py) | Read the assistant's tools with a bearer token. Add `--ask` for an authenticated model request. |
+| [Background agent](background_agent.py) | Wait for server readiness and then the answer |
+| [Background team](background_team.py) | Use a second client to retrieve a team result |
+| [Background workflow](background_workflow.py) | Inspect failed steps before using the output |
+| [Compare evaluations](compare_evals.py) | Compare the same calculator check across two suite runs |
+
+## Choose an evaluation
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/evals.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/evals.py smoke
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/compare_evals.py
+```
+
+The default `reliability` mode checks whether the calculator received
+10 and 5 for multiplication. Use `accuracy` to grade an answer with a
+second model. Check the returned answer as well as the score. A model
+error with nonempty text can still be graded. An empty score list stops
+the script.
+
+The `smoke` mode selects one registered case. Use `background` for both
+cases, `cancel` to request cancellation or `posted` to send a case in the
+request. Cancellation can race with completion. Read the saved suite status.
+
+The comparison script runs the smoke case twice. Add `--baseline RUN_ID`
+to reuse a previous smoke run and submit just the candidate. Evaluation
+records remain in SQLite. A polling timeout leaves the server run alone.
 
 ## Structured messages
 
@@ -77,7 +98,7 @@ Without one, the component receives the JSON text.
 
 ## Enable central Bearer auth
 
-Set the same key for the server and authenticated client:
+Use the same private development key in both terminals. Stop the public server first. Replace the placeholder with a private test value and restart the server.
 
 ```bash
 export OS_SECURITY_KEY="replace-with-a-secret"
@@ -88,7 +109,7 @@ Then, from another terminal:
 
 ```bash
 export OS_SECURITY_KEY="replace-with-a-secret"
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/06_auth.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/auth.py
 ```
 
 Set `headers={"Authorization": f"Bearer {security_key}"}` on the client.
@@ -100,16 +121,29 @@ For JWT, RBAC, and service accounts, see [Security](../07_security/).
 
 ## Background runs
 
-Start the server without a security key for examples 07 through 09.
+Start the server without a security key for these three background runs.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/07_background_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/08_background_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/09_background_workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/background_agent.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/background_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/background_workflow.py
 ```
 
 Use `background=True` to get a ticket immediately. Save its `run_id` and
 `session_id` to retrieve the run later with the same credentials.
+
+To try this across two processes, start `_server.py` without `OS_SECURITY_KEY`
+and keep it running. From the repository root, submit one run and copy the
+two printed IDs into the second command. The first command can incur charges.
+The second retrieves the existing run.
+
+```bash
+python cookbook/05_agent_os/03_python_client/background_team.py --submit-only
+python cookbook/05_agent_os/03_python_client/background_team.py --resume RUN_ID SESSION_ID
+```
+
+The reader prints the current status and waits for the reply. If the wait
+times out, repeat just the second command.
 
 Pass `background=Wait(...)` to submit once and poll until the run stops
 or pauses. The same option works for agents, teams and workflows.
@@ -206,6 +240,6 @@ raises `RunStatusError`. Setting `check_steps=False` skips that scan while
 still enforcing workflow completion and any `expected_steps` you supplied.
 
 A background eval suite run is polled with `get_eval_run` and cancelled with
-`cancel_eval_run` in `05_evals.py`.
+`cancel_eval_run` in `evals.py`.
 
 See [Run lifecycle](../04_run_lifecycle/) for checkpoints and SSE resumption.

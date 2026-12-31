@@ -1,29 +1,19 @@
-"""
-Ollama Set Temperature
-======================
+"""Change the temperature to compare the variety of short stories from Llama."""
 
-Cookbook example for `ollama/chat/set_temperature.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.ollama import Ollama
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Ollama(id="llama3.2", options={"temperature": 0.5}), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-agent.print_response("Share a 2 sentence horror story")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from os import getenv
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.ollama import Ollama
+
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
+    model = Ollama(host="http://localhost:11434", id="llama3.2")
+    agent = Agent(model=model)
+    prompt = "Tell a two-sentence mystery about a locked greenhouse."
+
+    for temperature in (0.1, 0.9):
+        model.options = {"temperature": temperature}
+        print("Temperature", temperature)
+        agent.print_response(prompt, stream=True)

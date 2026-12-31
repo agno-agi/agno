@@ -1,4 +1,72 @@
-# Test Log - 04_namespaces
+# FileSystem tests · 04_namespaces
+
+## 28 December 2026 · Offline execution
+
+Both development and demo interpreters used isolated stores. Scripted model responses exercised the real file tools.
+
+### custom_factory.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/04_namespaces/custom_factory.py` offline.
+
+**Result:** The factory separated the two tiers and rejected missing or blank user IDs.
+
+---
+
+### shared_namespace.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/04_namespaces/shared_namespace.py` offline.
+
+**Result:** The reader saw both decision entries. Its registered tools excluded append, write and delete.
+
+---
+
+### user_work_logs.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/04_namespaces/user_work_logs.py` offline.
+
+**Result:** Alice and Bob had separate logs. A missing user ID gave a tool error and the IDs Alice and alice remained distinct.
+
+---
+
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### user_work_logs.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/04_namespaces/user_work_logs.py` from the repository root.
+
+**Result:** Alice and Bob saw different logs. The anonymous read returned a missing identity error. A separate case-sensitive read and write kept Alice distinct from alice.
+
+---
+
+### custom_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/04_namespaces/custom_factory.py` from the repository root.
+
+**Result:** The VIP log contained the login case and the standard log held the billing case. Missing, empty and whitespace IDs were refused.
+
+---
+
+### shared_namespace.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/04_namespaces/shared_namespace.py` from the repository root.
+
+**Result:** The reader retrieved both stored decisions. Its model request exposed no append, write or delete tool.
+
+---
 
 Tested 2026-07-24 against `gpt-5.5` (OpenAIResponses), agno 2.8.1 (source tree, branch feat/agent-fs at 7df2fad3a).
 Re-run fresh at the final sweep (same date): every file in this folder PASS.
@@ -15,7 +83,7 @@ folder now passes `fs.instructions()` in its own instructions list. Re-tested ag
 
 ---
 
-### basic.py
+### user_work_logs.py
 
 **Status:** PASS
 

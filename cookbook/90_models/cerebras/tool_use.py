@@ -1,40 +1,36 @@
-"""
-Cerebras Tool Use
-=================
-
-Cookbook example for `cerebras/tool_use.py`.
-"""
+"""Find an event in France using the native Cerebras client and web search."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.cerebras import Cerebras
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Cerebras(id="gpt-oss-120b"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Whats happening in France?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
+    from agno.models.cerebras import Cerebras
+    from agno.tools.websearch import WebSearchTools
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Whats happening in France?"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats happening in France?", stream=True))
+    agent = Agent(
+        model=Cerebras(id="gpt-oss-120b"),
+        tools=[WebSearchTools(enable_news=False, fixed_max_results=3)],
+        instructions="""\
+Search for an event in France with a published schedule.
+Give the event name, location, date and a link to the organizer.
+If the date is unclear, say so.
+""",
+    )
+    question = (
+        "Find a public event in France and tell me when and where it takes place."
+    )
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=args.stream))
+    else:
+        agent.print_response(question, stream=args.stream)

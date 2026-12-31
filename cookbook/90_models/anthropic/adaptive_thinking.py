@@ -1,46 +1,25 @@
-"""
-Anthropic Adaptive Thinking
-===========================
+"""Use adaptive thinking with Claude on the Anthropic API."""
 
-Cookbook example demonstrating adaptive thinking with output_config.
-
-For Claude 4.6 models, use adaptive thinking with the effort parameter
-to control thinking depth. Valid effort values:
-- "low": Most efficient, significant token savings
-- "medium": Balanced approach with moderate savings
-- "high": Default, high capability for complex reasoning
-- "max": Absolute maximum capability (Opus 4.6 only)
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.anthropic import Claude
 
-# ---------------------------------------------------------------------------
-# Create Agent with Adaptive Thinking
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Claude(
-        id="claude-sonnet-4-6",
-        max_tokens=4096,
-        thinking={"type": "adaptive"},
-        output_config={"effort": "high"},
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Complex reasoning task that benefits from extended thinking
-    agent.print_response(
-        "Explain the key differences between recursion and iteration, "
-        "and when you would choose one over the other in software development."
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
     )
-
-    # With streaming
-    agent.print_response(
-        "What are the trade-offs between microservices and monolithic architectures?",
-        stream=True,
+    args = parser.parse_args()
+    agent = Agent(
+        model=Claude(
+            id="claude-sonnet-4-6",
+            max_tokens=4096,
+            thinking={"type": "adaptive"},
+            output_config={"effort": "high"},
+        )
     )
+    prompt = (
+        "Compare recursion and iteration. When would you use each to traverse a tree?"
+    )
+    agent.print_response(prompt, stream=args.stream)

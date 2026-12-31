@@ -1,63 +1,43 @@
-"""
-Gemini Interactions - Antigravity environment configuration
-============================================================
+"""Inspect a public repository in a new or reused Antigravity environment."""
 
-Two non-default ways to control the Antigravity sandbox:
-
-  1. Reuse an existing environment by id (faster startup, persists state
-     across runs).
-  2. Pass a full EnvironmentConfig dict to declare sources, network rules,
-     or other sandbox knobs.
-
-Use a reused environment when the agent needs to build on prior work in the
-same sandbox (e.g. an iterative project). Use a custom EnvironmentConfig
-when you need a specific source repo, package set, or network policy.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.google import GeminiInteractions
 
-# ---------------------------------------------------------------------------
-# Option 1: Reuse an existing environment by id
-# ---------------------------------------------------------------------------
-# Replace "env_xxxxxxxx" with the id of a sandbox the API has already
-# provisioned for you (e.g. returned from a prior interaction).
-
-agent_reuse = Agent(
-    model=GeminiInteractions(
-        agent="antigravity-preview-09-2026",
-        environment="env_xxxxxxxx",
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Option 2: Full EnvironmentConfig (custom sources / network rules)
-# ---------------------------------------------------------------------------
-# The dict shape mirrors the API's EnvironmentConfig. Only the keys you set
-# are sent; the API applies sensible defaults for the rest.
-
-agent_custom = Agent(
-    model=GeminiInteractions(
-        agent="antigravity-preview-09-2026",
-        environment={
-            "type": "remote",
-            "sources": [
-                {"type": "git", "url": "https://github.com/agno-agi/agno"},
-            ],
-            "network": {"allow_internet_access": True},
-        },
-    ),
-    markdown=True,
-)
-
 if __name__ == "__main__":
-    agent_reuse.print_response(
-        "Continue the project we started last time and ship the next "
-        "iteration of the report."
-    )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--environment-id", help="Reuse an environment from this demo.")
+    args = parser.parse_args()
 
-    agent_custom.print_response(
-        "Skim the repo we cloned, summarize the module layout, and save "
-        "the summary to STRUCTURE.md inside the sandbox."
+    environment = args.environment_id or {
+        "type": "remote",
+        "sources": [
+            {
+                "type": "repository",
+                "source": "https://github.com/agno-agi/agno",
+                "target": "/workspace/agno",
+            }
+        ],
+    }
+    model = GeminiInteractions(
+        agent="antigravity-preview-09-2026",
+        environment=environment,
     )
+    agent = Agent(model=model)
+    response = agent.run(
+        "Read only the filenames in /workspace/agno/cookbook. "
+        "Name three folders for a developer learning Agno. "
+        "Do not execute project code or change files."
+    )
+    response.raise_for_status()
+    print(response.content)
+
+    if not args.environment_id:
+        interaction_id = (response.model_provider_data or {}).get("interaction_id")
+        if not interaction_id:
+            raise RuntimeError("No interaction ID was returned.")
+        interaction = model.get_client().interactions.get(id=interaction_id)
+        if not interaction.environment_id:
+            raise RuntimeError("No remote environment ID was returned.")
+        print("Environment ID for reuse:", interaction.environment_id)

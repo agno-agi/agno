@@ -9,7 +9,7 @@ setlocal EnableDelayedExpansion
 ::    Agno Demo Environment Setup
 :: 
 ::    Usage: scripts\demo_setup.bat
-::    Run:   python cookbook/01_demo/run.py
+::    Run:   python cookbook/01_examples/wiki/run.py
 :: 
 :: ############################################################################
 
@@ -86,7 +86,7 @@ echo.
 echo     %BOLD%Done.%RESET%
 echo.
 echo     %GRAY%Activate:%RESET%  %ACTIVATE_CMD%
-echo     %GRAY%Run Demo:%RESET%  python cookbook/01_demo/run.py
+echo     %GRAY%Run Demo:%RESET%  python cookbook/01_examples/wiki/run.py
 echo.
 echo     %GRAY%(Activation command copied to clipboard. Just paste and hit enter.)%RESET%
 echo.

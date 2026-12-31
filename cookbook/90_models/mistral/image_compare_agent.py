@@ -1,39 +1,31 @@
-"""
-Mistral Image Compare Agent
-===========================
+"""Compare two workflow diagrams in one prompt."""
 
-Cookbook example for `mistral/image_compare_agent.py`.
-"""
+from base64 import b64encode
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.mistral.mistral import MistralChat
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-agent = Agent(
-    model=MistralChat(id="pixtral-12b-2409"),
-    markdown=True,
-)
+def png_image(path: Path) -> Image:
+    # A data URL preserves the PNG MIME type when the adapter defaults to JPEG.
+    encoded = b64encode(path.read_bytes()).decode("ascii")
+    return Image(url=f"data:image/png;base64,{encoded}")
 
-agent.print_response(
-    "what are the differences between two images?",
-    images=[
-        Image(
-            url="https://tripfixers.com/wp-content/uploads/2019/11/eiffel-tower-with-snow.jpeg"
-        ),
-        Image(
-            url="https://assets.visitorscoverage.com/production/wp-content/uploads/2024/04/AdobeStock_626542468-min-1024x683.jpeg"
-        ),
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.mistral import MistralChat
+
+    cookbook = Path(__file__).resolve().parents[2]
+    diagrams = cookbook / "04_workflows/assets"
+
+    agent = Agent(model=MistralChat(id="ministral-14b-2512"))
+
+    agent.print_response(
+        "Compare these diagrams. Which workflow repeats a step, and which runs steps in parallel?",
+        images=[
+            png_image(diagrams / "loop_steps.png"),
+            png_image(diagrams / "parallel_steps.png"),
+        ],
+        stream=True,
+    )

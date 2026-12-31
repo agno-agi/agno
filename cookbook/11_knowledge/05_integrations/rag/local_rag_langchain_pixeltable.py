@@ -1,0 +1,102 @@
+"""Retrieve local notes with Pixeltable and LangChain, then ask Ollama if available."""
+
+from uuid import uuid4
+
+import httpx
+
+# Notes kept in the example so a run does not depend on a live web page.
+# Any LangChain loader can replace this document.
+source = """
+Pixeltable is a multimodal data layer. A table can hold text, images, video,
+and audio together. An embedding index on a column stays up to date when rows
+are inserted, updated, or deleted, so the vectors do not drift from the rows
+they describe.
+
+The langchain-pixeltable package exposes that table as a LangChain vector
+store. PixeltableVectorStore writes each chunk into the table and adds an
+embedding index on the stored vectors. A similarity search embeds the query
+and ranks rows with Pixeltable's similarity expression.
+
+Agno searches the store through LangChainVectorDb. Wrap the Pixeltable
+retriever in Knowledge and give that knowledge base to an Agent with
+search_knowledge enabled. The agent calls the knowledge search tool, and the
+tool invokes the Pixeltable retriever.
+
+This stack runs locally. sentence-transformers computes embeddings on the
+machine, and Pixeltable stores the table in an embedded Postgres database.
+No embedding API key and no standalone vector database server are required.
+"""
+
+
+def ollama_is_running() -> bool:
+    try:
+        response = httpx.get("http://127.0.0.1:11434/api/tags", timeout=2.0)
+    except httpx.HTTPError:
+        return False
+    return response.is_success
+
+
+if __name__ == "__main__":
+    import pixeltable as pxt
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.langchaindb import LangChainVectorDb
+    from langchain_core.documents import Document
+    from langchain_huggingface import HuggingFaceEmbeddings
+    from langchain_pixeltable import PixeltableVectorStore
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    notes = Document(page_content=source, metadata={"source": "pixeltable-notes"})
+    chunks = RecursiveCharacterTextSplitter(
+        chunk_size=500, chunk_overlap=40
+    ).split_documents([notes])
+    embeddings = HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
+
+    table_name = f"agno_rag/docs_{uuid4().hex}"
+    pxt.create_dir("agno_rag", if_exists="ignore")
+    vector_store = PixeltableVectorStore(table_name=table_name, embedding=embeddings)
+    try:
+        vector_store.add_documents(chunks)
+        retriever = vector_store.as_retriever(search_kwargs={"k": 3})
+
+        # exists() is not implemented on the LangChain wrapper. Constructing Knowledge
+        # logs that warning and leaves the Pixeltable table in place.
+        knowledge = Knowledge(
+            name="Pixeltable notes",
+            description="Local notes stored in a Pixeltable embedding index",
+            vector_db=LangChainVectorDb(knowledge_retriever=retriever),
+            max_results=3,
+        )
+
+        user_query = "How does an Agno agent search documents stored in Pixeltable?"
+
+        print("Retrieved documents")
+        retrieved = knowledge.search(query=user_query, max_results=3)
+        if not retrieved:
+            print("No documents retrieved.")
+            raise SystemExit(1)
+
+        for index, document in enumerate(retrieved, start=1):
+            preview = " ".join(document.content.split())
+            print(f"[{index}] {preview}")
+
+        if not ollama_is_running():
+            print("Ollama is not running at http://127.0.0.1:11434.")
+            print(
+                "Retrieval above does not need a model. Start Ollama and pull qwen2.5:latest to generate an answer."
+            )
+        else:
+            from agno.agent import Agent
+            from agno.models.ollama import Ollama
+
+            agent = Agent(
+                model=Ollama(id="qwen2.5:latest"),
+                knowledge=knowledge,
+                instructions="""\
+Search the Pixeltable notes before answering.
+Explain how the search tool reaches the local table.""",
+            )
+            agent.print_response(user_query, stream=True)
+    finally:
+        pxt.drop_table(table_name, if_not_exists="ignore")

@@ -1,34 +1,22 @@
-"""
-Vertexai Thinking
-=================
+"""Give Claude on Vertex AI a 1,024-token thinking budget."""
 
-Cookbook example for `vertexai/claude/thinking.py`.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.vertexai.claude import Claude
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Claude(
-        id="claude-sonnet-4@20250514",
-        max_tokens=2048,
-        thinking={"type": "enabled", "budget_tokens": 1024},
-    ),
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a very scary 2 sentence horror story")
-
-    # --- Sync + Streaming ---
-    agent.print_response("Share a very scary 2 sentence horror story", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
+    agent = Agent(
+        model=Claude(
+            id="claude-sonnet-4-5@20250929",
+            max_tokens=2048,
+            thinking={"type": "enabled", "budget_tokens": 1024},
+        )
+    )
+    prompt = "Write a two-sentence horror story set in a library."
+    agent.print_response(prompt, stream=args.stream)

@@ -1,5 +1,43 @@
 # Test Log: 09_serving_workflows
 
+## 28 December 2026 · Keep follow-ups in one session
+
+**PASS** Both interpreters served the release workflow on loopback and exercised HTTP, SSE and WebSocket delivery with scripted models. Checked the input form without a model key. Ran the WorkflowAgent client twice against a local app with scripted replies. The first request called both workflow steps and the follow-up saw the saved recommendation. The two turns used separate run IDs in one session. A second invocation started without the prior brief. Importing the client created no SQLite file. The regression test also checked the submitted session IDs. Live model choices remain unverified.
+
+Offline recheck on 24 December 2026 passed in both environments. The WebSocket parser also accepted binary frames carrying both JSON and SSE messages.
+
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/09_serving_workflows/basic.py`. Start the local two-step workflow server.
+
+**Result:** Development and demo served six runs each over loopback with temporary SQLite and twelve intercepted model requests per environment. Each editor received its draft. Imports left no database behind. No live OpenAI calls.
+
+---
+
+### run_over_api.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/09_serving_workflows/run_over_api.py`. Run once as shown or add `--stream` for server-sent events.
+
+**Result:** Both modes ran twice per environment. Every command showed the edited note and its own saved run. Draining the stream fixed a missing history entry seen when the client stopped early. Simulated errors, cancellation and early EOF were surfaced.
+
+---
+
+### ws_stream.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/09_serving_workflows/ws_stream.py`. Start one workflow over WebSocket.
+
+**Result:** Two runs per environment showed both indexed steps, the final note and a distinct run ID. Authentication required, cancellation and server errors stopped the client. The framework logged WebSocketDisconnect code 1000 after successful client closure.
+
+---
+
+## Earlier versions
+
 Tested on 2026-07-24 against Agno source commit
 `37496c5ccd3be632cdbb97a9111a4a09999850fb`.
 
@@ -96,3 +134,17 @@ index 105 and ended with `WorkflowCompleted`.
 - Stale-model, emoji, fake-WebSocket, and non-PASS status scans returned no
   target hits.
 - `git diff --check` passed for the lesson.
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### with_input_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect the workflow schema before submitting a request.
+
+**Result:** Discovery used no model calls. It displayed three required fields and a default of 3. The workflow accepted the sample using that default and rejected a partial brief with HTTP 400.
+
+---

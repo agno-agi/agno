@@ -1,18 +1,18 @@
-"""Use Agno with Tuning Engines as an OpenAI-compatible endpoint."""
+"""Send a prompt to a model alias configured in Tuning Engines."""
 
 from os import getenv
 
-from agno.agent import Agent
-from agno.models.tuning_engines import TuningEngines
+if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.tuning_engines import TuningEngines
 
-agent = Agent(
-    model=TuningEngines(
-        id=getenv("TUNING_ENGINES_MODEL", "gpt-5.6-luna"),
-    ),
-    markdown=True,
-)
+    alias = getenv("TUNING_ENGINES_MODEL")
+    if not alias:
+        raise SystemExit("Set TUNING_ENGINES_MODEL to an enabled deployment alias.")
 
-agent.print_response(
-    "Explain how governance, traces, and usage reporting help production AI agents.",
-    stream=True,
-)
+    agent = Agent(model=TuningEngines(id=alias))
+    agent.print_response(
+        "A support agent's usage doubled overnight. "
+        "Give three checks using traces and usage reports to distinguish more requests from longer prompts.",
+        stream=True,
+    )

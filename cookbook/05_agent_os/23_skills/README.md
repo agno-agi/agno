@@ -1,63 +1,45 @@
-# Skills
+# Serve a local skill with AgentOS
 
-`LocalSkills` loads validated skill packages from disk. `Skills` combines one
-or more loaders and gives an Agent three tools for reading instructions,
-reading references, and reading or executing scripts. This lesson serves that
-Agent through AgentOS and verifies a real skill-script execution through the
-run API.
+Ask an agent to count support tickets. The agent reads [the skill instructions](sample_skills/ticket-summary/SKILL.md), runs [a small Python script](sample_skills/ticket-summary/scripts/count_tickets.py) and explains the result.
 
-## Files
+## Count the tickets directly
 
-| File | What it teaches |
-|---|---|
-| `README.md` | Lesson setup, execution flow, and local-skill contract. |
-| `TEST_LOG.md` | Direct-script, live AgentOS, and focused validation evidence. |
-| `basic.py` | Serve a skills Agent and run the end-to-end HTTP proof with `--demo`. |
-| `sample_skills/system-info/SKILL.md` | Define validated skill metadata and model-facing instructions. |
-| `sample_skills/system-info/scripts/get_system_info.py` | Return host and Python runtime facts as JSON. |
-| `sample_skills/system-info/scripts/list_directory.py` | Return a sorted one-level directory inventory as JSON. |
-
-## Run the AgentOS lesson
-
-Set up the demo environment and export the provider key:
+The ticket counter works without AgentOS or an API key.
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
+python cookbook/05_agent_os/23_skills/sample_skills/ticket-summary/scripts/count_tickets.py
 ```
 
-Start the server:
+Look for `{"open": 2, "closed": 1}`. The server uses this same script.
+
+## Ask the agent
+
+Start from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` in the server terminal. Each question can incur model charges. Only the sample ticket skill is loaded. Review scripts before letting an agent execute them.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/23_skills/basic.py
+uv pip install -e 'libs/agno[os]' openai httpx
+python cookbook/05_agent_os/23_skills/basic.py
 ```
 
-In another terminal, run the proof client:
+In another terminal, ask for the counts.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/23_skills/basic.py --demo
+python cookbook/05_agent_os/23_skills/basic.py --demo
 ```
 
-The client checks `/health` and `/config`, sends a non-streaming request to
-`POST /agents/skills-agent/runs`, and rejects the response unless the recorded
-tool sequence includes:
+Look for `get_skill_instructions`, then `get_skill_script` with `execute=True`. A successful script returns exit code zero and JSON in `stdout`. Compare the answer with the two open tickets and one closed ticket in the sample. With `execute=False` the tool returns the script source.
 
-1. `get_skill_instructions` for `system-info`;
-2. `get_skill_script` for `get_system_info.py` with `execute=True`; and
-3. a zero return code plus valid JSON in the script's `stdout`.
+Change T103 to closed, restart the server and try again. If the run fails, the client exits with the run status and message. Use `AGENT_OS_PORT` in both terminals to change the default port of 7777. Use `AGENT_OS_BASE_URL` to override the client URL. Stop the server with Ctrl+C.
 
-Use `AGENT_OS_PORT` to move the server from port `7777` and
-`AGENT_OS_BASE_URL` to point the demo client at that port.
+## Inspect the separate system-info skill
 
-## Run the scripts directly
-
-Both scripts are standalone executables as well as Agent skill resources:
+The separate [system-info skill](sample_skills/system-info/SKILL.md) reads actual host information or directory names. The example server does not load it. Run these scripts locally only if you want to inspect this information.
 
 ```bash
-.venvs/demo/bin/python \
+python \
   cookbook/05_agent_os/23_skills/sample_skills/system-info/scripts/get_system_info.py
 
-.venvs/demo/bin/python \
+python \
   cookbook/05_agent_os/23_skills/sample_skills/system-info/scripts/list_directory.py \
   cookbook/05_agent_os/23_skills/sample_skills/system-info
 ```

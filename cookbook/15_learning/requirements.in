@@ -1,0 +1,2 @@
+-e ./libs/agnoctl
+-e ./libs/agno[anthropic,chromadb,ddg,openai,os,pgvector,postgres,sqlite]

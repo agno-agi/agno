@@ -1,29 +1,32 @@
-"""Example demonstrating how to set up retries with OpenRouter."""
+"""Ask OpenRouter for a workshop title with a bounded retry policy."""
+
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openrouter import OpenRouter
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# We will use a deliberately wrong model ID, to trigger retries.
-wrong_model_id = "openrouter-wrong-id"
-
-agent = Agent(
-    model=OpenRouter(
-        id=wrong_model_id,
-        retries=3,  # Number of times to retry the request.
-        delay_between_retries=1,  # Delay between retries in seconds.
-        exponential_backoff=True,  # If True, the delay between retries is doubled each time.
-    ),
-)
-
-agent.print_response("What is the capital of France?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "model_id", help="A model ID available to your account or server."
+    )
+    parser.add_argument(
+        "--no-retries", action="store_true", help="Disable retries in Agno."
+    )
+    args = parser.parse_args()
+
+    from agno.models.openrouter import OpenRouter
+
+    agent = Agent(
+        model=OpenRouter(
+            id=args.model_id,
+            # Let Agno retry without extra attempts from the SDK.
+            max_retries=0,
+            retries=0 if args.no_retries else 3,
+            delay_between_retries=1,
+            exponential_backoff=True,
+        )
+    )
+
+    reply = agent.run("Suggest one short title for a watercolor workshop.")
+    reply.raise_for_status()
+    print(reply.content)

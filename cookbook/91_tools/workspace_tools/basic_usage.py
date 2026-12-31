@@ -1,46 +1,32 @@
-"""
-Workspace — basic usage
-=======================
+"""Give an agent three file tools and inspect the summary it writes."""
 
-A polished local-machine toolkit: read/write/edit/delete/search/shell, scoped to
-a local directory (path-scoped to a `root`). Destructive operations require
-confirmation by default —
-see ``with_confirmation.py`` for the pause/resume flow.
-
-This example uses ``confirm=[]`` to disable confirmation so the agent
-runs end-to-end without prompts. For production, leave the defaults on.
-"""
-
-import tempfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.tools.workspace import Workspace
 
-# Use a clean tmp directory so the demo doesn't touch real files.
-workspace = Path(tempfile.mkdtemp(prefix="workspace_demo_"))
-(workspace / "README.md").write_text(
-    "# Demo workspace\n\n"
-    "This file lives in a tmp directory.\n"
-    "The agent below will read it and produce a summary file.\n"
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[
-        Workspace(
-            str(workspace),
-            allowed=Workspace.ALL_TOOLS,
-            confirm=[],
-        )
-    ],
-    markdown=True,
-)
-
 if __name__ == "__main__":
-    agent.print_response(
-        "Read README.md, then write a 2-line summary to NOTES.md. "
-        "After that, list the files to confirm both exist."
-    )
-    print(f"\nWorkspace: {workspace}")
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "README.md").write_text(
+            "# Map workshop\nMeet in Cedar Hall at 10 am.\n"
+            "Bring a pencil. We provide paper and maps.\n",
+            encoding="utf-8",
+        )
+
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[Workspace(root, allowed=["read", "write", "list"])],
+        )
+        run = agent.run(
+            "Read README.md and write a two-line reminder to NOTES.md. "
+            "Then list the files and report their names."
+        )
+        run.raise_for_status()
+        print(run.content)
+        notes = root / "NOTES.md"
+        if not notes.is_file():
+            raise RuntimeError("The agent did not write NOTES.md.")
+        print("NOTES.md")
+        print(notes.read_text(encoding="utf-8"))

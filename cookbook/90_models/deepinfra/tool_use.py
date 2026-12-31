@@ -1,26 +1,32 @@
-"""Run `uv pip install ddgs` to install dependencies."""
+"""Find a recent Python release with DeepSeek on DeepInfra and web search."""
 
-from agno.agent import Agent  # noqa
-from agno.models.deepinfra import DeepInfra  # noqa
-from agno.tools.websearch import WebSearchTools  # noqa
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
+from agno.models.deepinfra import DeepInfra
+from agno.tools.websearch import WebSearchTools
 
-agent = Agent(
-    model=DeepInfra(id="meta-llama/Llama-2-70b-chat-hf"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--no-stream", action="store_true", help="Wait for the full response."
+    )
+    args = parser.parse_args()
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("What's the latest news about AI?", stream=True))
+    agent = Agent(
+        model=DeepInfra(id="deepseek-ai/DeepSeek-V4-Flash-0731"),
+        tools=[WebSearchTools(enable_news=False, fixed_max_results=3)],
+        instructions="""\
+Search python.org for a recent stable Python release.
+Report the version, date and announcement URL. Say if the results lack a date.
+""",
+    )
+    question = "Which recent Python release did you find?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=not args.no_stream))
+    else:
+        agent.print_response(question, stream=not args.no_stream)

@@ -1,5 +1,185 @@
 # Test Log: 17_slack
 
+## 28 December 2026 · Webhook verification
+
+Ran the scripts with Uvicorn intercepted and test credentials. Sent URL verification challenges and invalid signatures to the local ASGI routes. No Slack workspace, model, CLI, database service or sandbox was contacted. These checks cover app construction and request verification only.
+
+### claude_harness.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/claude_harness.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### codex_harness.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/codex_harness.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_confirmation.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_confirmation.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_external_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_external_execution.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_incident_commander.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_incident_commander.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_user_input.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_user_input.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### multiple_bots.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/multiple_bots.py`
+
+**Result:** Both /research and /analyst returned the signed challenge and rejected invalid signatures. Reusing a signing secret or token prevented startup.
+
+---
+
+### peer_agents.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/peer_agents.py`
+
+**Result:** Verified challenges and rejected invalid signatures on /coordinator and /researcher. Reusing either credential prevented startup.
+
+---
+
+### sandbox_review.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/sandbox_review.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### slack_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/slack_tools.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### streaming_ux.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/streaming_ux.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/team.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### thread_followups.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/thread_followups.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### thread_followups_decision_model.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/thread_followups_decision_model.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403. A credential-free import created no SQLite database. No decision model call.
+
+---
+
+### user_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/user_memory.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/workflow.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+## 25 December 2026 · Local HTTP checks
+
+Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/17_slack/basic.py` with the setup in the README. Send a signed direct message and a follow-up with the same thread timestamp.
+
+**Result:** The route rejected an invalid signature. The Slack SDK received simulated reply calls and the second model request retained context. Missing credentials stopped startup. No workspace connection.
+
+---
+
+## Earlier workspace checks
+
 Tested on 2026-11-12 against a real Slack workspace, with a development Slack app
 reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
@@ -420,3 +600,129 @@ one user; a plain bot with none of `users=`, `default_role=` or
   returned ok in both views; an invalid value returned `invalid_arguments`.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development interpreter. The demo environment lacked Slack Bolt.
+
+### peer_agents.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/17_slack/peer_agents.py`
+
+**Description:** Loaded two Slack apps with synthetic credentials. Sent unsigned requests to both event and interaction routes. Replaced the Slack API call with a test double.
+
+**Result:** Unsigned calls received 403. Only the researcher accepted peer apps. The coordinator supplied the fixture channel and thread and mentioned the researcher. It skipped the tool call without a thread. No Slack messages or searches were sent.
+
+---
+
+### streaming_ux.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/17_slack/streaming_ux.py`
+
+**Description:** Checked the mounted Slack event and interaction routes with synthetic credentials and inspected streaming settings.
+
+**Result:** Unsigned requests received 403. Streaming, plan mode and both suggested prompts were configured. Slack rendering, search and Stop delivery remain untested.
+
+---
+
+## 2026-12-24 offline startup checks
+
+Both environments imported the module without creating files. The development environment used the real interface SDK with dummy credentials and in-process HTTP requests. The demo environment reported the missing optional Slack extra on startup. No live bot or model calls.
+
+### authorize_senders.py
+
+**Status:** PASS (offline)
+
+**Result:** Started the ASGI app with local Slack credentials and verified 401 for missing or invalid tokens, 403 for a role change by an ordinary user and 200 for the admin grant. The platform role survived a restart. Missing and short secrets failed before database setup.
+
+### super_agent.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/17_slack/super_agent.py` in development and demo with simulated server startup and temporary SQLite in place of PostgreSQL. Demo used the local development Slack dependency.
+
+**Result:** Import and server setup created no sample task. Two explicit preparations created distinct ready Tasks held for a manual start. Checked blank operator rejection, the configured mapping and the local workflow step. Two framework tests covered mapped and unmapped senders. No Slack traffic, live database, model or queue worker.
+
+---
+
+## 2026-12-25 · Offline verification
+
+Both Python environments used this branch, synthetic credentials and temporary SQLite storage. For each file below, imported the app, intercepted its standalone launch at `127.0.0.1:7777` and exercised the webhook in process. No network traffic or real messages. The dispatch fixtures replaced the entity run and outgoing SDK calls. The demo interpreter used a cached slack-bolt 1.31.2. Invalid event and interaction signatures returned 403. Duplicate events did not start new runs. Separate tool tests used the real agent and database with simulated OpenAI Responses. No live UI, provider, file transfers or searches.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Direct message reached the assistant with the sender and thread IDs. An ordinary channel message was ignored.
+
+### thread_followups.py
+
+**Status:** PASS (offline)
+
+**Description:** A signed mention and its untagged reply used the same session. A direct message was separate.
+
+### access_control.py
+
+**Status:** PASS (offline)
+
+**Description:** The operator ran as billing-operator-1. An unmapped sender was refused. Denying a saved cancellation kept C-42 active.
+
+**Factory follow-up:** Both interpreters imported the file without credentials, Slack SDKs, file creation or output. Each of five missing settings prevented database creation. The standalone launcher passed the callable to Uvicorn with `factory=True` on `127.0.0.1:7777`. Two app constructions kept one billing role with only agent read and run permissions, verified by reopening the temporary SQLite database. Signed fixture messages dispatched the mapped operator and returned a private refusal for the unmapped sender. The approval check accepted the owner and named approver and rejected an unrelated user. No live clicks or network access.
+
+### hitl_confirmation.py
+
+**Status:** PASS (offline)
+
+**Description:** C-42 stayed active while paused. Reloading the run and confirming the tool changed only the in-memory sample to cancelled.
+
+### hitl_external_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** The tool exposed the demo diagnostic. Resuming with synthetic pod status completed without a subprocess.
+
+### hitl_incident_commander.py
+
+**Status:** PASS (offline)
+
+**Description:** Reloaded the diagnostic pause and submitted sample output. Two more drills reloaded all four pauses from SQLite. Approving a restart produced the simulated result. Denying it skipped that tool. Each path recorded one retrospective with the chosen owner and reached the terminal tool.
+
+### hitl_user_input.py
+
+**Status:** PASS (offline)
+
+**Description:** The model schema omitted priority and component. Providing both on the saved requirement created one in-memory ticket.
+
+### multiple_bots.py
+
+**Status:** PASS (offline)
+
+**Description:** Replayed the same event and thread at both prefixes. Each routed to its own bot with distinct credentials and session IDs. Crossed signatures returned 403.
+
+### slack_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** An upload paused before the SDK ran. Reloading and declining the requirement completed the run without any transfer.
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** A signed message reached the team with its team-specific session. Specialist responses and workspace searches were not exercised.
+
+### user_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Two threads shared a confirmed email identity but used different sessions. An unconfirmed address fell back to the member ID. Memory capture was not exercised.
+
+### workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** A signed message reached the workflow with the expected sender and thread session. No research or writing steps ran.

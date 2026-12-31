@@ -1,25 +1,18 @@
-# Operations
+# Inspect files and recover storage
 
-Operating FileSystem stores from the outside. Point these recipes at a live agent's file store, or one about to go live, and you can inspect it, fix it and seed it. Both are plain Python against the same backend the agent uses, with no Agent, model, server or API keys involved.
-
-There is no `basic.py` here. These are two independent operational recipes and neither one is the simpler starting point.
-
-## Files
-
-- `quota_recovery.py`: hits both caps on purpose, per-file and per-namespace, shows the exact error strings the agent would see, and recovers the way those errors suggest, by starting a new partition and deleting partitions you no longer need.
-- `inspect_files.py`: point a script at the same backend an agent uses, then list files, measure usage, read state, and seed records the agent will dedupe against on its next run.
-
-## When to use
-
-- An agent's writes started failing and you want to see and fix its store: `quota_recovery.py`.
-- Ops scripts, tests, and migrations that read or seed an agent's files without running the agent: `inspect_files.py`.
-- To build the store these recipes operate on, start at [`01_getting_started/`](../01_getting_started/). The record-log layout being inspected comes from [`02_durable_records/`](../02_durable_records/).
-
-## Run
+Run these scripts from the repository root with `agno` and `sqlalchemy` installed.
+Each uses a fresh SQLite database under `tmp/` and runs without an API key.
 
 ```bash
-python cookbook/13_filesystem/05_operations/quota_recovery.py
 python cookbook/13_filesystem/05_operations/inspect_files.py
+python cookbook/13_filesystem/05_operations/quota_recovery.py
 ```
 
-No environment variables required, since neither file uses a model.
+[inspect_files.py](inspect_files.py) lists files and usage, reads a saved checkpoint
+and seeds the log. Look for `kite-os-release` among the known IDs and
+`brand-new-story` among the missing ones.
+
+[quota_recovery.py](quota_recovery.py) fills one file and then the whole namespace.
+It rotates to a new file and deletes an expired sample partition before retrying.
+Keep it on the sample database. Change `RETENTION_DAYS` to 3 to see the script
+stop when no partition can be removed.

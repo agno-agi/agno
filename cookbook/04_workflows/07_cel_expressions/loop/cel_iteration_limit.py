@@ -1,59 +1,37 @@
-"""Loop with CEL end condition: stop after N iterations.
-=====================================================
+"""End a writing loop after two passes despite a higher iteration limit."""
 
-Uses current_iteration to stop after a specific number
-of iterations, independent of max_iterations.
+from agno.run import RunContext
+from agno.run.workflow import StepCompletedEvent, StepErrorEvent, WorkflowErrorEvent
+from agno.workflow import CEL_AVAILABLE, Loop, Step, StepInput, StepOutput, Workflow
 
-Requirements:
-    pip install cel-python
-"""
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow import CEL_AVAILABLE, Loop, Step, Workflow
+def write(step_input: StepInput, run_context: RunContext | None = None) -> StepOutput:
+    state = run_context.session_state if run_context else None
+    if state is None:
+        raise ValueError("Expected a draft.")
+    draft = state.get("draft", str(step_input.input))
+    state["draft"] = draft.replace("very ", "", 1)
+    return StepOutput(content=state["draft"])
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-if not CEL_AVAILABLE:
-    print("CEL is not available. Install with: pip install cel-python")
-    exit(1)
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-writer = Agent(
-    name="Writer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Write a short paragraph expanding on the topic. Build on previous content.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="CEL Iteration Limit Loop",
-    steps=[
-        Loop(
-            name="Writing Loop",
-            max_iterations=10,
-            # Stop after 2 iterations even though max is 10
-            end_condition="current_iteration >= 2",
-            steps=[
-                Step(name="Write", agent=writer),
-            ],
-        ),
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("Loop with CEL end condition: current_iteration >= 2 (max_iterations=10)")
-    print("=" * 60)
-    workflow.print_response(
-        input="Write about the history of the internet",
-        stream=True,
+    if not CEL_AVAILABLE:
+        raise SystemExit("Install cel-python to run this example.")
+
+    workflow = Workflow(
+        name="CEL Iteration Limit Loop",
+        steps=[
+            Loop(
+                name="Trim copy",
+                max_iterations=10,
+                end_condition="current_iteration >= 2",
+                steps=[Step(name="Write", executor=write)],
+            ),
+        ],
     )
+    events = workflow.run("A very very short story.", stream=True, stream_events=True)
+    for event in events:
+        if isinstance(event, StepCompletedEvent):
+            print(event.step_name, event.content)
+        elif isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)

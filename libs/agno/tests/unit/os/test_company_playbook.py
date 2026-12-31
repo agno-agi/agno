@@ -62,6 +62,47 @@ def test_mini_agent_assembly_and_model_precedence(tmp_path, manager):
         CompanyConfig(cron_expr="")
 
 
+def test_super_agent_plans_work_without_exposing_the_routine_executor(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    os = AgentOS(
+        db=db,
+        manager=OSManager(model=OpenAIResponses(id="offline"), access_docs=False),
+        user_isolation=True,
+        telemetry=False,
+    )
+    tools = next(tool for tool in os.manager.tools if isinstance(tool, CompanyTools))
+    assert {"update_company_details", "create_goal_routine"} <= tools.functions.keys()
+    assert "log_company_decision" not in tools.functions
+    assert not any("transition" in name or "schedule" in name for name in tools.functions)
+
+    with TestClient(os.get_app()) as client:
+        context = RunContext(run_id="demo", session_id="planning", user_id="alice")
+        goal = json.loads(
+            tools.create_company_goal(
+                name="Documentation",
+                sources=[{"type": "website", "reference": "https://docs.agno.com"}],
+                routines=[{"name": "intake", "template": "intake"}],
+                _agno_team=os.manager,
+                _agno_run_context=context,
+            )
+        )
+        project = json.loads(tools.propose_company_project(goal["id"], "Release", _agno_run_context=context))
+        task = json.loads(
+            tools.propose_company_task(
+                goal["id"], "Draft release notes", project_id=project["id"], _agno_run_context=context
+            )
+        )
+        assert task["status"] == "backlog" and task["user_id"] == "alice"
+        assert len(client.get("/company/sources").json()["data"]) == 1
+        (routine,) = client.get("/company/routines").json()["data"]
+        assert routine["target_type"] == "agent" and routine["target_id"] == MINI_AGENT_ID
+        assert db.get_schedule(routine["id"])["endpoint"] == f"/agents/{MINI_AGENT_ID}/runs"
+        assert MINI_AGENT_ID not in {agent["id"] for agent in client.get("/agents").json()}
+        team = client.get("/teams/superagent").json()
+        assert [member["id"] for member in team["members"]] == ["platform-builder"]
+    db.close()
+
+
 def test_company_tools_published_only_over_mcp_are_bound(tmp_path):
     from agno.os import MCPConfig
 

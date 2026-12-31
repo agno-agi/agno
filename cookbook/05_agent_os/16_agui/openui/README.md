@@ -28,7 +28,7 @@ Agno's `RunAgentInput` model expects those AG-UI extension containers.
 
 ## Prerequisites
 
-- Python 3.9 or newer
+- Python 3.10 or newer
 - Node.js 20.19 or newer, or Node.js 22.12 or newer
 - An `OPENAI_API_KEY`
 
@@ -39,7 +39,9 @@ From the repository root, install Agno's demo environment:
 export OPENAI_API_KEY=...
 ```
 
-`OPENAI_MODEL` is optional and defaults to `gpt-5.5`.
+Set `OPENAI_MODEL` to a bare OpenAI model ID to override `gpt-6.1-terra`.
+Use synthetic data. Model calls can incur charges and SQLite history
+persists under `tmp/agui_openui.db` when started from the repository root.
 
 ## Run
 
@@ -64,8 +66,10 @@ cd cookbook/05_agent_os/16_agui/openui/frontend
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173). Vite proxies `/agui` and
-`/status` to AgentOS on port 7777.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). Vite proxies `/agui` and
+`/status` to AgentOS on port 7777. The backend loads the generated prompt when
+`app()` starts and reports a missing or empty file before serving requests.
+Keep both servers on loopback. Stop each with Ctrl+C.
 
 ## What to try
 
@@ -89,7 +93,7 @@ npm test
 npm run build
 ```
 
-The example uses `@openuidev/react-ui` 0.13.6 and Agno 2.9.0. See the
+The example uses `@openuidev/react-ui` 0.13.6. See the
 [OpenUI documentation](https://www.openui.com/docs) and the
 [Agno AG-UI documentation](https://docs.agno.com/agent-os/interfaces/ag-ui/introduction)
 for the underlying APIs.

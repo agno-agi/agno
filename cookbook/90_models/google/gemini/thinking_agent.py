@@ -1,39 +1,32 @@
-"""
-Google Thinking Agent
-=====================
+"""Give Gemini a thinking budget for a river crossing puzzle."""
 
-Cookbook example for `google/gemini/thinking_agent.py`.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-task = (
-    "Three missionaries and three cannibals need to cross a river. "
-    "They have a boat that can carry up to two people at a time. "
-    "If, at any time, the cannibals outnumber the missionaries on either side of the river, the cannibals will eat the missionaries. "
-    "How can all six people get across the river safely? Provide a step-by-step solution and show the solutions as an ascii diagram"
-)
-
-agent = Agent(
-    model=Gemini(
-        id="gemini-2.5-pro",
-        thinking_budget=1280,  # Enable thinking with token budget
-        include_thoughts=True,  # Include thought summaries in response
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response(task)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
 
-    # --- Sync + Streaming ---
-    agent.print_response(task, stream=True)
+    args = parser.parse_args()
+
+    agent = Agent(
+        model=Gemini(id="gemini-2.5-pro", thinking_budget=1280, include_thoughts=True)
+    )
+    prompt = (
+        "Three missionaries and three cannibals need to cross a river. "
+        "A boat carries one or two people per trip. On either bank with "
+        "missionaries, the cannibals must never outnumber them. "
+        "Show a safe crossing in an ASCII diagram, one trip per row."
+    )
+    if args.stream:
+        agent.print_response(prompt, stream=True)
+    else:
+        result = agent.run(prompt)
+        result.raise_for_status()
+        print(result.content)
+        if result.metrics and result.metrics.reasoning_tokens is not None:
+            print(f"Reasoning tokens: {result.metrics.reasoning_tokens}")

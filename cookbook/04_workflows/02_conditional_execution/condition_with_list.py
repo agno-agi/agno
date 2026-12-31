@@ -1,169 +1,81 @@
-"""
-Condition With List
-===================
+"""Run a three-step investigation only when the reader asks for a deep dive."""
 
-Demonstrates condition branches that execute a list of multiple steps, including parallel conditional blocks.
-"""
+import re
 
-import asyncio
-
-from agno.agent.agent import Agent
+from agno.agent import Agent
 from agno.tools.exa import ExaTools
 from agno.tools.hackernews import HackerNewsTools
-from agno.workflow.condition import Condition
-from agno.workflow.parallel import Parallel
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-hackernews_agent = Agent(
-    name="HackerNews Researcher",
-    instructions="Research tech news and trends from Hacker News",
-    tools=[HackerNewsTools()],
-)
-
-exa_agent = Agent(
-    name="Exa Search Researcher",
-    instructions="Research using Exa advanced search capabilities",
-    tools=[ExaTools()],
-)
-
-content_agent = Agent(
-    name="Content Creator",
-    instructions="Create well-structured content from research data",
-)
-
-trend_analyzer_agent = Agent(
-    name="Trend Analyzer",
-    instructions="Analyze trends and patterns from research data",
-)
-
-fact_checker_agent = Agent(
-    name="Fact Checker",
-    instructions="Verify facts and cross-reference information",
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hackernews_step = Step(
-    name="ResearchHackerNews",
-    description="Research tech news from Hacker News",
-    agent=hackernews_agent,
-)
-
-research_exa_step = Step(
-    name="ResearchExa",
-    description="Research using Exa search",
-    agent=exa_agent,
-)
-
-deep_exa_analysis_step = Step(
-    name="DeepExaAnalysis",
-    description="Conduct deep analysis using Exa search capabilities",
-    agent=exa_agent,
-)
-
-trend_analysis_step = Step(
-    name="TrendAnalysis",
-    description="Analyze trends and patterns from the research data",
-    agent=trend_analyzer_agent,
-)
-
-fact_verification_step = Step(
-    name="FactVerification",
-    description="Verify facts and cross-reference information",
-    agent=fact_checker_agent,
-)
-
-write_step = Step(
-    name="WriteContent",
-    description="Write the final content based on research",
-    agent=content_agent,
-)
+from agno.workflow import Condition, Parallel, Step, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Condition Evaluators
-# ---------------------------------------------------------------------------
-def check_if_we_should_search_hn(step_input: StepInput) -> bool:
-    topic = step_input.input or step_input.previous_step_content or ""
-    tech_keywords = [
-        "ai",
-        "machine learning",
-        "programming",
-        "software",
-        "tech",
-        "startup",
-        "coding",
-    ]
-    return any(keyword in topic.lower() for keyword in tech_keywords)
+def create_workflow() -> Workflow:
+    news = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[HackerNewsTools(enable_get_user_details=False)],
+        instructions="""\
+Check the top five Hacker News stories for the topic.
+Return one relevant headline and link, or say there was no match.
+""",
+    )
+    researcher = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[ExaTools(include_tools=["search_exa"], num_results=3)],
+        instructions="""\
+Search Exa for two primary sources about the topic.
+Return a finding and a URL for each source you find.
+""",
+    )
+    analyst = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Compare the findings and identify a possible trend.
+Preserve each finding and link alongside your interpretation.
+""",
+    )
+    reviewer = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Review the trend against the supplied findings.
+Remove unsupported conclusions and return the evidence with its links.
+""",
+    )
+    writer = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Write a short briefing from the available evidence and cite its links.
+Ignore skipped branches. If neither branch found evidence, say so.
+""",
+    )
 
-
-def check_if_comprehensive_research_needed(step_input: StepInput) -> bool:
-    topic = step_input.input or step_input.previous_step_content or ""
-    comprehensive_keywords = [
-        "comprehensive",
-        "detailed",
-        "thorough",
-        "in-depth",
-        "complete analysis",
-        "full report",
-        "extensive research",
-    ]
-    return any(keyword in topic.lower() for keyword in comprehensive_keywords)
-
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Conditional Workflow with Multi-Step Condition",
-    steps=[
-        Parallel(
-            Condition(
-                name="HackerNewsCondition",
-                description="Check if we should search Hacker News for tech topics",
-                evaluator=check_if_we_should_search_hn,
-                steps=[research_hackernews_step],
+    return Workflow(
+        name="Prepare a briefing",
+        steps=[
+            Parallel(
+                Condition(
+                    name="Technology headlines",
+                    evaluator=lambda request: bool(
+                        re.search(r"\bai\b", request.input, re.IGNORECASE)
+                    ),
+                    steps=[Step(name="Read headlines", agent=news)],
+                ),
+                Condition(
+                    name="Deep dive",
+                    evaluator=lambda request: request.input.lower().startswith(
+                        "deep dive:"
+                    ),
+                    steps=[
+                        Step(name="Collect sources", agent=researcher),
+                        Step(name="Compare findings", agent=analyst),
+                        Step(name="Review conclusions", agent=reviewer),
+                    ],
+                ),
+                name="Gather evidence",
             ),
-            Condition(
-                name="ComprehensiveResearchCondition",
-                description="Check if comprehensive multi-step research is needed",
-                evaluator=check_if_comprehensive_research_needed,
-                steps=[
-                    deep_exa_analysis_step,
-                    trend_analysis_step,
-                    fact_verification_step,
-                ],
-            ),
-            name="ConditionalResearch",
-            description="Run conditional research steps in parallel",
-        ),
-        write_step,
-    ],
-)
+            Step(name="Write briefing", agent=writer),
+        ],
+    )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    try:
-        # Sync Streaming
-        workflow.print_response(
-            input="Comprehensive analysis of climate change research",
-            stream=True,
-        )
-
-        # Async
-        asyncio.run(
-            workflow.aprint_response(
-                input="Comprehensive analysis of climate change research",
-            )
-        )
-    except Exception as e:
-        print(f"[ERROR] {e}")
-    print()
+    workflow = create_workflow()
+    workflow.print_response("Deep dive: AI tools for code review", stream=True)

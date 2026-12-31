@@ -1,32 +1,82 @@
 # Test Log: 12_scheduler
 
+## 28 December 2026 · Preview before starting recurring work
+
+**PASS** The report and evaluation previews showed disabled rows and zero runs without PostgreSQL or a worker. Both interpreters passed sync and async Python management, invalid cron cleanup, simulated on-demand dispatch and recurrence, tool previews and observer checks. Replaced PostgreSQL with temporary SQLite, intercepted server startup and inspected the one-minute evaluation row twice. Verified cleanup after a simulated shutdown, refusal with an existing schedule, and scripted success, failure, missing schedule and timeout responses. No live dispatcher, provider or PostgreSQL service.
+
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### scheduler_tools_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py` from the repository root.
+
+**Result:** The integration tests simulated a lost response in default, --demo and --serve modes. The temporary database disappeared in each case.
+
+---
+
+### preview_schedule.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/12_scheduler/preview_schedule.py` from the repository root.
+
+**Result:** The London report moved from 09:00 to 08:30. It stayed disabled with zero runs.
+
+---
+
+### manage_with_python.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/12_scheduler/manage_with_python.py`. Run with a dedicated test database, then repeat with `--async`.
+
+**Result:** Both interpreters used real PostgreSQL 18.1 and psycopg. Both modes moved the digest to 08:00 and to 11:30, showed an empty run history and rejected an invalid cron. Every run cleaned up its schedules while retaining another owner's disabled schedule of the same name. The synchronous example showed two pages. No scheduler or model ran.
+
+---
+
+### scheduler_tools_agent.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py`. Preview one schedule with the default command or `--demo`. Use `--serve` for the local API.
+
+**Result:** In development and demo the scripted model saved a 09:00 UTC job and updated the same job at noon through the in-process API. The target had no scheduling tools. No dispatcher ran. The default, `--demo` and `--serve` regression tests interrupted the process after the save and found no database left behind. All 152 selected scheduling tests passed in development. Live model behavior remains untested.
+
+---
+
+## Earlier versions
+
 Run again on 2026-12-05 on branch `feat/cron-name`, after the examples moved from
 `cron_expr` to `cron`, against live pgvector Postgres with this branch's `agno` on the path.
-`03_manage_with_python.py` passed: `ScheduleManager.update()` and `aupdate()` took `cron`,
-and the stored row changed. `01_run_in_agentos.py` + `02_rest_api.py` passed: POST and
+`manage_with_python.py` passed: `ScheduleManager.update()` and `aupdate()` took `cron`,
+and the stored row changed. `run_in_agentos.py` + `rest_api.py` passed: POST and
 PATCH `/schedules` took `cron`, and the response carried `cron` (2 runs recorded).
-`04_scheduler_tools_agent.py --demo` passed: the live agent created the schedule and
-`GET /schedules` returned its `cron`. `03_manage_with_python.py` reads `schedule.cron`.
+`scheduler_tools_agent.py --demo` passed: the live agent created the schedule and
+`GET /schedules` returned its `cron`. `manage_with_python.py` reads `schedule.cron`.
 
 Re-verified LIVE on 2026-11-27 against worktree commit `3e0971a9d` (branch
 `feat/eval-suite-routes`) with scheduled eval suites added. All five runnable
-files pass against live Postgres: `01_run_in_agentos.py` fired naturally and
+files pass against live Postgres: `run_in_agentos.py` fired naturally and
 recorded a `success` run;
-`02_rest_api.py` triggered 2 runs, both `success`, across 2 history pages;
-`03_manage_with_python.py` exercised the sync and async managers with 3
-validation errors; `04_scheduler_tools_agent.py --demo` had the agent create
+`rest_api.py` triggered 2 runs, both `success`, across 2 history pages;
+`manage_with_python.py` exercised the sync and async managers with 3
+validation errors; `scheduler_tools_agent.py --demo` had the agent create
 a schedule on `/agents/scheduler-tools-agent/runs`; and
-`05_schedule_eval_suite.py` fired naturally and ran the suite to PASS.
+`schedule_eval_suite.py` fired naturally and ran the suite to PASS.
 
 Re-verified LIVE on 2026-08-18 against worktree commit `9ea0b121a`
 (branch `feat/studio-3.0`) after the schedules table gained Studio 3.0
 provenance columns (`managed_by`, `target_type`/`target_id`, actor stamps,
 `disabled_reason`) and `update_schedule` gained its column allow-list. All
 four examples pass unchanged against live pgvector Postgres:
-`03_manage_with_python.py` exercised sync + async managers (create, cron
-update, paging, 3 validation errors); `01_run_in_agentos.py` +
-`02_rest_api.py` covered the REST surface including trigger and history
-paging (2 runs recorded); `04_scheduler_tools_agent.py --demo` had the live
+`manage_with_python.py` exercised sync + async managers (create, cron
+update, paging, 3 validation errors); `run_in_agentos.py` +
+`rest_api.py` covered the REST surface including trigger and history
+paging (2 runs recorded); `scheduler_tools_agent.py --demo` had the live
 agent create a schedule preserving the toolkit's default endpoint and
 payload. These generic schedules carry no provenance, which is the
 compatibility contract the migration must keep.
@@ -34,7 +84,7 @@ compatibility contract the migration must keep.
 Original pass on 2026-07-24 against Agno source commit
 `74c0bfb1499c2636aa7c3f1ccd8935ceeb824b4b`.
 
-### 01_run_in_agentos.py
+### run_in_agentos.py
 
 **Status:** PASS
 
@@ -53,7 +103,7 @@ The executor completed Agent run
 
 ---
 
-### 02_rest_api.py
+### rest_api.py
 
 **Status:** PASS
 
@@ -73,7 +123,7 @@ distinct `page=1` and `page=2` responses with exact top-level keys `data` and
 
 ---
 
-### 03_manage_with_python.py
+### manage_with_python.py
 
 **Status:** PASS
 
@@ -91,7 +141,7 @@ fetched, disabled, updated, enabled, paged history, and deleted schedule
 
 ---
 
-### 04_scheduler_tools_agent.py
+### scheduler_tools_agent.py
 
 **Status:** PASS
 
@@ -109,7 +159,7 @@ had cron `0 9 * * *`, timezone `UTC`, endpoint
 
 ---
 
-### 05_schedule_eval_suite.py
+### schedule_eval_suite.py
 
 **Status:** PASS
 
@@ -135,3 +185,87 @@ passed.
   no stranded listener.
 - Targeted Ruff format and check passed.
 - Python compilation and `git diff --check` passed.
+
+## Offline verification, 2026-12-24
+
+The checks used temporary SQLite adapters, real schedule managers, mocked HTTP and intercepted server startup. PostgreSQL, live model calls and real cron dispatch remain untested.
+
+### run_in_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised seed, shutdown and the observer with simulated success and failure.
+
+**Result:** The server cleaned up its own schedule and refused to seed a populated table. The existing row survived.
+
+---
+
+### rest_api.py
+
+**Status:** PASS (offline)
+
+**Description:** Simulated the REST lifecycle with two history pages and an injected trigger failure.
+
+**Result:** Both paths removed only the new ID and preserved an earlier schedule.
+
+---
+
+### manage_with_python.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran both manager APIs twice with another owner’s same-name record present. Injected a sync update failure.
+
+**Result:** The three validation errors, pagination and timing changes were observed. Only the other owner’s record remained after each check.
+
+---
+
+### scheduler_tools_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised the actual creation tool and simulated the HTTP client.
+
+**Result:** Only create_schedule was exposed. The endpoint and payload matched. Cleanup preserved prior records on success and on a timezone mismatch.
+
+---
+
+### schedule_eval_suite.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked seed, shutdown and simulated suite history.
+
+**Result:** A prior row stopped seeding. The observer printed a passing suite summary and raised on a failed run without an eval ID.
+
+---
+
+### run_in_agentos.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/12_scheduler/run_in_agentos.py` with SQLite substituted for PostgreSQL and the server listener intercepted in both environments.
+
+**Result:** Both modes ran twice. Default startup left the table empty. Recurring mode created one minute schedule and removed it on interruption. Both refused an unrelated schedule. The observer handled success, absent schedule, failure and timeout using simulated HTTP history. No live polling or paid calls.
+
+---
+
+### rest_api.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/12_scheduler/rest_api.py` against the schedules router on SQLite with simulated executor responses in both environments.
+
+**Result:** Two independent greetings each produced a single successful history row. A failed execution surfaced its status and all three schedules were removed. A separate two-page history regression and 47 other scheduler router tests passed in development.
+
+---
+
+### preview_schedule.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Create, update and read back a disabled weekday schedule twice.
+
+**Result:** Both fresh SQLite runs showed the new 08:30 London cron, disabled state and zero executions. No worker or agent ran. Verified with the development and demo interpreters with external connections blocked.
+
+---

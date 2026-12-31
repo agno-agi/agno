@@ -1,30 +1,26 @@
-"""Run `uv pip install ddgs` to install dependencies."""
+"""Use DeepSeek thinking mode to connect the results of two local tools."""
 
 from agno.agent import Agent
 from agno.models.deepseek import DeepSeek
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-"""
-DeepSeek model's thinking mode now supports tool calls. 
-Before outputting the final answer, the model can engage in multiple turns of reasoning and tool calls to improve the quality of the response. 
-"""
+def workshop_room() -> str:
+    """Look up the room reserved for the workshop."""
+    return "Birch"
 
-agent = Agent(
-    model=DeepSeek(id="deepseek-v4-pro"),
-    tools=[WebSearchTools()],
-    markdown=True,
-    stream=True,
-)
 
-agent.print_response("Whats happening in France?", show_full_reasoning=True)
+def room_capacity(room: str) -> int:
+    """Return the seating capacity of a named room."""
+    return {"birch": 24, "cedar": 12}[room.lower()]
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=DeepSeek(id="deepseek-v4-pro", use_thinking=True),
+        tools=[workshop_room, room_capacity],
+    )
+    agent.print_response(
+        "Find the workshop room, then check its capacity. "
+        "Can 18 attendees each bring one guest? Explain the seat count.",
+        stream=True,
+    )

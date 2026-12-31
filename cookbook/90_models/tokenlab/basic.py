@@ -1,42 +1,25 @@
-"""
-TokenLab Basic
-==============
-
-Cookbook example for `tokenlab/basic.py`.
-"""
+"""Write a two-sentence science fiction story through TokenLab."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.tokenlab import TokenLab
+from agno.agent import Agent
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=TokenLab(id="gpt-5.6-luna"),
-    markdown=True,
-)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence sci-fi story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence sci-fi story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence sci-fi story", stream=True)
+    from agno.models.tokenlab import TokenLab
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence sci-fi story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence sci-fi story", stream=True))
+    agent = Agent(model=TokenLab(id="gpt-5.6-luna"))
+    prompt = "Write a two-sentence science fiction story about a lost satellite."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

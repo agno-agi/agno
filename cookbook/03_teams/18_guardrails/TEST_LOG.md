@@ -1,3 +1,43 @@
+# Team guardrails
+
+## 28 December 2026 · Stop before delegation
+
+**PASS** Reproduced a file error on a missing image. The example now exits with a usage message before creating the moderator. Both interpreters verified local rejections, email masking, an accepted question, default and focused category decisions and an unavailable moderation service with scripted replies. The focused suite passed 162 tests. No live moderation or image uploads.
+
+## Offline checks on 24 December 2026
+
+The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.
+
+### openai_moderation.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Moderate a question before the team delegates. Entry point `python cookbook/03_teams/18_guardrails/openai_moderation.py`.
+
+**Result:** Both interpreters passed 15 simulated runs and two argument checks. Rejections, service errors and empty moderation results stopped before generation. A flag outside the selected pair passed only in focused mode. Inert JPEG marker bytes reached both intercepted requests. A non-JPEG and conflicting options stopped before any request. Six additional checks used separate synchronous and asynchronous instances with background hooks enabled. The guardrail ran inline in both modes. Accepted requests exercised a leader, teacher and final reply.
+
+---
+
+### pii_detection.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/03_teams/18_guardrails/pii_detection.py`. Try the default command, then add `--mask`.
+
+**Result:** In both environments four kinds of synthetic data stopped before any model call. With masking enabled the intercepted model request contained asterisks and no raw address. The team delegated to the writer and returned its reply.
+
+---
+
+### prompt_injection.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/03_teams/18_guardrails/prompt_injection.py`. Run the default example, then append `"Why is the sky blue?"`.
+
+**Result:** In both environments, four matching phrases stopped before any model request. With simulated model responses, the leader delegated to the teacher and used its response.
+
+---
+
 # Validation run 2026-02-15T00:42:44
 
 ## Pattern Check

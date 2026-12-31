@@ -21,7 +21,7 @@ While thinking mode is active, `temperature`, `top_p`, `presence_penalty` and
 
 ### Deprecated model ids
 
-The legacy ids still work and route server-side, but you should migrate:
+DeepSeek [announced retirement](https://api-docs.deepseek.com/news/news260424/) of the earlier names. Use the current IDs for new scripts.
 
 | Legacy id | Maps to |
 |---|---|
@@ -40,7 +40,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your `DEEPSEEK_API_KEY`
 
 ```shell
-export DEEPSEEK_API_KEY=***
+export DEEPSEEK_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -51,8 +51,16 @@ uv pip install -U openai ddgs duckdb yfinance agno
 
 ## Examples
 
+The [movie pitch](structured_output.py) makes one request. Check the title, cast and ending against the prompt. Use `--adapter-default` on a separate run to let Agno choose the response format. Both modes request a JSON object with this adapter. The script checks the parsed `MovieScript` before printing it.
+
+[Thinking mode](thinking_mode.py) accepts `--thinking default`, `on` or `off`. Compare one run at a time. [Web search](tool_use.py) uses a complete response by default. Add `--async-stream` for asynchronous streaming. Search queries can reach external services and prompt extra model calls. Check the dates and cited sources.
+
+Run `basic.py` from the repository root. The default streams a single story. Use `--async` for the asynchronous client, `--no-stream` for a complete reply, or both. Change the setting and compare the ending.
+
+Model requests may incur charges. Check the safety rule at each river crossing in the puzzle.
+
 ```shell
-# Basic agent (sync, async, streaming)
+# Stream a single story
 python cookbook/90_models/deepseek/basic.py
 
 # Tool use
@@ -64,15 +72,16 @@ python cookbook/90_models/deepseek/structured_output.py
 # Reasoning agent (thinking mode)
 python cookbook/90_models/deepseek/reasoning_agent.py
 
-# Thinking + tool calls
+# Thinking with two local tools. Check for a 12-seat shortfall. Model requests can incur charges.
 python cookbook/90_models/deepseek/thinking_tool_calls.py
 
-# Controlling reasoning effort
+# Compare the default max setting with high in separate runs
 python cookbook/90_models/deepseek/reasoning_effort.py
+python cookbook/90_models/deepseek/reasoning_effort.py --effort high
 
 # Toggling thinking mode on/off
 python cookbook/90_models/deepseek/thinking_mode.py
 
-# Retry behavior
-python cookbook/90_models/deepseek/retry.py
+# SDK retries are off. Add --no-retries to allow only one attempt.
+python cookbook/90_models/deepseek/retry.py deepseek-v4-flash
 ```

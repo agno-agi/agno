@@ -1,20 +1,35 @@
 # Studio
 
-`StudioTools` lets an Agent compose persisted Agents, Teams, and Workflows from
-the live objects in an AgentOS `Registry`, and `StudioRunnerTools` dispatches
-what was built. This lesson separates five concerns: standalone composition,
-composition served by AgentOS, human-in-the-loop control, dispatch, and the
-Registry/Components HTTP contracts.
+Build and publish agents, teams and workflows with `StudioTools`. Use
+`StudioRunnerTools` to run the published components.
+
+## Build a coach without a model key
+
+Run this example in an active virtual environment from the repository root.
+It uses a temporary SQLite database and discards it when the script exits.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' openai
+python cookbook/05_agent_os/22_studio/registry_learning.py
+```
+
+Look for `Named machine shared-brain` and `Uses the registered machine True`.
+The coach keeps a reference to the registered learning machine. An unknown
+name produces `learning_not_found`. Compare the tools for Ash and an anonymous
+user, then look for the empty learning reference after the coach is updated.
+
+Next, [build a workflow and handle a conflicting edit](#run-standalone-composition)
+or [publish a component over HTTP](#registry-and-components-apis).
 
 ## Files
 
 | File | What it teaches |
 |---|---|
-| `standalone_studio_agent.py` | Walk the full lifecycle ladder (create a draft, validate, preview, publish, edit, publish) without starting AgentOS, plus direct-Python workflow composition with a compound loop step. |
+| `standalone_studio_agent.py` | Publish and revise a tutor with Claude, or build a review loop entirely in Python and handle a stale edit. |
 | `studio_tools_agent.py` | Serve a Studio Agent beside code-defined Agents and create a published component over HTTP as an owning user. |
 | `studio_hitl_agent.py` | Resolve structured feedback, free-text input, and confirmation pauses in a console process. |
 | `studio_hitl_agent_os.py` | Resolve the same pauses through AgentOS run and continuation endpoints. |
-| `registry_and_components.py` | Read `GET /registry` and complete a component lifecycle over the Components API: draft, guarded append, publish, archive, restore. |
+| `registry_and_components.py` | Discover a registered model and publish a draft agent on a local server. |
 | `inline_output_schema.py` | Attach a plain JSON Schema to a Studio-built Agent, load it back as a Pydantic model, run it for a typed result, and read a refusal. |
 | `studio_runner_dispatcher.py` | Dispatch Studio-built components from a runner-only Agent with `StudioRunnerTools`. |
 | `studio_runner_direct.py` | Call the runner's list/run tools directly and observe the registry guard's refusal. |
@@ -22,15 +37,17 @@ Registry/Components HTTP contracts.
 
 ## Prerequisites
 
-Set up the cookbook environment and provider keys:
+From the repository root, install the local checkout and provider libraries in your active virtual environment.
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
-export ANTHROPIC_API_KEY=...
+uv pip install -e "libs/agno[os,sqlite]" anthropic openai httpx
 ```
 
-All examples use synchronous `SqliteDb` databases under `22_studio/tmp/`.
+- `registry_and_components.py --demo` uses a running local server and requires no provider key. The default registry learning example also runs without a key.
+- Set `ANTHROPIC_API_KEY` for the Claude tutor in `standalone_studio_agent.py`. The `--workflow-only` option needs no key. Set `OPENAI_API_KEY` for the inline schema, Studio agent, dispatcher and HITL examples. Provider requests can incur charges.
+- Studio servers default to `http://127.0.0.1:7777`. Start one at a time. Run `--demo` in another terminal and stop the server with Ctrl+C. Keep these unauthenticated examples on your machine. Use fresh sample data.
+- The Studio agent and approval examples store SQLite files under `22_studio/tmp/`. The Registry API example writes to `tmp/registry_components.db` in the working directory. Each demo creates new component IDs. Importing a module or starting a client alone creates no local database. Registry learning and the two dispatcher examples use temporary databases.
+
 StudioTools persistence and the `/components` router require a synchronous
 `BaseDb`. If AgentOS receives an async database, it exposes a disabled
 `/components` surface instead. `GET /registry` is independent of component
@@ -103,9 +120,11 @@ tools.
 
 `requires_confirmation_tools` defaults to the deletion-shaped operations
 (`archive_component`, `delete_version`, `delete_schedule`). Passing your own
-list replaces the default — the HITL lessons pass
-`requires_confirmation_tools=["create_agent"]` so creation itself pauses for
-approval, and `[]` clears confirmation entirely.
+list replaces the default. The HITL lessons add `create_agent` and keep
+`archive_component` and `delete_version`. The only Studio operations these agents can
+call are `list_models`, `list_tools` and `create_agent`. An approved creation
+can still publish through `publish=True`, so inspect the arguments before
+confirming any call.
 
 ## Identity and ownership
 
@@ -171,9 +190,11 @@ recall filters on the exact namespace, so those rows are not returned until
 their namespace is updated to `team_west` (or the machine is left on the
 default namespace).
 
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_learning.py
-```
+[Run the coach example](#build-a-coach-without-a-model-key) to compare the
+registered machine with the note taker's default stores, `user_memory` and
+`user_profile`. Only Ash gets `update_user_memory`. To send Ash's sample
+preference to OpenAI, set `OPENAI_API_KEY` and add `--run` to the command.
+Model requests can incur charges.
 
 ## Palette policy
 
@@ -186,14 +207,33 @@ component that itself carries `StudioTools` is refused the same way.
 row, and wiring a non-buildable name returns `tool_not_allowed` (distinct from
 `tool_not_found`).
 
-## Run standalone composition
-
-The standalone example uses `claude-sonnet-4-6` as the Studio Agent and walks
-the whole ladder, then composes a workflow (including a compound `loop` step)
-by calling the toolkit directly from Python:
+## Try an inline output schema
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/standalone_studio_agent.py
+python cookbook/05_agent_os/22_studio/inline_output_schema.py
+```
+
+Look for the stored schema title `Person`, a typed response for Dana and a refusal for the unsupported `uniqueItems` keyword.
+
+## Run standalone composition
+
+To try Studio without a model call, build a workflow using the Python methods
+on `StudioTools`. The script publishes a checker and a review loop in SQLite.
+It then simulates two editors saving changes from the same version. Look for
+`New draft: 2` and `version_conflict`. These direct calls create unowned
+components and leave the workflow ready to run.
+
+```bash
+python cookbook/05_agent_os/22_studio/standalone_studio_agent.py --workflow-only
+```
+
+Omit the flag to start with a builder powered by `claude-sonnet-4-6`. It gets
+a new author ID and a limited set of tools to create, preview, publish and
+revise a math tutor. Compare the printed version history with the builder's
+summary. The direct workflow example runs next.
+
+```bash
+python cookbook/05_agent_os/22_studio/standalone_studio_agent.py
 ```
 
 ## Run the AgentOS Studio Agent
@@ -201,17 +241,19 @@ by calling the toolkit directly from Python:
 Start the server:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_tools_agent.py
+python cookbook/05_agent_os/22_studio/studio_tools_agent.py
 ```
 
 Then run its repeatable HTTP client from another terminal:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_tools_agent.py --demo
+python cookbook/05_agent_os/22_studio/studio_tools_agent.py --demo
 ```
 
-Each server defaults to port 7777. Set `PORT` for the server and
-`AGENT_OS_BASE_URL` for its client when that port is already occupied.
+Each server defaults to port 7777. Set the same `PORT` in both terminals to change it. An explicit `AGENT_OS_BASE_URL` overrides the client target. Only point the client at your own test server.
+
+Look for version 1 and the owner `studio-demo-user`. This demo asks the agent to
+publish immediately. To review a draft first, try the HITL examples below.
 
 Passing `include_agents` to `StudioTools` makes those code-defined Agents available
 to Team and Workflow composition and auto-enables their operations. A
@@ -219,6 +261,9 @@ Studio-created component is persisted in the database; it is not appended to
 the code-defined Agent list.
 
 ## Run the dispatcher
+
+Both examples use a new SQLite database in a temporary directory. They publish components only in that database and discard it on exit. Set `OPENAI_API_KEY` first. Model requests can incur charges.
+
 
 `StudioRunnerTools` is the dispatch half of the Studio: it lists the components
 in the platform database and runs one by id, with no create/edit/archive
@@ -235,7 +280,7 @@ workflows are enabled), and the tool namespace is flat, so the toolkit listed
 first wins those names and the other is skipped with a warning.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_runner_dispatcher.py
+python cookbook/05_agent_os/22_studio/studio_runner_dispatcher.py
 ```
 
 The direct example calls the same tools as plain methods and shows the
@@ -244,8 +289,10 @@ whose stored configs reference registry-backed resources (tools, knowledge,
 code-defined members), because the rebuild would silently drop them.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_runner_direct.py
+python cookbook/05_agent_os/22_studio/studio_runner_direct.py
 ```
+
+Look for a greeting and a refusal for the calculator. Warnings about missing tools are expected for the runner without a registry. Pass `registry=registry` to that runner to let it resolve the calculator.
 
 ## Console versus AgentOS HITL
 
@@ -254,35 +301,38 @@ The pause/resume mechanics used here (`RunRequirement`, `continue_run`, the
 [`../05_human_in_the_loop/`](../05_human_in_the_loop/); this folder only
 applies them to Studio composition.
 
-Both HITL examples deliberately start with only a component name. The Studio
-Agent must:
-
-1. ask a structured, multi-select tool question;
-2. request free-text Agent instructions;
-3. pause for confirmation on the exact `create_agent` call.
-
-The console lesson resolves live `RunRequirement` objects and calls
-`Agent.continue_run()`:
+The agent asks for tools and instructions in either order. Select
+`calculator`, `reasoning_tools` or both, and describe how the agent should help.
+Review the proposed `create_agent` arguments before deciding whether to save.
+Decline once and check that nothing was saved. Run again and approve the
+draft to see its ID and owner. The console resolves live `RunRequirement`
+objects and calls `Agent.continue_run()`.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
+python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
 ```
 
-Use the deterministic answers used by the test log:
+The console's `--auto` mode and the HTTP client's `--demo` mode both use
+the calculator and fixed instructions for explaining arithmetic. They still
+call the model. Each approves only one matching draft after both answers,
+checks the owner and confirms that no version is live. A changed name, ID,
+model, tool list, instructions or request to publish stops the review. Both
+clients stop after at most six continuations.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py --auto
+python cookbook/05_agent_os/22_studio/studio_hitl_agent.py --auto
 ```
 
 The AgentOS lesson serializes paused executions in the run's `tools` array.
-Start it, then run the client in another terminal:
+Start the local server, then run the client in another terminal. Leave
+`AGENT_OS_BASE_URL` unset. Stop the server with Ctrl+C when finished.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py
+python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py --demo
+python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py --demo
 ```
 
 The client fills `selected_options` or user-input `value`, sets `answered`, and
@@ -292,30 +342,20 @@ create writes a draft that `publish_component` would make live.
 
 ## Registry and Components APIs
 
-Start the catalog server:
+[Publish a draft](registry_and_components.py) on a local server. Use a disposable working directory for the database if you already have data at `tmp/registry_components.db`. This demo needs no API key. The server persists a new component on every client run.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_and_components.py
+uv pip install -e 'libs/agno[os,sqlite]' openai httpx
+python cookbook/05_agent_os/22_studio/registry_and_components.py
 ```
 
-Run its live lifecycle client:
+In another terminal, leave `AGENT_OS_BASE_URL` unset and run the client.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_and_components.py --demo
+python cookbook/05_agent_os/22_studio/registry_and_components.py --demo
 ```
 
-The two surfaces have different ownership:
-
-- `GET /registry` describes live, code-defined tools, models, databases,
-  schemas, functions, learning machines, and reusable components. It is read-only and supports
-  `resource_type`, partial `name`, `page`, and `limit` filters.
-- `/components` owns persisted component metadata and versioned configuration.
-  The demo executes `POST /components` (a draft), a refused
-  `POST /agents/{id}/runs` (drafts are not dispatchable until published), a
-  guarded `POST /components/{id}/configs` append, a publish via
-  `PATCH /components/{id}/configs/{version}`, `PATCH /components/{id}`,
-  `DELETE /components/{id}` (an archive), and
-  `POST /components/{id}/restore`.
+The client reads `GET /registry` to find registered models. It creates a draft using `POST /components`, publishes version 1 and reads back the current configuration. Look for the component ID and `1 (published)`. Change the instructions to publish another sample and compare the IDs. Stop the server with Ctrl+C.
 
 Every mutating `/components` body accepts an optional
 `guard: {latest_version, current_version}`; when present the write is

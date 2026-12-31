@@ -1,17 +1,7 @@
-"""
-Perplexity Decisions
-====================
-
-The same ticket triage as `typesafe/basic.py`, on Perplexity's Decisions API.
-Swapping decision models is a one-line change.
-"""
+"""Ask Perplexity to rate a checkout outage and choose the team to handle it."""
 
 from agno.models.decision import Choice, Noul, Score
 from agno.models.perplexity import PerplexityDecisions
-
-# ---------------------------------------------------------------------------
-# Create Model
-# ---------------------------------------------------------------------------
 
 model = PerplexityDecisions()
 
@@ -27,13 +17,16 @@ questions = {
     ),
 }
 
-# ---------------------------------------------------------------------------
-# Run Model
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     result = model.decide(
         state="Checkout has returned 500 errors for an hour and our sale launches tomorrow morning.",
         questions=questions,
     )
+
     for name, answer in result.items():
-        print(f"{name}: {answer.value}")
+        if answer.type == "choice":
+            print(f"{name}: {answer.value} {answer.probabilities}")
+        elif answer.type == "score":
+            print(f"{name}: {answer.label} (score={answer.value:.2f})")
+        else:
+            print(f"{name}: {answer.value} (p={answer.probability:.2f})")

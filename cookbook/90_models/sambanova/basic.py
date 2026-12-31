@@ -1,38 +1,24 @@
-"""
-Sambanova Basic
-===============
+"""Run one SambaNova prompt in sync or async mode, with optional streaming."""
 
-Cookbook example for `sambanova/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.sambanova import Sambanova
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Sambanova(id="Meta-Llama-3.3-70B-Instruct"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--buffered", action="store_true", help="Wait for the complete reply."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.agent import Agent
+    from agno.models.sambanova import Sambanova
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    agent = Agent(model=Sambanova(id="Meta-Llama-3.3-70B-Instruct"))
+    prompt = "Tell a two-sentence mystery about a missing train ticket."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=not args.buffered))
+    else:
+        agent.print_response(prompt, stream=not args.buffered)

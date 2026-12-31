@@ -1,23 +1,17 @@
-"""Run `uv pip install ddgs` to install dependencies."""
+"""Search the web through a local LiteLLM proxy and cite dated results."""
 
 from agno.agent import Agent
-from agno.models.litellm import LiteLLMOpenAI
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=LiteLLMOpenAI(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-agent.print_response("Whats happening in France?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.litellm import LiteLLMOpenAI
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=LiteLLMOpenAI(id="gpt-5.6-luna", base_url="http://127.0.0.1:4000"),
+        tools=[WebSearchTools(include_tools=["web_search"])],
+        add_datetime_to_context=True,
+    )
+    agent.print_response(
+        "Search the web for two recent headlines from France. Include dates and sources.",
+        stream=True,
+    )

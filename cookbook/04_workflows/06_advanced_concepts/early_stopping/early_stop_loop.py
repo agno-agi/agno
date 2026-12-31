@@ -1,123 +1,52 @@
-"""
-Early Stop Loop
-===============
+"""Stop a badge run on the first missing name. Try --complete to finish the list."""
 
-Demonstrates stopping a looped workflow early using a safety-check step.
-"""
+import argparse
 
-from typing import List
-
-from agno.agent import Agent
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
-from agno.workflow import Loop, Step, Workflow
-from agno.workflow.types import StepInput, StepOutput
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-research_agent = Agent(
-    name="Research Agent",
-    role="Research specialist",
-    tools=[HackerNewsTools(), WebSearchTools()],
-    instructions="You are a research specialist. Research the given topic thoroughly.",
-    markdown=True,
-)
-
-content_agent = Agent(
-    name="Content Agent",
-    role="Content creator",
-    instructions="You are a content creator. Create engaging content based on research.",
-    markdown=True,
-)
+from agno.workflow import Loop, Step, StepInput, StepOutput, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Functions
-# ---------------------------------------------------------------------------
-def safety_checker(step_input: StepInput) -> StepOutput:
-    content = step_input.previous_step_content or ""
-
-    if "AI" in content or "machine learning" in content:
-        return StepOutput(
-            step_name="Safety Checker",
-            content="[ALERT] SAFETY CONCERN DETECTED! Content contains sensitive AI-related information. Stopping research loop for review.",
-            stop=True,
-        )
-    return StepOutput(
-        step_name="Safety Checker",
-        content="[OK] Safety check passed. Content is safe to continue.",
-        stop=False,
-    )
+def check_name(step_input: StepInput) -> StepOutput:
+    names = step_input.input
+    if not isinstance(names, list):
+        raise ValueError("Supply a list of names.")
+    # Each successful iteration passes its next row number to the loop.
+    index = int(step_input.previous_step_content or 0)
+    if not names[index]:
+        return StepOutput(content=f"Missing name on row {index + 1}.", stop=True)
+    print(f"Checked row {index + 1}: {names[index]}")
+    return StepOutput(content=str(index + 1))
 
 
-def research_evaluator(outputs: List[StepOutput]) -> bool:
-    if not outputs:
-        print("[INFO] No research outputs - continuing loop")
-        return False
-
-    for output in outputs:
-        if output.content and len(output.content) > 200:
-            print(
-                f"[PASS] Research evaluation passed - found substantial content ({len(output.content)} chars)"
-            )
-            return True
-
-    print("[FAIL] Research evaluation failed - need more substantial research")
-    return False
+def prepare_badges(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Badge list ready.")
 
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hackernews_step = Step(
-    name="Research HackerNews",
-    agent=research_agent,
-    description="Research trending topics on HackerNews",
-)
-
-safety_check_step = Step(
-    name="Safety Check",
-    executor=safety_checker,
-    description="Check if research content is safe to continue",
-)
-
-research_web_step = Step(
-    name="Research Web",
-    agent=research_agent,
-    description="Research additional information from web sources",
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Research with Safety Check Workflow",
-    description="Research topics in loop with safety checks, stop if safety issues found",
-    steps=[
-        Loop(
-            name="Research Loop with Safety",
-            steps=[
-                research_hackernews_step,
-                safety_check_step,
-                research_web_step,
-            ],
-            end_condition=research_evaluator,
-            max_iterations=3,
-        ),
-        content_agent,
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("=== Testing Loop Early Termination with Safety Check ===")
-    print("Expected: Safety check should detect 'AI' and stop the entire workflow")
-    print()
-
-    workflow.print_response(
-        input="Research the latest trends in AI and machine learning, then create a summary",
-        stream=True,
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--complete", action="store_true", help="Fill the missing name."
     )
+    args = parser.parse_args()
+    guests = ["Ada", "Rae" if args.complete else "", "Sam"]
+
+    workflow = Workflow(
+        name="Workshop badges",
+        steps=[
+            Loop(
+                name="Check names",
+                steps=[Step(name="Name", executor=check_name)],
+                forward_iteration_output=True,
+                max_iterations=len(guests),
+            ),
+            Step(name="Badges", executor=prepare_badges),
+        ],
+    )
+    result = workflow.run(guests)
+    for step in result.step_results or []:
+        if isinstance(step, list):
+            for item in step:
+                print(item.content)
+        elif step.stop and step.steps:
+            print(step.steps[-1].content)
+        else:
+            print(step.content)

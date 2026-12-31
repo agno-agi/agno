@@ -1,27 +1,14 @@
-"""Streaming example using OpenRouter with the Responses API.
-
-Requirements:
-- Set OPENROUTER_API_KEY environment variable
-"""
-
-from agno.agent import Agent
-from agno.models.openrouter import OpenRouterResponses
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenRouterResponses(id="openai/gpt-oss-20b", reasoning={"enabled": True}),
-    markdown=True,
-)
-
-# Stream the response
-agent.print_response("Write a short poem about the moon", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+"""Stream an OpenRouter response with reasoning enabled."""
 
 if __name__ == "__main__":
-    pass
+    from agno.agent import Agent
+    from agno.models.openrouter import OpenRouterResponses
+
+    agent = Agent(
+        model=OpenRouterResponses(id="openai/gpt-oss-20b", reasoning={"enabled": True})
+    )
+
+    agent.print_response(
+        "A train departs at 09:35 and arrives 125 minutes later. Give the arrival time and one line of arithmetic.",
+        stream=True,
+    )

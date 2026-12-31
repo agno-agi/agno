@@ -1,129 +1,60 @@
-"""Example code showcasing how to connect to the MCP toolbox server using the MCPToolbox Toolkit"""
+"""Compare a Toolbox manifest filter with a single named database lookup."""
 
 import asyncio
-from textwrap import dedent
+import os
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.tools.mcp_toolbox import MCPToolbox
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
-url = "http://127.0.0.1:5001"
+async def main(single_tool: bool, manual: bool) -> None:
+    from agno.tools.mcp_toolbox import MCPToolbox
 
-
-async def run_agent(message: str = None) -> None:
-    """Run an interactive CLI for the GitHub agent with the given message."""
-
-    # Approach 1: Load specific toolset at initialization
-    async with MCPToolbox(
-        url=url, toolsets=["hotel-management", "booking-system"]
-    ) as db_tools:
-        print(db_tools.functions)  # Print available tools for debugging
-        # returns a list of tools from a toolset
-        agent = Agent(
-            tools=[db_tools],
-            instructions=dedent(
-                """ \
-                You're a helpful hotel assistant. You handle hotel searching, booking and
-                cancellations. When the user searches for a hotel, mention it's name, id,
-                location and price tier. Always mention hotel ids while performing any
-                searches. This is very important for any operations. For any bookings or
-                cancellations, please provide the appropriate confirmation. Be sure to
-                update checkin or checkout dates if mentioned by the user.
-                Don't ask for confirmations from the user.
-            """
-            ),
-            markdown=True,
-            add_history_to_messages=True,
-        )
-
-        # Run an interactive command-line interface to interact with the agent.
-        await agent.acli_app(message=message, stream=True)
-
-
-async def run_agent_manual_loading(message: str) -> None:
-    """Alternative approach: Manual loading with custom auth parameters."""
-
-    # Approach 2: Manual loading with custom auth parameters
-    async with MCPToolbox(url=url) as toolbox:  # No filter parameters
-        # Load specific toolsets with custom auth
-        hotel_tools = await toolbox.load_toolset(
-            "hotel-management",
-            auth_token_getters={"hotel_api": lambda: "your-hotel-api-key"},
-            bound_params={"region": "us-east-1"},
-        )
-
-        booking_tools = await toolbox.load_toolset(
-            "booking-system",
-            auth_token_getters={"booking_api": lambda: "your-booking-api-key"},
-            bound_params={"environment": "production"},
-        )
-
-        # Combine tools as needed
-        selected_tools = []
-        selected_tools.extend(hotel_tools)
-        selected_tools.extend(booking_tools[:2])  # Only first 2 booking tools
-
-        agent = Agent(
-            tools=selected_tools,
-            instructions=dedent(
-                """ \
-                You're a helpful hotel assistant. You handle hotel searching, booking and
-                cancellations. When the user searches for a hotel, mention it's name, id,
-                location and price tier. Always mention hotel ids while performing any
-                searches. This is very important for any operations. For any bookings or
-                cancellations, please provide the appropriate confirmation. Be sure to
-                update checkin or checkout dates if mentioned by the user.
-                Don't ask for confirmations from the user.
-            """
-            ),
-            markdown=True,
-            add_history_to_messages=True,
-        )
-
-        await agent.acli_app(message=message, stream=True)
-
-
-async def run_agent_no_ctx_manager(message: str = None) -> None:
-    """Run an interactive CLI for the GitHub agent with the given message."""
-
-    # Approach 1: Load specific toolset at initialization
-    toolbox = MCPToolbox(url=url, toolsets=["hotel-management", "booking-system"])
-
-    await toolbox.connect()
-
-    agent = Agent(
-        tools=[toolbox],
-        instructions=dedent(
-            """ \
-            You're a helpful hotel assistant. You handle hotel searching, booking and
-            cancellations. When the user searches for a hotel, mention it's name, id,
-                location and price tier. Always mention hotel ids while performing any
-                searches. This is very important for any operations. For any bookings or
-                cancellations, please provide the appropriate confirmation. Be sure to
-                update checkin or checkout dates if mentioned by the user.
-                Don't ask for confirmations from the user.
-            """
-        ),
-        markdown=True,
-        add_history_to_messages=True,
+    searches = ["search-hotels-by-location", "search-hotels-by-name"]
+    toolbox = MCPToolbox(
+        url="http://127.0.0.1:5001",
+        toolsets=None if single_tool else ["hotel-management"],
+        tool_name=searches[0] if single_tool else None,
+        include_tools=searches[:1] if single_tool else searches,
     )
+    try:
+        await toolbox.connect()
+        if searches[0] not in toolbox.functions:
+            raise SystemExit("Check the local hotel search toolset.")
+        # A manual lookup returns a registered Agno function, ready for the agent.
+        tools = [await toolbox.load_tool(searches[0])] if manual else [toolbox]
+        print(
+            "Available tools:", searches[0] if manual else ", ".join(toolbox.functions)
+        )
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=tools,
+            tool_call_limit=1,
+            instructions="""\
+Look up hotels by location. List each ID, name and price tier.
+Treat the results as sample records, not current availability.""",
+        )
+        result = await agent.arun("Which hotels are in Basel?")
+        result.raise_for_status()
+        if not result.tools or any(call.tool_call_error for call in result.tools):
+            raise SystemExit("The hotel search failed or was skipped.")
+        print(result.content)
+    finally:
+        await toolbox.close()
 
-    await agent.acli_app(message=message, stream=True)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_agent(message=None))
-
-    # Or use the manual loading approach
-    # asyncio.run(run_agent_manual_loading(message=None))
-
-    # Or use without context manager
-    # asyncio.run(run_agent_no_ctx_manager(message=None))
+    parser = ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--manual",
+        action="store_true",
+        help="Select a function from the connected search toolset.",
+    )
+    mode.add_argument(
+        "--single-tool", action="store_true", help="Expose only the location lookup."
+    )
+    args = parser.parse_args()
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    asyncio.run(main(args.single_tool, args.manual))

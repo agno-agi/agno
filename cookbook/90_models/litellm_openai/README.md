@@ -1,46 +1,41 @@
-# LiteLLMOpenAI Cookbook
+# Use a local LiteLLM proxy
 
-> Note: Fork and clone this repository if needed
-### 1. Create and activate a virtual environment
+Activate a virtual environment and run these commands from the repository root. The proxy forwards requests to OpenAI, which can incur charges.
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
+## Start the proxy
 
-### 2. Export your `LITELLM_API_KEY`
-Whichever model you use- openai, huggingface, xai, the api key will be by the name of `LITELLM_API_KEY`
+Set `OPENAI_API_KEY` in the first terminal for upstream access. Keep the proxy running on the loopback address.
 
 ```shell
-export LITELLM_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai 'litellm[proxy]' ddgs duckdb yfinance agno
-```
-
-### 4. Start the proxy server
-
-```shell
+uv pip install -U agno openai 'litellm[proxy]>=1.83.0' ddgs
 litellm --model gpt-5.6-luna --host 127.0.0.1 --port 4000
 ```
-or, if you want to use some other model like from Anthropic
-```shell
-litellm --model claude-3-sonnet-20240229 --host 127.0.0.1 --port 4000
-```
 
-### 5. Run basic Agent
+## Run the client
+
+Activate the same environment in a second terminal. The client needs a bearer token. For this local server without authentication, `local-proxy` is a placeholder. Setting the client token does not enable server authentication. If your proxy requires a key, use its accepted key instead.
 
 ```shell
-python cookbook/90_models/litellm_openai/basic.py
-```
-
-### 6. Run Agent with Tools
-
-- DuckDuckGo Search
-
-```shell
+export LITELLM_API_KEY="local-proxy"
 python cookbook/90_models/litellm_openai/tool_use.py
+```
+
+The [search tool](tool_use.py) sends a query to a web search service and can send results back to the model in another paid request. Check the dates against the two linked sources. For plain text generation, run the [mystery example](basic.py) on the same proxy. Remove `--stream` to wait for both sentences. Stop the proxy with Ctrl+C before switching models.
+
+```shell
+python cookbook/90_models/litellm_openai/basic.py --stream
+```
+
+## Transcribe a recording
+
+Run [audio input](audio_input_agent.py) against a local proxy serving `gpt-audio` on port 4000. The proxy forwards the sample MP3 to OpenAI and can incur charges. Start it in one terminal with `OPENAI_API_KEY` set.
+
+```shell
+litellm --model gpt-audio --host 127.0.0.1 --port 4000
+```
+
+In a second terminal, run the example from the repository root. Compare the transcript with the one-sentence summary.
+
+```shell
+python cookbook/90_models/litellm_openai/audio_input_agent.py
 ```

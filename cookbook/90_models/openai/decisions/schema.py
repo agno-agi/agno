@@ -1,12 +1,7 @@
-"""
-OpenAI Decisions With A Schema
-==============================
-
-Pass a pydantic model to `decide()` and each field becomes a question. The filled
-instance is on `result.output`, and the probabilities stay on the result.
-"""
+"""Fill a support ticket with OpenAI and handle a refused question."""
 
 import asyncio
+from argparse import ArgumentParser
 from typing import Literal, Optional
 
 from agno.exceptions import DecisionRefusedError
@@ -28,34 +23,32 @@ class Ticket(BaseModel):
     ] = Field(default=None, description="How badly is the product affected?")
 
 
-# ---------------------------------------------------------------------------
-# Create Model
-# ---------------------------------------------------------------------------
-
 model = OpenAIDecisions(id="gpt-6-luna")
 
 ticket = "Checkout has returned 500 errors for an hour and our sale launches tomorrow morning."
 
-# ---------------------------------------------------------------------------
-# Run Model
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    # --- Sync ---
-    result = model.decide(ticket, Ticket)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--allow-refusals",
+        action="store_true",
+        help="Use None if the provider declines to rate the optional severity.",
+    )
+    args = parser.parse_args()
+
+    try:
+        if args.use_async:
+            result = asyncio.run(
+                model.adecide(ticket, Ticket, allow_refusals=args.allow_refusals)
+            )
+        else:
+            result = model.decide(ticket, Ticket, allow_refusals=args.allow_refusals)
+    except DecisionRefusedError as error:
+        raise SystemExit(f"Refused questions: {error.refused}") from error
+
     print(result.output)
     print(f"Urgent probability: {result['urgent'].probability:.2f}")
-
-    # --- Async ---
-    result = asyncio.run(model.adecide(ticket, Ticket))
     print(f"Area: {result.output.area} (p={result['area'].probability:.2f})")
-
-    # --- Refusals ---
-    # A question the provider declines raises by default, so a check cannot pass by accident.
-    # OpenAI also declines when the input does not contain the answer. With allow_refusals=True
-    # an Optional field is filled with None instead, and a required field still raises.
-    try:
-        lenient = model.decide(ticket, Ticket, allow_refusals=True)
-        print(f"Severity: {lenient.output.severity}")
-    except DecisionRefusedError as e:
-        print(f"Refused: {e.refused}")

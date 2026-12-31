@@ -21,52 +21,45 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.tools.mcp import MCPTools
+from fastapi import FastAPI
+from mcp import StdioServerParameters
 
-SERVER = Path(__file__).parent / "server.py"
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+def create_app() -> FastAPI:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("server.py").resolve())],
+    )
+    report_agent = Agent(
+        id="report-agent",
+        name="Report Agent",
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(id="mcp-tasks-agentos-db", db_file="tmp/mcp_tasks_agentos.db"),
+        tools=[
+            MCPTools(
+                transport="stdio",
+                server_params=server,
+                enable_tasks=True,
+                # quarterly_report needs an elicitation handler.
+                include_tools=["generate_report"],
+                timeout_seconds=10,
+                task_timeout_seconds=120,
+            )
+        ],
+        instructions="Generate reports with generate_report, then summarize them.",
+    )
+    agent_os = AgentOS(
+        id="mcp-tasks-agentos",
+        description="An agent whose MCP tool runs as a task.",
+        agents=[report_agent],
+        telemetry=False,
+    )
+    return agent_os.get_app()
 
-db = SqliteDb(id="mcp-tasks-agentos-db", db_file="tmp/mcp_tasks_agentos.db")
-
-report_agent = Agent(
-    id="report-agent",
-    name="Report Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[
-        MCPTools(
-            command=f"{sys.executable} {SERVER}",
-            enable_tasks=True,
-            # Only this example's tool: quarterly_report asks for input, which needs an elicitation_handler
-            include_tools=["generate_report"],
-            # The report takes about 20s: longer than a request, shorter than the task limit
-            timeout_seconds=10,
-            task_timeout_seconds=120,
-        )
-    ],
-    instructions="Generate reports with generate_report, then summarize them.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
-
-agent_os = AgentOS(
-    id="mcp-tasks-agentos",
-    description="An agent whose MCP tool runs as a task.",
-    agents=[report_agent],
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    import uvicorn
+
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)

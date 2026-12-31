@@ -1,33 +1,25 @@
-"""
-MiniMax Basic
-=============
-
-Cookbook example for `minimax/basic.py`.
-"""
+"""Write one two-sentence story with MiniMax."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.minimax import MiniMax
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=MiniMax(id="MiniMax-M3"), markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story.")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--no-stream", action="store_true", help="Wait for the complete story."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story.", stream=True)
+    from agno.models.minimax import MiniMax
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story."))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story.", stream=True))
+    agent = Agent(model=MiniMax(id="MiniMax-M3"))
+    prompt = "Write a two-sentence ghost story set in a closed railway station."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=not args.no_stream))
+    else:
+        agent.print_response(prompt, stream=not args.no_stream)

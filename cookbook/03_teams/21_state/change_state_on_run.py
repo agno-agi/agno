@@ -1,50 +1,35 @@
-"""
-Change State On Run
-===================
-
-Demonstrates per-run session state overrides for different users/sessions.
-"""
+"""Use the current session's name and age in team instructions."""
 
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    db=InMemoryDb(),
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[],
-    instructions="Users name is {user_name} and age is {age}",
-)
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
+def introduce(team: Team, user_id: str, name: str, age: int) -> None:
+    session_id = f"intro-{user_id}"
+    first = team.run(
+        "What is my name?",
+        user_id=user_id,
+        session_id=session_id,
+        session_state={"user_name": name, "age": age},
+    )
+    first.raise_for_status()
+    print(first.content)
+
+    # The second turn loads the values stored for this session.
+    second = team.run("How old am I?", user_id=user_id, session_id=session_id)
+    second.raise_for_status()
+    print(second.content)
+
+
 if __name__ == "__main__":
-    team.print_response(
-        "What is my name?",
-        session_id="user_1_session_1",
-        user_id="user_1",
-        session_state={"user_name": "John", "age": 30},
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[],
+        db=InMemoryDb(),
+        instructions="""\
+You are speaking to {user_name}, who is {age} years old.
+Answer the question using only this information.
+""",
     )
-
-    team.print_response(
-        "How old am I?",
-        session_id="user_1_session_1",
-        user_id="user_1",
-    )
-
-    team.print_response(
-        "What is my name?",
-        session_id="user_2_session_1",
-        user_id="user_2",
-        session_state={"user_name": "Jane", "age": 25},
-    )
-
-    team.print_response(
-        "How old am I?",
-        session_id="user_2_session_1",
-        user_id="user_2",
-    )
+    introduce(team, "user-1", "John", 30)
+    introduce(team, "user-2", "Jane", 25)

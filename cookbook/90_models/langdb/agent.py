@@ -1,32 +1,28 @@
-"""Run `uv pip install yfinance` to install dependencies."""
+"""Use a LangDB model to compare two quotes from Yahoo Finance."""
 
-from agno.agent import Agent, RunOutput  # noqa
+from argparse import ArgumentParser
+from os import environ
+
+from agno.agent import Agent
 from agno.models.langdb import LangDB
-from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=LangDB(id="gpt-5.6-luna"),
-    tools=[YFinanceTools()],
-    instructions=["Use tables where possible."],
-    markdown=True,
-)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("What is the stock price of NVDA and TSLA")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What is the stock price of NVDA and TSLA")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("What is the stock price of NVDA and TSLA", stream=True)
+    from agno.tools.yfinance import YFinanceTools
+
+    agent = Agent(
+        model=LangDB(id=environ["LANGDB_MODEL_ID"]),
+        tools=[YFinanceTools(include_tools=["get_current_stock_price"])],
+        instructions="""\
+Look up each ticker using the stock price tool.
+Show the ticker and quoted price in a table. Mark missing prices as unavailable.
+""",
+    )
+    agent.print_response(
+        "Compare the latest quotes for NVDA and TSLA.", stream=args.stream
+    )

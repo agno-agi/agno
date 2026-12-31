@@ -1,19 +1,14 @@
 # AgentOS showcase
 
-This lesson assembles the curriculum into one coherent AgentOS process. It
-serves a pgvector-backed Agno documentation assistant, a current web-and-finance
-researcher, and a finance Team while storing sessions, traces, knowledge, and
-evaluation results in PostgreSQL.
-
-The app always enables Bearer authentication with `OS_SECURITY_KEY` for
-protected REST requests. It also enables AgentOS tracing and runs one real
-`AccuracyEval` before the server starts.
+Serve a documentation assistant, a market researcher and a finance team on
+one AgentOS. Use the same PostgreSQL database for sessions, traces, knowledge
+and evaluations. Protected routes require the bearer token in `OS_SECURITY_KEY`.
 
 ## Files
 
 | File | What it teaches |
 |---|---|
-| `_agents.py` | Shared PostgreSQL storage, pgvector documentation knowledge, Agno Assist, and Sage. |
+| `_agents.py` | Creates Agno Assist, Sage and the pgvector knowledge base with the database supplied by the demo. |
 | `_teams.py` | A finance Team combining Sage with a focused market-data specialist. |
 | `demo.py` | One secured and traced AgentOS plus knowledge preparation and a stored accuracy evaluation. |
 
@@ -34,24 +29,33 @@ protected REST requests. It also enables AgentOS tracing and runs one real
 - Keep internet access available for the Agno documentation page, web search,
   and Yahoo Finance.
 
-Use a development key only for this local example:
-
-```bash
-export OS_SECURITY_KEY="replace-with-a-local-secret"
-```
+Use a dedicated development database. Set `SHOWCASE_DB_URL` to override
+the local database on port 5532. Starting the server opens the database and vector index.
+Model and tool requests can incur charges.
 
 ## Run
 
-From the repository root:
+From the repository root in your active environment, start the server and
+[check access](#authenticate-and-discover-the-app). This command also works
+when you already have an index and want to reuse it.
 
 ```bash
-.venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo
+python cookbook/05_agent_os/24_showcase/demo.py
 ```
 
-Set `SHOWCASE_PORT` when port 7777 is already in use; otherwise the app uses
-port 7777.
+Set `SHOWCASE_PORT` to change the default port of 7777. Stop with Ctrl+C.
 
-Startup performs three observable steps:
+## Prepare the documentation and run an evaluation
+
+On a fresh database, prepare the index before asking Agno Assist a question.
+Stop the previous server and run the command below. Every use of `--prepare`
+can incur embedding and model charges, even when the page is already indexed.
+
+```bash
+python cookbook/05_agent_os/24_showcase/demo.py --prepare
+```
+
+Before serving requests, the script performs three steps.
 
 1. Insert `https://docs.agno.com/agent-os/introduction.md` into the PostgreSQL
    content table and pgvector table, using `skip_if_exists=True` to avoid a
@@ -59,9 +63,6 @@ Startup performs three observable steps:
 2. Query pgvector and require at least one documentation match.
 3. Run `AgentOS Documentation Accuracy` with Agno Assist and a Claude judge,
    then store the result before serving port 7777 by default.
-
-The distinct Uvicorn module target is
-`cookbook.05_agent_os.24_showcase.demo:app`.
 
 ## Authenticate and discover the app
 

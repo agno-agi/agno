@@ -9,12 +9,32 @@ per-thread sessions, human-in-the-loop cards, and Super Agent Task results.
 ## Install
 
 ```bash
-pip install -U "agno[slack]"
+uv pip install -U "agno[os,slack,sqlite]" openai ddgs
 ```
 
 The `slack` extra installs `slack_bolt>=1.29` and `slack_sdk>=3.43`. Slack Bolt
 receives the requests: it checks the signature, answers URL verification, and
-hands each event to the interface. The demo environment installs both.
+hands each event to the interface. Use a dedicated test workspace and sample data.
+
+The bot posts real replies. Model calls can cost money, and messages,
+files or search queries can reach external providers. Use only public topics
+with the research tools. The SQLite examples keep sessions and tool results
+under `tmp/`. Start in a clean working directory and protect these files.
+
+## Try a follow-up
+
+For [basic.py](basic.py), use a test workspace and set `SLACK_TOKEN`,
+`SLACK_SIGNING_SECRET` and `OPENAI_API_KEY` in the server terminal.
+Starting the server connects to Slack. Messages can trigger paid model
+calls and send real replies. Session history uses `tmp/slack_basic.db`.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/basic.py
+```
+
+Send “My project is Cedar” in a direct message. Ask for the project name
+in the same thread, then compare a new thread. Stop with Ctrl+C. If using
+Uvicorn directly, start this example with `--factory`.
 
 ## Files
 
@@ -24,7 +44,7 @@ hands each event to the interface. The demo environment installs both.
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
-| `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
+| `slack_tools.py` | Channel history, threads, workspace search, and uploads with confirmation |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
 | `team.py` | A specialist support Team with workspace search |
 | `workflow.py` | A sequential research-then-writing Workflow |
@@ -149,18 +169,13 @@ export OPENAI_API_KEY="sk-..."
 `Slack(...)` raises `ValueError` when the token or the signing secret is
 missing, from the arguments or from these variables.
 
-### 7. Tunnel
+### 7. Route Slack requests
 
-Slack needs a public HTTPS URL. For local development:
-
-```bash
-ngrok http 7777
-# or
-cloudflared tunnel --url http://localhost:7777
-```
-
-Copy the public URL into the events and interactions request URLs. If the
-tunnel hostname changes, update both.
+Use a public HTTPS proxy that forwards only `POST /slack/events` and
+`POST /slack/interactions` to `127.0.0.1:7777`. For multiple apps, allow
+only the corresponding event and interaction paths in the table below.
+Keep the rest of AgentOS private. Start one example at a time, then save
+the callback URLs in Slack with the server running so verification can finish.
 
 ### 8. Run an Example
 
@@ -168,9 +183,14 @@ tunnel hostname changes, update both.
 .venvs/demo/bin/python cookbook/05_agent_os/17_slack/basic.py
 ```
 
-Open the app's Messages tab, DM it, or mention it in a channel. After the app
-switches to the agent view, reload Slack if the Messages tab still shows the old
-view.
+Send “My project is Cedar” by direct message and ask for the project name
+in the same thread. In a channel, try mentioning the bot and then sending
+an ordinary reply. To let it consider replies without another mention, try
+`thread_followups.py` with the channel history scope and event subscription.
+Each file's opening comment gives a request to try.
+
+When done, disable the test callbacks, close the proxy and press Ctrl+C.
+Stopping a script leaves its SQLite data on disk.
 
 ## Routes
 
@@ -252,6 +272,18 @@ Team runs both turns.
 
 ## Streaming and Stop
 
+Use a test Slack workspace and set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and
+`OPENAI_API_KEY`. The app posts real messages, searches the web and can incur
+model charges. Only forward the Slack callback paths to port 7777.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/streaming_ux.py
+```
+
+Select **Detailed report** to compare pip, uv and Poetry. Press Stop while
+the answer streams, then stop the server with Ctrl+C. Sessions persist in
+`tmp/slack_streaming.db`.
+
 Streaming is on by default. `streaming_ux.py` shows the controls:
 
 - `loading_messages` rotate in the status line while the run works. The agent
@@ -294,10 +326,29 @@ In Slack, open the person's profile, click the more (⋮) button and choose
 The example reads the token key and both member IDs from the environment:
 
 ```bash
-export JWT_VERIFICATION_KEY="..."
+export JWT_VERIFICATION_KEY="$(openssl rand -hex 32)"
 export SLACK_OPERATOR_ID="U..."
 export SLACK_APPROVER_ID="U..."
 ```
+
+Use different members for the operator and approver. Set the Slack and model
+credentials from step 6. From the repository root run one server.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/access_control.py
+```
+
+The module exposes an app factory. Importing it leaves the role store
+untouched. Starting the server calls `app()`, configures the billing role
+and opens `tmp/slack_access_control.db`. If you use Uvicorn directly, pass
+`--factory` and bind to loopback.
+
+In a test channel shared with the approver, mention the bot as the operator
+and ask to cancel C-42. Deny the request from the approver account.
+The sample subscription should stay active. Then message
+the app from an unmapped account and look for a private refusal. SQLite
+retains roles and runs after shutdown. The sample subscriptions reset when
+the app is created again.
 
 - **`approvers=`**: Slack member IDs (not emails) that may approve, deny, or stop
   any run. Without it, only the person who started the run can.
@@ -359,7 +410,48 @@ Slack(team=agent_os.manager, default_role="slack-member")
 
 ## Senders as Users in the User Directory
 
-`authorize_senders.py` runs each message as its sender's own user:
+### Try sender authorization
+
+Use a development workspace with the event and messaging scopes above, plus `users:read` and `users:read.email`. Set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and `OPENAI_API_KEY`. Set `JWT_VERIFICATION_KEY` to a private, randomly generated HS256 secret of at least 32 bytes in both terminals. Use this secret only for the local demo. Model requests can incur charges.
+
+```bash
+uv pip install -e "libs/agno[os,slack]" openai
+python cookbook/05_agent_os/17_slack/authorize_senders.py
+```
+
+Run these commands from the repository root in an active virtual environment. The server listens on port 7777 and stores roles and sessions in `tmp/slack_senders.db`. Expose only the required Slack routes. Send “What can you do?” from a new account and look for a private reply asking for platform access.
+
+As the local operator, use a second terminal to grant the platform role to **your own confirmed test email**. The request replaces the current role and persists across restarts. Keep admin tokens out of logs.
+
+```bash
+python - <<'PY'
+import os
+from urllib.parse import quote
+
+import httpx
+from agno.os.auth import create_dev_token
+
+email = "replace-with-your-confirmed-email"
+if "@" not in email:
+    raise SystemExit("Set email to your confirmed test address first.")
+
+token = create_dev_token(
+    "admin@example.com", secret=os.environ["JWT_VERIFICATION_KEY"], scopes=["agent_os:admin"]
+)
+response = httpx.post(
+    f"http://127.0.0.1:7777/authz/subjects/{quote(email, safe='')}/roles",
+    headers={"Authorization": f"Bearer {token}"},
+    json={"role": "platform"},
+    trust_env=False,
+)
+response.raise_for_status()
+print(response.json()["role"])
+PY
+```
+
+Repeat the message. To restore basic access, repeat the request with the role `member`. Stop the server with Ctrl+C.
+
+The sender's identity and permissions come from the directory.
 
 ```python
 member = Role("member", scopes=READ + RUN)
@@ -435,11 +527,19 @@ export ANALYST_SLACK_SIGNING_SECRET="..."
 | Research | `/research/events` | `/research/interactions` |
 | Analyst | `/analyst/events` | `/analyst/interactions` |
 
-Bot-authored messages are dropped by default. `respond_to_other_apps=True` opts
-one interface into messages from peer apps; its own messages are still dropped.
-`peer_agents.py` uses an asymmetric topology: the coordinator keeps
-`respond_to_other_apps=False`, and the researcher sets it to `True`. That allows
-one-way delegation without a ping-pong loop.
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/multiple_bots.py
+```
+
+Use different tokens and signing secrets for the two apps. Ask Research
+for sources, then send those notes to Analyst for a brief. The bots share
+`tmp/slack_multiple_bots.db` but use distinct thread sessions. Moving the
+notes between them is an explicit step.
+
+By default, a bot ignores messages from other apps. In [peer_agents.py](peer_agents.py),
+the researcher sets `respond_to_other_apps=True` so it can answer the coordinator.
+The coordinator ignores bot messages, so the researcher's reply ends the exchange.
+Both apps ignore their own messages.
 
 ```bash
 export COORDINATOR_SLACK_TOKEN="xoxb-..."
@@ -449,9 +549,23 @@ export RESEARCHER_SLACK_SIGNING_SECRET="..."
 export RESEARCHER_SLACK_USER_ID="U..."  # researcher bot user's member ID: its profile > Copy member ID
 ```
 
+Use a different bot token and signing secret for each app. The server stops
+if either value is shared. Set `OPENAI_API_KEY` and invite both apps into the same test channel.
+This demo posts messages to that channel thread and can make paid model
+requests and web searches. It stores sessions in `tmp/slack_peer_agents.db`.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/peer_agents.py
+```
+
 Configure the coordinator at `/coordinator/events` and
 `/coordinator/interactions`, and the researcher at `/researcher/events` and
-`/researcher/interactions`.
+`/researcher/interactions`. Forward only these signed callback paths.
+Mention the coordinator and ask it to delegate a comparison of pip and uv.
+Its `ask_researcher` tool gets the channel and thread from the Slack
+dependencies and mentions the configured bot. Without a Slack thread it
+returns a hint. Look for the researcher's reply in the same thread.
+Stop the server with Ctrl+C.
 
 ## Human-in-the-Loop
 
@@ -460,6 +574,21 @@ through `/slack/interactions`. The `hitl_*.py` files cover confirmation, user
 input, external execution, and a compound incident flow. A second click on a
 card that is already being submitted gets "Already submitted"; a card whose run
 is no longer paused gets "This approval is no longer active".
+
+Use a new sample for each run. The examples keep subscription and ticket
+changes in memory. Restarting resets those samples while SQLite keeps run
+history. In `hitl_user_input.py`, try a profile photo issue to open a new
+ticket, then ask about the existing empty-cart issue to exercise lookup.
+
+For `hitl_external_execution.py` and `hitl_incident_commander.py`, enter
+`api-gateway Running, worker Pending` as simulated output. No cluster is
+needed. Do not execute generated commands. Restarts are simulated.
+
+`slack_tools.py` uses a 5 MiB transfer limit for sample files. It returns
+downloaded content to the agent without a separate download folder.
+Uploads require confirmation. Review the channel and content before
+approving. A request to stay in the current channel is guidance to the
+model, so deny an unexpected destination.
 
 Team-level approval lives in
 [`05_human_in_the_loop/team_approval.py`](../05_human_in_the_loop/team_approval.py);
@@ -542,19 +671,27 @@ answer streams into the same thread. Two requirements:
 - AgentOS has a durable queue: `queue=QueueConfig(durable=True, db=db)`.
 
 `sandbox_review.py` runs this way. It needs the runtime image and Postgres from
-[`frameworks/sandbox`](../../frameworks/sandbox/README.md). Give the container
+[`06_coding_agents/06_sandbox`](../../06_coding_agents/06_sandbox/README.md). Give the container
 read-only repository access only.
 
 ## Super Agent
 
-`super_agent.py` serves AgentOS's built-in Super Agent (`agent_os.manager`). It
-is built inside AgentOS, so the interface is added after construction:
+[Run a sample investigation](super_agent.py) with the built-in Super Agent and a durable queue. Use a private test workspace. The bot can post real messages and the manager can incur model charges. Only the member named by `SLACK_OPERATOR_ID` is mapped to the operator. This restricts Slack senders. Keep the other HTTP routes private.
 
-```python
-agent_os = AgentOS(..., company=CompanyConfig(model=model), manager=OSManager(model=model))
-agent_os.interfaces.append(Slack(team=agent_os.manager))
-app = agent_os.get_app()
+Use a dedicated PostgreSQL database. Set `COMPANY_DB_URL` to its connection URL. Tasks, sessions and queue state persist under `slack_super_agent`. Set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET`, `OPENAI_API_KEY` and `SLACK_OPERATOR_ID` in the server terminal. Follow the Slack setup above and forward only the Slack endpoint to the listener on port 7777.
+
+```bash
+uv pip install -e 'libs/agno[os,postgres,slack]' openai
+python cookbook/05_agent_os/17_slack/super_agent.py
 ```
+
+Starting the server leaves sample creation to you. In a second terminal with the same `COMPANY_DB_URL`, prepare one investigation.
+
+```bash
+python cookbook/05_agent_os/17_slack/super_agent.py --prepare
+```
+
+This writes a ready Task to the default Project. It waits for an explicit start. Send the printed request to the bot and ask for progress in the same thread. The sample workflow waits 60 seconds before returning a fictional cause. Set `TASK_SECONDS` on the server to change the delay. Stop it with Ctrl+C.
 
 - When a Task will open a PR, **Start Task** approves the displayed revision,
   executor and repository. If the brief or attached context changes, Super Agent
@@ -633,7 +770,7 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
   unfinished then ends in Slack as an error, even if it finishes later.
 - **Approvals inside a Team member or a Workflow step.** A Claude Code or Codex
   member, or a workflow step, that asks for permission fails before the action
-  runs; see [`frameworks/human_in_the_loop`](../../frameworks/human_in_the_loop/README.md).
+  runs; see [`06_coding_agents/07_human_in_the_loop`](../../06_coding_agents/07_human_in_the_loop/README.md).
 - **An expired native approval card stays clickable after a crash.** After a
   crash, a native approval card whose request expired stays clickable until
   someone clicks it; the click freezes it and ends the run.
@@ -643,7 +780,7 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
 
 ## Test Scope
 
-`TEST_LOG.md` records the runs of each example against a real Slack workspace.
+`TEST_LOG.md` separates current offline checks from earlier workspace runs.
 On 2026-11-12 the client actions were also checked by hand, in the agent view
 and the assistant view: streaming with the status line, the thread title, a
 renamed title kept, a channel mention, prompts on the Messages tab and on new

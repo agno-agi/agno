@@ -38,6 +38,8 @@ accept `low`, `high`, and `max`.
 
 ## Structured output
 
+Run the [movie pitch example](structured_output.py) and look for six fields in the printed JSON. The agent asks for a mystery about a missing subway map. Try a different location and check the setting and ending.
+
 `output_schema` uses Sarvam's native `json_schema` support. Verified behavior:
 
 - `sarvam-105b`: use `reasoning_effort="none"`. With the default reasoning, a
@@ -71,10 +73,13 @@ Sign in at [dashboard.sarvam.ai](https://dashboard.sarvam.ai), create a Token
 Factory API key, and export it:
 
 ```shell
-export SARVAM_API_KEY=***
+export SARVAM_API_KEY="your-api-key"
+uv pip install -U agno openai
 ```
 
 ## Examples
+
+[Basic](basic.py) sends one prompt with reasoning disabled. Add `--stream`, `--async` or both to switch modes. [Reasoning](reasoning_agent.py) uses high effort for a river crossing. Check that the boat carries at most two people. [Tool use](tool_use.py) returns a fixed forecast for illustration. Model requests can incur charges.
 
 ```shell
 # Basic agent (sync, async, streaming)
