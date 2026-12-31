@@ -1,8 +1,7 @@
 """Unit tests for KnowledgeManagementTools and the knowledge REST routes it pairs with.
 
 Section 1 exercises the toolkit against a real Knowledge with a SQLite contents db and a
-local stub vector db - no network: the sitemap reader is replaced by patching the toolkit's
-_build_reader seam with a fake multi-page Reader.
+local stub vector db. Website fixtures live in test_website_ingestion.
 
 Section 2 exercises the router-level parent_id filter and the refresh route with a mocked
 Knowledge behind FastAPI's TestClient.
@@ -26,8 +25,6 @@ from agno.db.sqlite import SqliteDb
 from agno.knowledge.content import Content, ContentStatus
 from agno.knowledge.document import Document
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reader.base import Reader
-from agno.knowledge.types import ContentType
 from agno.run import RunContext
 from agno.tools.knowledge import KnowledgeManagementTools
 from agno.utils.string import generate_id
@@ -125,23 +122,6 @@ class StubVectorDb(VectorDb):
         return ["vector"]
 
 
-class TwoPageReader(Reader):
-    """Fake sitemap-style reader: yields one document per page, no network."""
-
-    @classmethod
-    def get_supported_content_types(cls) -> List[ContentType]:
-        return [ContentType.URL]
-
-    def read(self, obj: Any, name: Optional[str] = None, password: Optional[str] = None) -> List[Document]:
-        return [
-            Document(content="alpha page text", meta_data={"url": PAGE_A, "extractor": "test"}),
-            Document(content="beta page text", meta_data={"url": PAGE_B, "extractor": "test"}),
-        ]
-
-    async def async_read(self, obj: Any, name: Optional[str] = None, password: Optional[str] = None) -> List[Document]:
-        return self.read(obj, name=name, password=password)
-
-
 def _make_kb():
     db_file = os.path.join(tempfile.mkdtemp(), "contents.db")
     kb = Knowledge(name="t", vector_db=StubVectorDb(), contents_db=SqliteDb(db_file=db_file))
@@ -152,9 +132,8 @@ def _make_toolkit(kb: Knowledge, **kwargs) -> KnowledgeManagementTools:
     # Behaviour tests drive every tool, ingest_path included. The constructor defaults are
     # pinned by the registration tests instead.
     kwargs.setdefault("ingest_path", True)
-    toolkit = KnowledgeManagementTools(knowledge=kb, **kwargs)
-    toolkit._build_reader = lambda max_pages: TwoPageReader()  # type: ignore[method-assign]
-    return toolkit
+    kwargs.setdefault("ingest_text", True)
+    return KnowledgeManagementTools(knowledge=kb, **kwargs)
 
 
 def _ctx(user_id: Optional[str] = "alice") -> RunContext:
@@ -174,11 +153,22 @@ def _rows(db_file: str):
 # ---------------------------------------------------------------------------
 
 
-def test_registration_default_exposes_every_tool_but_ingest_path():
+def test_registration_defaults():
     kb, _ = _make_kb()
     toolkit = KnowledgeManagementTools(knowledge=kb)
 
-    expected = ["ingest_url", "ingest_text", "list_content", "ingest_status", "remove_content"]
+    expected = [
+        "list_knowledge_bases",
+        "get_knowledge_status",
+        "list_content",
+        "search_knowledge_base",
+        "discover_pages",
+        "ingest_url",
+        "ingest_pages",
+        "refresh_knowledge",
+        "refresh_content",
+        "remove_content",
+    ]
     assert list(toolkit.functions.keys()) == expected
     assert list(toolkit.async_functions.keys()) == expected
 
@@ -227,8 +217,24 @@ def test_ingest_flags_false_drop_the_write_tools():
     kb, _ = _make_kb()
     toolkit = KnowledgeManagementTools(knowledge=kb, ingest_url=False, ingest_text=False)
 
-    assert list(toolkit.functions.keys()) == ["list_content", "ingest_status", "remove_content"]
-    assert list(toolkit.async_functions.keys()) == ["list_content", "ingest_status", "remove_content"]
+    assert list(toolkit.functions.keys()) == [
+        "list_knowledge_bases",
+        "get_knowledge_status",
+        "list_content",
+        "search_knowledge_base",
+        "refresh_knowledge",
+        "refresh_content",
+        "remove_content",
+    ]
+    assert list(toolkit.async_functions.keys()) == [
+        "list_knowledge_bases",
+        "get_knowledge_status",
+        "list_content",
+        "search_knowledge_base",
+        "refresh_knowledge",
+        "refresh_content",
+        "remove_content",
+    ]
 
 
 def test_enable_flags_are_gone_and_fail_loudly():
@@ -251,82 +257,24 @@ def test_requires_knowledge():
 # ---------------------------------------------------------------------------
 
 
-def test_ingest_url_sync_reports_site_and_writes_rows():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["shared", "user"])
+async def test_multiple_collections_and_explicit_budgets(scope):
+    from agno.knowledge import IngestionReport
 
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-
-    assert report["ok"] is True
-    assert report["status"] == "completed"
-    assert report["pages"] == 2
-    assert report["failed"] == []
-    assert report["extractors"] == {"test": 2}
-    assert report["page_rows"] == 2
-    assert isinstance(report["seconds"], (int, float))
-
-    rows = _rows(db_file)
-    assert len(rows) == 3  # one site row + two page rows
-    assert report["site_id"] in {row[0] for row in rows}
-    site_row = kb.get_content_by_id(report["site_id"])
-    assert site_row is not None
-    assert site_row.name == "docs.example.com"
-
-
-def test_ingest_url_shared_scope_writes_owner_none_even_with_run_user():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb)  # scope defaults to "shared"
-
-    report = json.loads(toolkit.ingest_url(_ctx(user_id="alice"), SITE_URL))
-
-    assert report["ok"] is True
-    assert all(row[2] is None for row in _rows(db_file))
-    site_row = kb.get_content_by_id(report["site_id"])
-    assert site_row is not None and site_row.user_id is None
-
-
-def test_ingest_url_user_scope_writes_run_user_id():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb, scope="user")
-
-    report = json.loads(toolkit.ingest_url(_ctx(user_id="alice"), SITE_URL))
-
-    assert report["ok"] is True
-    rows = _rows(db_file)
-    assert len(rows) == 3
-    assert all(row[2] == "alice" for row in rows)
-    site_row = kb.get_content_by_id(report["site_id"], user_id="alice")
-    assert site_row is not None and site_row.user_id == "alice"
-
-
-def test_aingest_url_reports_site_and_writes_rows():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    report = json.loads(asyncio.run(toolkit.aingest_url(_ctx(), SITE_URL)))
-
-    assert report["ok"] is True
-    assert report["pages"] == 2
-    assert report["extractors"] == {"test": 2}
-    assert "seconds" in report
-    rows = _rows(db_file)
-    assert len(rows) == 3
-    assert report["site_id"] in {row[0] for row in rows}
-
-
-def test_aingest_url_user_scope_writes_run_user_id():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb, scope="user")
-
-    report = json.loads(asyncio.run(toolkit.aingest_url(_ctx(user_id="alice"), SITE_URL)))
-
-    assert report["ok"] is True
-    assert all(row[2] == "alice" for row in _rows(db_file))
-
-
-# ---------------------------------------------------------------------------
-# Toolkit: ingest_text
-# ---------------------------------------------------------------------------
+    first, _ = _make_kb()
+    second, _ = _make_kb()
+    tools = KnowledgeManagementTools([first, second], scope=scope, max_pages=2)
+    ids = [item["id"] for item in json.loads(tools.list_knowledge_bases(_ctx()))["knowledge_bases"]]
+    assert len(set(ids)) == 2
+    with patch.object(second, "aingest", return_value=IngestionReport()) as ingest:
+        assert not json.loads(tools.ingest_url(_ctx(), SITE_URL))["ok"]
+        assert not json.loads(tools.ingest_pages(_ctx(), [PAGE_A] * 3, ids[1]))["ok"]
+        ingest.assert_not_called()
+        assert json.loads(await tools.aingest_pages(_ctx(), [PAGE_A, PAGE_B], ids[1]))["ok"]
+        ingest.assert_awaited_once_with(
+            urls=[PAGE_A, PAGE_B], max_pages=2, user_id="alice" if scope == "user" else None
+        )
 
 
 def test_ingest_text_sync_lands_named_row():
@@ -374,108 +322,29 @@ def test_ingest_text_returned_id_matches_db_row():
 # ---------------------------------------------------------------------------
 
 
-def test_list_content_groups_pages_under_site():
+@pytest.mark.asyncio
+async def test_private_text_is_never_listed_searched_or_removed_by_shared_tools():
     kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-
-    listing = json.loads(toolkit.list_content(_ctx()))
-
-    assert listing["total_rows"] == 3
-    assert listing["other"] == []  # page rows are grouped away, never listed as other
-    assert len(listing["sites"]) == 1
-    site = listing["sites"][0]
-    assert site["site_id"] == report["site_id"]
-    assert site["name"] == "docs.example.com"
-    assert site["pages"] == 2
-    assert site["failed"] == 0
-    assert site["status"] == "completed"
+    private = _make_toolkit(kb, scope="user")
+    shared = _make_toolkit(kb)
+    ident = json.loads(private.ingest_text(_ctx(), "secret", "private text"))["id"]
+    kb.asearch = AsyncMock(return_value=[Document(content="secret", content_id=ident)])
+    assert "secret" not in await shared.asearch_knowledge_base(_ctx(), "query")
+    assert "secret" in private.search_knowledge_base(_ctx(), "query")
+    for tools, ctx in [(shared, _ctx()), (private, _ctx("bob"))]:
+        assert json.loads(await tools.alist_content(ctx))["total_rows"] == 0
+        assert not json.loads(tools.remove_content(ctx, ident))["ok"]
+    assert json.loads(await private.aremove_content(_ctx(), ident))["ok"]
 
 
-def test_list_content_host_filter():
+def test_pagination_and_collection_isolation():
     kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-    toolkit.ingest_url(_ctx(), SITE_URL)
-
-    match = json.loads(toolkit.list_content(_ctx(), host="docs.example.com"))
-    assert len(match["sites"]) == 1
-
-    miss = json.loads(toolkit.list_content(_ctx(), host="nope.example.org"))
-    assert miss["sites"] == []
-
-
-def test_alist_content_groups_pages_under_site():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-    toolkit.ingest_url(_ctx(), SITE_URL)
-
-    listing = json.loads(asyncio.run(toolkit.alist_content(_ctx())))
-
-    assert listing["total_rows"] == 3
-    assert len(listing["sites"]) == 1
-    assert listing["sites"][0]["pages"] == 2
-
-
-# ---------------------------------------------------------------------------
-# Toolkit: ingest_status
-# ---------------------------------------------------------------------------
-
-
-def test_ingest_status_reports_site():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-
-    status = json.loads(toolkit.ingest_status(_ctx(), report["site_id"]))
-
-    assert status["ok"] is True
-    assert status["site_id"] == report["site_id"]
-    assert status["status"] == "completed"
-    assert status["status_message"] == "2 of 2 pages loaded"
-    assert status["pages"] == 2
-    assert status["failed"] == []
-    assert status["extractors"] == {"test": 2}
-
-
-def test_ingest_status_unknown_id_returns_error_envelope():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    status = json.loads(toolkit.ingest_status(_ctx(), "no-such-id"))
-    assert status == {"ok": False, "error": "content no-such-id not found"}
-
-    astatus = json.loads(asyncio.run(toolkit.aingest_status(_ctx(), "no-such-id")))
-    assert astatus == {"ok": False, "error": "content no-such-id not found"}
-
-
-# ---------------------------------------------------------------------------
-# Toolkit: remove_content
-# ---------------------------------------------------------------------------
-
-
-def test_remove_content_deletes_site_and_children():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb)
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-    assert len(_rows(db_file)) == 3
-
-    removed = json.loads(toolkit.remove_content(_ctx(), report["site_id"]))
-
-    assert removed["ok"] is True
-    assert removed["removed"] == report["site_id"]
-    assert removed["name"] == "docs.example.com"
-    assert _rows(db_file) == []
-
-
-def test_aremove_content_deletes_site_and_children():
-    kb, db_file = _make_kb()
-    toolkit = _make_toolkit(kb)
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-
-    removed = json.loads(asyncio.run(toolkit.aremove_content(_ctx(), report["site_id"])))
-
-    assert removed["ok"] is True
-    assert _rows(db_file) == []
+    tools = _make_toolkit(kb)
+    ids = {json.loads(tools.ingest_text(_ctx(), name, name))["id"] for name in ["first", "second"]}
+    assert {json.loads(tools.list_content(_ctx(), page=i, limit=1))["content"][0]["id"] for i in (1, 2)} == ids
+    other = _make_toolkit(Knowledge(db=kb.db, name="other", vector_db=kb.vector_db))
+    assert not json.loads(other.remove_content(_ctx(), next(iter(ids))))["ok"]
+    assert json.loads(tools.list_content(_ctx()))["total_rows"] == 2
 
 
 def test_remove_content_unknown_id_returns_error_envelope():
@@ -483,10 +352,10 @@ def test_remove_content_unknown_id_returns_error_envelope():
     toolkit = _make_toolkit(kb)
 
     removed = json.loads(toolkit.remove_content(_ctx(), "no-such-id"))
-    assert removed == {"ok": False, "error": "content no-such-id not found"}
+    assert removed == {"ok": False, "error": "Content not found or not owned, not removed"}
 
     aremoved = json.loads(asyncio.run(toolkit.aremove_content(_ctx(), "no-such-id")))
-    assert aremoved == {"ok": False, "error": "content no-such-id not found"}
+    assert aremoved == {"ok": False, "error": "Content not found or not owned, not removed"}
 
 
 # ---------------------------------------------------------------------------
@@ -494,82 +363,19 @@ def test_remove_content_unknown_id_returns_error_envelope():
 # ---------------------------------------------------------------------------
 
 
-def test_list_content_error_returns_envelope():
+@pytest.mark.parametrize(
+    "operation,method,args",
+    [
+        ("ingest_url", "aingest", [SITE_URL]),
+        ("list_content", "_owned_contents", []),
+        ("ingest_text", "ainsert", ["name", "body"]),
+    ],
+)
+def test_errors_do_not_leak_provider_details(operation, method, args):
     kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    def boom(**kwargs):
-        raise RuntimeError("db exploded")
-
-    kb.get_content = boom  # type: ignore[method-assign]
-    result = json.loads(toolkit.list_content(_ctx()))
-    assert result == {"ok": False, "error": "db exploded"}
-
-
-def test_alist_content_error_returns_envelope():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    async def aboom(**kwargs):
-        raise RuntimeError("db exploded")
-
-    kb.aget_content = aboom  # type: ignore[method-assign]
-    result = json.loads(asyncio.run(toolkit.alist_content(_ctx())))
-    assert result == {"ok": False, "error": "db exploded"}
-
-
-def test_ingest_url_error_returns_envelope():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    def boom(**kwargs):
-        raise RuntimeError("reader blew up")
-
-    kb.insert = boom  # type: ignore[method-assign]
-    result = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-    assert result == {"ok": False, "error": "reader blew up"}
-
-
-def test_ingest_text_error_returns_envelope():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    def boom(**kwargs):
-        raise RuntimeError("insert failed")
-
-    kb.insert = boom  # type: ignore[method-assign]
-    result = json.loads(toolkit.ingest_text(_ctx(), name="mydoc", text="hello"))
-    assert result == {"ok": False, "error": "insert failed"}
-
-
-def test_ingest_status_error_returns_envelope():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("lookup failed")
-
-    kb.get_content_by_id = boom  # type: ignore[method-assign]
-    result = json.loads(toolkit.ingest_status(_ctx(), "some-id"))
-    assert result == {"ok": False, "error": "lookup failed"}
-
-
-def test_remove_content_error_returns_envelope():
-    kb, _ = _make_kb()
-    toolkit = _make_toolkit(kb)
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("delete failed")
-
-    kb.remove_content_by_id = boom  # type: ignore[method-assign]
-    result = json.loads(toolkit.remove_content(_ctx(), report["site_id"]))
-    assert result == {"ok": False, "error": "delete failed"}
-
-
-# ===========================================================================
-# REST routes: parent_id filter and refresh
-# ===========================================================================
+    with patch.object(kb, method, side_effect=RuntimeError("private provider details")):
+        result = getattr(_make_toolkit(kb), operation)(_ctx(), *args)
+    assert not json.loads(result)["ok"] and "private provider details" not in result
 
 
 def _mock_router_knowledge() -> MagicMock:
@@ -840,10 +646,10 @@ def test_toolkit_rejects_vector_only_knowledge():
 def test_remove_content_reports_vector_store_failure():
     kb, _ = _make_kb()
     toolkit = _make_toolkit(kb)
-    report = json.loads(toolkit.ingest_url(_ctx(), SITE_URL))
+    report = json.loads(toolkit.ingest_text(_ctx(), "doc", "text"))
 
     kb.vector_db.delete_by_content_id = lambda content_id, user_id=None: False
-    result = json.loads(toolkit.remove_content(_ctx(), report["site_id"]))
+    result = json.loads(toolkit.remove_content(_ctx(), report["id"]))
 
     assert result["ok"] is False
     assert "vector store failed" in result["error"]
@@ -1022,7 +828,6 @@ def test_ingest_path_missing_path_returns_error_envelope():
     kb, db_file = _make_kb()
     toolkit = _make_toolkit(kb)
     missing = os.path.join(tempfile.mkdtemp(), "gone")
-    predicted = toolkit._predict_path_row_id(missing, None)
 
     def rows_or_empty():
         try:
@@ -1038,7 +843,6 @@ def test_ingest_path_missing_path_returns_error_envelope():
     areport = json.loads(asyncio.run(toolkit.aingest_path(_ctx(), missing)))
     assert areport == {"ok": False, "error": f"path does not exist: {missing}"}
     assert rows_or_empty() == []
-    assert predicted  # id prediction stays stable for callers that stored it
 
 
 def test_ingest_path_error_returns_envelope():
@@ -1048,10 +852,10 @@ def test_ingest_path_error_returns_envelope():
     def boom(**kwargs):
         raise RuntimeError("disk exploded")
 
-    kb.insert = boom  # type: ignore[method-assign]
+    kb.ainsert = boom  # type: ignore[method-assign]
     real_dir = tempfile.mkdtemp()
     result = json.loads(toolkit.ingest_path(_ctx(), real_dir))
-    assert result == {"ok": False, "error": "disk exploded"}
+    assert result == {"ok": False, "error": "ingest_path failed (RuntimeError)"}
 
 
 def test_list_content_groups_folder_like_site():
@@ -1063,14 +867,7 @@ def test_list_content_groups_folder_like_site():
     listing = json.loads(toolkit.list_content(_ctx()))
 
     assert listing["total_rows"] == 3
-    assert listing["other"] == []  # file rows are grouped away, never listed as other
-    assert len(listing["sites"]) == 1
-    site = listing["sites"][0]
-    assert site["site_id"] == report["site_id"]
-    assert site["name"] == os.path.basename(folder)
-    assert site["pages"] == 2
-    assert site["failed"] == 0
-    assert site["status"] == "completed"
+    assert report["site_id"] in {item["id"] for item in listing["content"]}
 
 
 class TestRefreshByPathRoute:
@@ -1126,3 +923,38 @@ class TestRefreshByPathRoute:
         assert response.status_code == 400
         assert "re-ingest the path" in response.json()["detail"]
         process_content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_managed_and_ordinary_capabilities_do_not_cross():
+    from agno.db.postgres import PostgresDb
+    from agno.knowledge import DocsKnowledge, WebsiteKnowledge
+    from agno.knowledge.page import SyncReport
+    from agno.os.authz.provider import AuthorizationContext
+    from agno.os.authz.scope_provider import ScopeAuthorizationProvider
+    from agno.run.authorization import RunAuthorization
+
+    db = PostgresDb(db_url="postgresql+psycopg://localhost/offline")
+    docs = DocsKnowledge(db=db, name="Docs", url="https://docs.example.com")
+    website = WebsiteKnowledge(db=db, name="Website", url="https://example.com")
+    managed = KnowledgeManagementTools([docs, website])
+    assert "read_page" in managed.functions
+    assert {"ingest_url", "remove_content"}.isdisjoint(managed.functions)
+    ordinary, _ = _make_kb()
+    mixed = KnowledgeManagementTools([docs, website, ordinary])
+    ctx = _ctx()
+    targets = json.loads(mixed.list_knowledge_bases(ctx))["knowledge_bases"]
+    docs_id = targets[0]["id"]
+    assert not json.loads(mixed.ingest_url(ctx, SITE_URL, knowledge_id=docs_id))["ok"]
+    assert not json.loads(mixed.read_page(ctx, "/a", knowledge_id=targets[2]["id"]))["ok"]
+    with patch.object(docs, "arefresh", return_value=SyncReport(status="completed")) as refresh:
+        assert json.loads(await mixed.arefresh_content(ctx, ["/a.md"], docs_id))["ok"]
+        refresh.assert_awaited_once_with(paths=["/a.md"])
+    ctx.authorization = RunAuthorization(
+        ScopeAuthorizationProvider(), AuthorizationContext(principal_id="alice", scopes=["knowledge:read"])
+    )
+    assert json.loads(mixed.list_knowledge_bases(ctx))["ok"]
+    with pytest.raises(PermissionError):
+        await mixed.arefresh_knowledge(ctx, docs_id)
+    with pytest.raises(PermissionError):
+        mixed.remove_content(ctx, "row", targets[2]["id"])

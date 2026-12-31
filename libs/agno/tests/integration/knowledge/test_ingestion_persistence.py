@@ -110,7 +110,7 @@ def _run(stage, schema):
 
         model = ToolModel(id="local", name="local", provider="test")
         agent = Agent(id="docs", name="Knowledge Agent", db=db, knowledge=knowledge, model=model, telemetry=False)
-        tools = KnowledgeManagementTools(knowledge=knowledge, intelligent=True, max_pages=1)
+        tools = KnowledgeManagementTools(knowledge=knowledge, max_pages=1)
         server = AgentOS(
             db=db, agents=[agent], manager=OSManager(model=model, tools=[tools], access_docs=False), telemetry=False
         )

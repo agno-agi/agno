@@ -3,8 +3,7 @@ Knowledge Management Tools
 ==========================
 
 An operator agent that manages a knowledge base by chat: ingest a
-website page by page, list what is loaded grouped by site, check a
-site's status, and remove content.
+selection of website pages, inspect coverage and refresh content.
 
 This is the write side of knowledge. Hand it to a builder or operator
 agent; end-user-facing agents get search only (search_knowledge=True).
@@ -13,7 +12,7 @@ remove_content requires confirmation by default.
 Requirements:
 - Qdrant running locally: ./cookbook/scripts/run_qdrant.sh
 - OPENAI_API_KEY
-- (optional) PARALLEL_API_KEY for higher-quality page extraction
+
 """
 
 import asyncio
@@ -30,8 +29,9 @@ from agno.vectordb.qdrant import Qdrant
 # Create Knowledge
 # ---------------------------------------------------------------------------
 knowledge = Knowledge(
+    db=SqliteDb(db_file="tmp/knowledge_contents.db"),
     name="Product Docs",
-    contents_db=SqliteDb(db_file="tmp/knowledge_contents.db"),
+    allowed_hosts=["docs.agno.com"],
     vector_db=Qdrant(
         collection="product-docs",
         url="http://localhost:6333",
@@ -45,11 +45,7 @@ knowledge = Knowledge(
 operator = Agent(
     name="Knowledge Operator",
     model=OpenAIResponses(id="gpt-5.6-luna"),
-    # ingest_path reads any path the server process can read, so it is off by default.
-    # Turn it on only where the operator is trusted with the machine's filesystem.
-    tools=[
-        KnowledgeManagementTools(knowledge=knowledge, max_pages=25, ingest_path=True)
-    ],
+    tools=[KnowledgeManagementTools(knowledge=knowledge, max_pages=5)],
     markdown=True,
 )
 
@@ -61,8 +57,6 @@ async def main() -> None:
     await operator.aprint_response(
         "Load https://docs.agno.com into the knowledge base."
     )
-    # Folders work the same way: one row per file, refreshed by content digest
-    # await operator.aprint_response("Load the folder ./product-docs into the knowledge base.")
     await operator.aprint_response("What do we have loaded now?")
 
 
