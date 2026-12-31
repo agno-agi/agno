@@ -27,6 +27,7 @@ _PROVIDERS: Dict[str, Tuple[str, str, str, str]] = {
         "AzureOpenAIResponses",
         "azure",
     ),
+    "bettertoken": ("agno.models.bettertoken", "BetterToken", "BetterToken", "bettertoken"),
     "cerebras": ("agno.models.cerebras", "Cerebras", "Cerebras", "cerebras"),
     "cerebras-openai": ("agno.models.cerebras", "CerebrasOpenAI", "CerebrasOpenAI", "cerebrasopenai"),
     "cohere": ("agno.models.cohere", "Cohere", "cohere", "cohere"),
