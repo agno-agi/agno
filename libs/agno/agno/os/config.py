@@ -269,12 +269,13 @@ class MCPConfig(BaseModel):
     # FastMCP settings (including FASTMCP_STATELESS_HTTP) in control.
     stateless: bool = False
 
-    # Ask the client's user to resolve a paused agent or team run through MCP elicitation, when the
-    # client supports it: a yes or no for a tool call, or a form for user input. A team asks about
-    # its members' pauses too. False returns the paused result for continue_run, as before.
+    # Ask the client's user to resolve a paused agent, team or workflow run through MCP elicitation, when
+    # the client supports it: a yes or no for a tool call or a step, or a form for user input. A team asks
+    # about its members' pauses too, and a workflow about its steps and the agents and teams inside them.
+    # False returns the paused result for continue_run, as before.
     elicit_on_pause: bool = True
 
-    # Run an agent or team as an MCP task when a 2026-07-28 client asks: the call returns a task id at once,
+    # Run an agent, team or workflow as an MCP task when a 2026-07-28 client asks: the call returns a task id at once,
     # and the client polls tasks/get and can tasks/cancel. The run is a background run, on the
     # durable queue when one is configured, and needs a database so any worker can report on it.
     # Only QueueConfig(durable=True) makes a task survive a restart: without it the run lives in the

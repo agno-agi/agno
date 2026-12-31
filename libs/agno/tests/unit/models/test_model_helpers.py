@@ -21,7 +21,7 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key-for-testing")
 from agno.exceptions import AgentRunException
 from agno.media import Audio
 from agno.models.base import _handle_agent_exception
-from agno.models.message import Message
+from agno.models.message import Citations, Message, UrlCitation
 from agno.models.openai.chat import OpenAIChat
 from agno.models.openai.like import OpenAILike
 from agno.models.response import ModelResponse
@@ -246,6 +246,25 @@ class TestModelCaching:
         cached = model._get_cached_model_response("test_key")
         assert cached is not None
         assert cached["result"]["content"] == "cached response"
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_cache_preserves_citations(self, model, tmp_path, stream):
+        model.cache_dir = str(tmp_path)
+        citations = Citations(urls=[UrlCitation(url="https://example.org", title="Example")])
+        response = ModelResponse(content="Answer", citations=citations)
+
+        if stream:
+            model._save_streaming_responses_to_cache("key", [response])
+        else:
+            model._save_model_response_to_cache("key", response)
+
+        cached = model._get_cached_model_response("key")
+        assert cached is not None
+        if stream:
+            restored = next(model._streaming_responses_from_cache(cached["streaming_responses"]))
+        else:
+            restored = model._model_response_from_cache(cached)
+        assert restored.citations == citations
 
     def test_cache_returns_none_when_missing(self, tmp_path):
         """Non-existent cache key returns None."""

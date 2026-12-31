@@ -3393,6 +3393,24 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
                 req.tool_execution = updated_tools_map[req.tool_execution.tool_call_id]
 
 
+def _restore_approval_fields(run_response: RunOutput, session: Any, run_id: str) -> None:
+    """The approval a paused call needs is the stored run's own: a caller's run object cannot drop it."""
+    stored_run = next((run for run in getattr(session, "runs", None) or [] if run.run_id == run_id), None)
+    if stored_run is None or stored_run is run_response:
+        return
+    stored = {
+        tool.tool_call_id: tool
+        for tool in getattr(stored_run, "tools", None) or []
+        if tool.result is None and tool.is_paused
+    }
+    held = [req.tool_execution for req in run_response.requirements or [] if req.tool_execution is not None]
+    for tool in [*(run_response.tools or []), *held]:
+        original = stored.get(tool.tool_call_id)
+        if original is not None:
+            tool.approval_type = original.approval_type
+            tool.approval_id = original.approval_id
+
+
 def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
     """Set the continue requirements on the run and merge their tool executions into run_response.tools.
 
@@ -3412,10 +3430,13 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        # The toolkit and a pause's resume record and marker are the run's own, not a client decision
+        # The toolkit, the approval a call needs and a pause's resume record and marker are the run's own,
+        # not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
+                updated_tools_map[tool.tool_call_id].approval_type = tool.approval_type
+                updated_tools_map[tool.tool_call_id].approval_id = tool.approval_id
                 updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
                 updated_tools_map[tool.tool_call_id].pause_source = tool.pause_source
         run_response.tools = [
@@ -3697,6 +3718,7 @@ def continue_run_dispatch(
             fork = True
         # If regenerated_from lineage applies, record it before truncating.
         original_run_id_for_lineage = run_response.run_id if regenerate else None
+        approval_run_id = run_response.run_id
         run_response = _apply_continue_modifiers(run_response, fork, continue_index)
         if regenerate and original_run_id_for_lineage:
             run_response.regenerated_from = original_run_id_for_lineage
@@ -3704,6 +3726,12 @@ def continue_run_dispatch(
                 # Mark the original run as REGENERATED so history builders skip it.
                 _mark_run_regenerated(agent, agent_session, original_run_id_for_lineage)
         input_messages = run_response.messages or []
+        if approval_run_id is not None:
+            from agno.run.approval import apply_approval_rejections
+
+            # A call whose approval was rejected is refused on the caller's run object too
+            _restore_approval_fields(run_response, agent_session, approval_run_id)
+            apply_approval_rejections(agent.db, approval_run_id, run_response)
     elif run_id is not None:
         # The run is continued from a run_id.
         run_response = cast(Optional[RunOutput], _stored_run)
@@ -3766,6 +3794,10 @@ def continue_run_dispatch(
         # If we have requirements, get the updated tools and set them in the run_response
         if requirements is not None:
             _apply_requirement_tools(run_response, requirements)
+            from agno.run.approval import apply_approval_rejections
+
+            # A call whose approval was rejected is refused, whatever the client sent
+            apply_approval_rejections(agent.db, run_id, run_response)
 
         else:
             # No tools / requirements in the body. Two cases:
@@ -5109,12 +5141,19 @@ async def _acontinue_run(
                     if not fork and run_response.status == RunStatus.completed:
                         fork = True
                     original_run_id_for_lineage = run_response.run_id if regenerate else None
+                    approval_run_id = run_response.run_id
                     run_response = _apply_continue_modifiers(run_response, fork, continue_index)
                     if regenerate and original_run_id_for_lineage:
                         run_response.regenerated_from = original_run_id_for_lineage
                         if replace_original is not False and run_response.forked_from_run_id:
                             await _amark_run_regenerated(agent, agent_session, original_run_id_for_lineage)
                     input_messages = run_response.messages or []
+                    if approval_run_id is not None:
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused on the caller's run object too
+                        _restore_approval_fields(run_response, agent_session, approval_run_id)
+                        await aapply_approval_rejections(agent.db, approval_run_id, run_response)
                 elif run_id is not None:
                     # The run is continued from a run_id.
                     run_response = cast(Optional[RunOutput], dependency_run)
@@ -5170,6 +5209,10 @@ async def _acontinue_run(
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
                         _apply_requirement_tools(run_response, requirements)
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused, whatever the client sent
+                        await aapply_approval_rejections(agent.db, run_id, run_response)
 
                     else:
                         # No tools / requirements in the body. Two cases:
@@ -5673,12 +5716,19 @@ async def _acontinue_run_stream(
                     if not fork and run_response.status == RunStatus.completed:
                         fork = True
                     original_run_id_for_lineage = run_response.run_id if regenerate else None
+                    approval_run_id = run_response.run_id
                     run_response = _apply_continue_modifiers(run_response, fork, continue_index)
                     if regenerate and original_run_id_for_lineage:
                         run_response.regenerated_from = original_run_id_for_lineage
                         if replace_original is not False and run_response.forked_from_run_id:
                             await _amark_run_regenerated(agent, agent_session, original_run_id_for_lineage)
                     input_messages = run_response.messages or []
+                    if approval_run_id is not None:
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused on the caller's run object too
+                        _restore_approval_fields(run_response, agent_session, approval_run_id)
+                        await aapply_approval_rejections(agent.db, approval_run_id, run_response)
 
                 elif run_id is not None:
                     # The run is continued from a run_id.
@@ -5735,6 +5785,10 @@ async def _acontinue_run_stream(
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
                         _apply_requirement_tools(run_response, requirements)
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused, whatever the client sent
+                        await aapply_approval_rejections(agent.db, run_id, run_response)
 
                     else:
                         # No tools / requirements in the body. Two cases:
