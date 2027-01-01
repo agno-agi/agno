@@ -25,7 +25,7 @@ def test_tool_call_requires_user_input():
     assert response.tools is not None
     assert response.tools[0].requires_user_input
     assert response.tools[0].tool_name == "get_the_weather"
-    assert response.tools[0].tool_args == {"city": "Tokyo"}
+    assert response.tools[0].tool_args == {}  # bare requires_user_input: every field is user-only, model values are dropped
     assert response.tools[0].user_input_schema is not None
 
     # Provide user input
@@ -89,7 +89,7 @@ def test_tool_call_requires_user_input_stream(shared_db):
             assert response.tools is not None
             assert response.tools[0].requires_user_input
             assert response.tools[0].tool_name == "get_the_weather"
-            assert response.tools[0].tool_args == {"city": "Tokyo"}
+            assert response.tools[0].tool_args == {}  # bare requires_user_input: every field is user-only, model values are dropped
             assert response.tools[0].user_input_schema is not None
 
             # Provide user input
@@ -125,7 +125,7 @@ async def test_tool_call_requires_user_input_async(shared_db):
     assert response.tools is not None
     assert response.tools[0].requires_user_input
     assert response.tools[0].tool_name == "get_the_weather"
-    assert response.tools[0].tool_args == {"city": "Tokyo"}
+    assert response.tools[0].tool_args == {}  # bare requires_user_input: every field is user-only, model values are dropped
 
     # Provide user input
     for tool_response in response.tools:
@@ -160,7 +160,7 @@ async def test_tool_call_requires_user_input_stream_async(shared_db):
             assert response.tools is not None
             assert response.tools[0].requires_user_input
             assert response.tools[0].tool_name == "get_the_weather"
-            assert response.tools[0].tool_args == {"city": "Tokyo"}
+            assert response.tools[0].tool_args == {}  # bare requires_user_input: every field is user-only, model values are dropped
             assert response.tools[0].user_input_schema is not None
 
             # Provide user input
@@ -195,7 +195,7 @@ def test_tool_call_requires_user_input_continue_with_run_id(shared_db):
     assert response.tools is not None
     assert response.tools[0].requires_user_input
     assert response.tools[0].tool_name == "get_the_weather"
-    assert response.tools[0].tool_args == {"city": "Tokyo"}
+    assert response.tools[0].tool_args == {}  # bare requires_user_input: every field is user-only, model values are dropped
 
     # Provide user input
     assert response.tools[0].user_input_schema is not None
@@ -239,7 +239,7 @@ def test_tool_call_multiple_requires_user_input():
         if _t.requires_user_input:
             tool_found = True
             assert _t.tool_name == "get_the_weather"
-            assert _t.tool_args == {"city": "Tokyo"}
+            assert _t.tool_args == {}  # bare requires_user_input: every field is user-only, model values are dropped
             assert _t.user_input_schema is not None
             _t.user_input_schema[0].value = "Tokyo"
 
