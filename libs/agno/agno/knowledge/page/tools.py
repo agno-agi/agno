@@ -320,3 +320,50 @@ def page_search_tool(
     function.title = title
     function.annotations = dict(READ_ONLY)
     return function
+
+
+def page_read_tool(
+    knowledge: Knowledge, *, tool_name: str, title: Optional[str], description: Optional[str]
+) -> Toolkit:
+    from agno.fs.errors import InvalidPathError
+    from agno.knowledge.page.context import _record_revisions
+    from agno.knowledge.page.search import to_page_path, to_site_path
+    from agno.knowledge.page.types import PageRead
+
+    if not tool_name.strip():
+        raise ValueError("Use a nonempty tool name")
+
+    def present(page: PageRead, run_context: Any) -> ToolResult:
+        path = to_site_path(page.path)
+        _record_revisions(run_context, iter([(path, page.revision)]))
+        result = page.model_copy(update={"path": path})
+        return ToolResult(content=result.model_dump_json(), structured_content=result.model_dump())
+
+    def read_page(
+        path: str, revision: Optional[str] = None, offset: int = 0, max_chars: int = 12000, *, run_context: Any = None
+    ) -> ToolResult:
+        """Read a published page using the path and optional revision from search.
+        Continue with next_offset and the same revision. Request 1 to 24000 characters.
+        If the page changed, search again.
+        """
+        try:
+            page = knowledge.read_page(to_page_path(path), revision=revision, offset=offset, max_chars=max_chars)
+            return present(page, run_context)
+        except (PageError, ValueError, InvalidPathError) as exc:
+            return ToolResult(content=tool_error(exc), is_error=True)
+
+    async def aread_page(
+        path: str, revision: Optional[str] = None, offset: int = 0, max_chars: int = 12000, *, run_context: Any = None
+    ) -> ToolResult:
+        try:
+            page = await knowledge.aread_page(to_page_path(path), revision=revision, offset=offset, max_chars=max_chars)
+            return present(page, run_context)
+        except (PageError, ValueError, InvalidPathError) as exc:
+            return ToolResult(content=tool_error(exc), is_error=True)
+
+    toolkit = _read_only_toolkit(
+        read_page, aread_page, tool_name=tool_name, title=title, description=description or read_page.__doc__
+    )
+    for function in (toolkit.functions[tool_name], toolkit.async_functions[tool_name]):
+        function.output_schema = PageRead
+    return toolkit

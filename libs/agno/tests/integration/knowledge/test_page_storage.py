@@ -4122,3 +4122,533 @@ def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
     finally:
         docs._pages().engine.dispose()
         db.db_engine.dispose()
+
+
+@pytest.fixture
+def website_site(engine, monkeypatch):
+    import httpx
+
+    from agno.knowledge import WebsiteKnowledge
+    from agno.knowledge.reader.utils import public_fetch
+
+    monkeypatch.setattr(PageSource, "retry_base_seconds", 0)
+    db = PostgresDb(db_engine=engine, db_schema="website_" + uuid4().hex[:10])
+    url = "https://www.example.org"
+    site = {
+        "/": "<main>Home</main>",
+        "/llms.txt": "- [Start](/start.md)\n- [Prices](/pricing.md)",
+        "/sitemap.xml": "<urlset><url><loc>/pricing</loc></url></urlset>",
+        "/pricing.md": "# Pricing\n\nThe service costs five credits.",
+        "/start.md": "# Setup\n\nInstallation instructions.",
+    }
+
+    async def fetch(target, max_bytes, **kwargs):
+        assert target.startswith(url + "/")
+        path = target[len(url) :]
+        body = site.get(path, 404)
+        if isinstance(body, tuple):
+            status, location = body
+            if status == 200:
+                return target, b"<rss/>", location
+            destination = url + location if location.startswith("/") else None
+            raise public_fetch.PublicRedirectError("Moved", target=destination, permanent=status in (301, 308))
+        if isinstance(body, int):
+            httpx.Response(body, request=httpx.Request("GET", target)).raise_for_status()
+        return target, body.encode(), "text/html" if path == "/" else "text/plain"
+
+    monkeypatch.setattr(public_fetch, "_fetch", fetch)
+    return WebsiteKnowledge(db=db, url=url, embedder=RecordingEmbedder()), site
+
+
+@pytest.mark.asyncio
+async def test_website_refresh_search_context_and_read(website_site):
+    import json
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.run.agent import RunInput
+
+    website, site = website_site
+    website.setup()
+    await website.asetup()
+    counts = []
+    report = await website.arefresh(validate_discovery=lambda n, old: counts.append((n, old)))
+    assert report.updated == 3 and counts == [(3, 0)]
+    calls = website.vector_db.embedder.calls
+    assert len(calls) == 3
+    assert website.refresh().status == "unchanged" and len(calls) == 3
+    assert list(website.stream_refresh(reindex=True))[-1].updated == 3 and len(calls) == 6
+    assert [event async for event in website.astream_refresh()][-1].status == "unchanged"
+    assert len(calls) == 6
+
+    search = website.search_tool(name="search_website")
+    read = await website.aread_tool()
+    query = "Installation"
+    hit = search.invoke(query=query).structured_content["results"][0]
+    assert hit["path"] == "/start.md" and hit["url"] == website.url + "/start.md"
+    assert hit == (await search.ainvoke(query=query)).structured_content["results"][0]
+    args = dict(path=hit["path"], revision=hit["revision"])
+    first = read.invoke(**args, max_chars=5).structured_content
+    rest = (await read.ainvoke(**args, offset=first["next_offset"])).structured_content
+    assert first["path"] == rest["path"] == "/start.md"
+    assert first["text"] + rest["text"] == site["/start.md"]
+    assert rest["next_offset"] is None
+    assert website.read_page("/pricing").url == website.url + "/pricing"
+
+    context = website.context(include_previous_query=True)
+    evidence = context(RunInput(input_content=query))
+    assert site["/start.md"] in evidence and 'path="/start.md" coverage="full"' in evidence
+    assert evidence == await context.__acall__(RunInput(input_content=query))
+    evaluation = await SearchEval(
+        search=search, cases=[SearchCase(query, ["/start.md"])], corpus=website, match_on="path"
+    ).arun()
+    assert evaluation.corpus_revision and evaluation.results[0].first_rank == 1
+
+    before = len(calls)
+    site["/start.md"] += " Revised."
+    assert website.refresh().updated == 1 and len(calls) == before + 1
+    changed = await read.ainvoke(**args)
+    assert changed.is_error and json.loads(changed.content)["error"] == "page_changed"
+    assert "Revised." in read.invoke(path="/start.md").content
+
+
+def test_website_failed_partial_truncated_and_deleted(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    read = website.read_tool()
+    original = read.invoke(path="/start.md").structured_content
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/sitemap.xml"] = "<urlset><url><loc>/</loc></url></urlset>"
+    site["/start.md"] = 503
+    del site["/pricing.md"]
+    report = website.refresh()
+    assert report.failed == 1 and report.deleted == 0
+    assert read.invoke(path="/start.md").structured_content == original
+    assert "five credits" in website.read_page("/pricing").text
+
+    site["/start.md"] = original["text"]
+    site["/llms.txt"] += "\n- [Missing](/_llms/part.txt)"
+    report = website.refresh()
+    assert report.status == "partial" and "incomplete_discovery" in report.errors and not report.deleted
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = "# Pricing\nStill here"
+    assert website.refresh().status == "unchanged"
+    assert "five credits" in website.read_page("/pricing").text
+    site["/pricing.md"] = 410
+    assert website.refresh().deleted == 1
+    assert read.invoke(path="/pricing").is_error
+    assert website.refresh().status == "unchanged"
+
+
+def test_website_concurrent_refresh_has_one_writer(website_site):
+    from concurrent.futures import ThreadPoolExecutor
+
+    website, _ = website_site
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reports = list(pool.map(lambda _: website.refresh(), range(2)))
+    assert sorted(report.status for report in reports) == ["completed", "unchanged"]
+    assert len(website.vector_db.embedder.calls) == 3
+
+
+def test_website_preserves_known_pair_and_last_good_revision(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    site["/pricing"] = "Still available"
+    del site["/sitemap.xml"]
+    assert website.refresh().status == "unchanged"
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/pricing") == original
+
+    site["/pricing.md"] = "# Heading only"
+    assert website.refresh().failed == 1
+    assert website.read_page("/pricing") == original
+
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Still available"
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+    site["/pricing"] = 404
+    assert website.refresh().deleted == 1
+
+
+def test_website_keeps_markdown_identity_across_rendered_fallback(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Temporary rendered page."
+    assert website.refresh().updated == 1
+    del site["/sitemap.xml"]
+    site["/pricing.md"] = "# Pricing\n\nRestored page."
+    report = website.refresh()
+    assert report.status == "completed" and report.updated == 1
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/pricing").text == site["/pricing.md"]
+
+
+@pytest.mark.parametrize("html_only", [False, True])
+def test_website_does_not_prune_restored_markdown_after_fallback(website_site, html_only):
+    website, site = website_site
+    if html_only:
+        assert website.refresh().updated == 3
+        site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Temporary rendered page."
+    assert website.refresh().updated == (1 if html_only else 3)
+    del site["/sitemap.xml"]
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing"] = 404
+    site["/pricing.md"] = "# Pricing\n\nRestored page."
+    assert website.refresh().deleted == 0
+    assert website.read_page("/pricing").text == "Temporary rendered page."
+
+
+def test_website_aggregate_removal_and_unavailable_export(website_site):
+    website, site = website_site
+    export = "/llms-full.txt"
+    remaining = f"# Support\nURL: {website.url}/support\nContact support."
+    site[export] = f"# Old plan\nURL: {website.url}/old\nRetired plan.\n" + remaining
+    assert website.refresh().updated == 5
+    original = website.read_page("/old")
+
+    # An unavailable export preserves its pages without blocking an independent deletion.
+    site[export] = 503
+    site["/llms.txt"] = "- [Prices](/pricing.md)"
+    del site["/start.md"]
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_page("/old") == original
+
+    # The export is readable again. Verify the omitted page itself before removing it.
+    site[export] = remaining
+    site["/old"] = "Still live."
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/old") == original
+    site["/old"] = 404
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/old").is_error
+    assert website.read_page("/support").text == remaining
+
+
+def test_website_fumadocs_preserves_candidates_and_updates_citations(website_site):
+    website, site = website_site
+    advertised, derived, rendered = "/llms.mdx/teams/overview", "/teams/overview.md", "/teams/overview"
+    link = f"\n- [Teams]({advertised})"
+    site["/llms.txt"] += link
+    site[derived] = "# Teams\n\nManage team members."
+    assert website.refresh().updated == 4
+    assert website.read_page(rendered).url == website.url + derived
+
+    del site[derived]
+    site[rendered] = "<html><main>Temporary rendered page.</main></html>"
+    assert website.refresh().updated == 1
+    previous = website.read_page(rendered)
+    assert previous.url == website.url + rendered
+
+    site["/llms.txt"] = site["/llms.txt"].removesuffix(link)
+    del site[rendered]
+    site[derived] = "# Teams\n\nRestored Markdown."
+    report = website.refresh()
+    assert report.status == "unchanged" and not report.deleted
+    assert website.read_page(rendered) == previous
+
+    site["/llms.txt"] += link
+    site["/sitemap.md"] = f"- [Teams]({derived})"
+    site[advertised] = "# Teams\n\nCollaboration settings."
+    assert website.refresh().updated == 1
+    assert len(website.list_pages().pages) == 4
+    hit = website.search_tool().invoke(query="Collaboration").structured_content["results"][0]
+    read = website.read_tool().invoke(path=rendered).structured_content
+    assert hit["url"] == read["url"] == website.url + advertised
+    assert read["text"] == site[advertised]
+    assert website.refresh().status == "unchanged"
+
+
+@pytest.mark.parametrize("retired", ["Outdated prices.", 403, 404, (301, "/plans")])
+def test_website_retired_markdown_cannot_override_an_advertised_page(website_site, retired):
+    website, site = website_site
+    assert website.refresh().updated == 3
+
+    # The site stopped advertising Markdown but still lists the live pricing page.
+    site["/llms.txt"] = "- [Start](/start.md)\n- [Plans](/plans)"
+    site["/plans"] = "Subscription plans."
+    site["/pricing.md"] = retired
+    site["/pricing"] = "Updated prices."
+    report = website.refresh()
+    assert report.status == "completed" and not report.deleted
+    assert website.read_page("/pricing").text == "Updated prices."
+    website = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing").text == "Updated prices."
+
+
+@pytest.mark.parametrize("rendered", ["Updated prices.", 404])
+def test_website_markdown_redirect_checks_the_rendered_page_before_pruning(website_site, rendered):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] += "\n- [Plans](/plans)"
+    site["/plans"] = "Subscription plans."
+    site["/pricing.md"] = (301, "/plans")
+    site["/pricing"] = rendered
+    report = website.refresh()
+    assert report.status == "completed"
+    if rendered == 404:
+        assert report.deleted == 1 and report.skipped == 1
+    else:
+        assert not report.deleted and website.read_page("/pricing").text == rendered
+
+
+def test_website_fumadocs_after_advertised_route_disappears(website_site):
+    website, site = website_site
+    original = site["/llms.txt"]
+    site["/llms.txt"] += "\n- [Team](/llms.mdx/team)"
+    site["/team"] = "Rendered team page."
+    assert website.refresh().updated == 4
+    site["/llms.txt"] = original
+    site["/sitemap.md"] = "- [Team](/team.md)"
+    site["/team"] = "Updated team page."
+    report = website.refresh()
+    assert report.status == "completed"
+    assert website.read_page("/team").text == site["/team"]
+
+
+def test_website_listed_alias_requires_published_replacement(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    site["/llms.txt"] = "- [Start](/start.md)\n- [Plans](/plans)"
+    del site["/pricing.md"]
+    site["/pricing"] = (301, "/plans")
+    for failure in (404, (301, "/pricing")):
+        site["/plans"] = failure
+        report = website.refresh()
+        assert report.status == "partial" and not report.deleted
+        assert website.read_page("/pricing") == original
+    site["/plans"] = "Current subscription plans."
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1 and report.skipped == 1
+    assert website.read_page("/plans").text == site["/plans"]
+    assert website.refresh().status == "unchanged"
+
+
+def test_website_root_redirect_retains_only_that_page(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    site["/llms.txt"] = 403
+    site["/sitemap.xml"] = "<urlset><url><loc>/plans</loc></url></urlset>"
+    site["/plans"] = "The new plans."
+    site["/pricing"] = (301, "/")
+    del site["/pricing.md"], site["/start.md"]
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_page("/pricing") == original
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    site["/pricing"] = 410
+    assert website.refresh().deleted == 1
+
+
+def test_website_citations_follow_live_urls_across_restarts(website_site):
+    website, site = website_site
+    site["/pricing"] = "Five credits."
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    del site["/sitemap.xml"]
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+
+    # Losing an index does not prove that the public URL is dead. A 404 does.
+    site["/pricing"] = 404
+    site["/pricing.md"] = "# Pricing\n\nSeven credits."
+    assert website.refresh().updated == 1
+
+    def check_restart(expected_url, query):
+        restarted = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+        assert restarted.refresh().status == "unchanged"
+        hit = restarted.search_tool().invoke(query=query).structured_content["results"][0]
+        assert hit["path"] == "/pricing"
+        read = restarted.read_tool().invoke(path=hit["path"], revision=hit["revision"]).structured_content
+        assert read["url"] == hit["url"] == website.url + expected_url
+        assert query in read["text"]
+
+    check_restart("/pricing.md", "Seven")
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url></urlset>"
+    site["/pricing"] = "Eleven credits."
+    assert website.refresh().updated == 1
+    check_restart("/pricing", "Eleven")
+
+
+def test_website_unconfirmed_removals_do_not_block_confirmed_deletions(website_site):
+    website, site = website_site
+    site["/llms.txt"] += "\n- [Private](/private)\n- [Moved](/moved)"
+    site["/private"] = "Private content."
+    site["/moved"] = "Original page."
+    assert website.refresh().updated == 5
+    site["/llms.txt"] = "- [New](/new)"
+    site["/new"] = "New page."
+    del site["/sitemap.xml"], site["/start.md"], site["/pricing.md"]
+    site["/pricing"] = "Still available."
+    site["/private"] = 403
+    site["/moved"] = (302, "/login")
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/private").text == "Private content."
+    assert website.read_page("/moved").text == "Original page."
+    assert "five credits" in website.read_page("/pricing").text
+    site["/private"] = site["/moved"] = site["/pricing"] = 410
+    assert website.refresh().deleted == 3
+
+
+def test_website_skips_only_new_non_pages(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = "- [Prices](/pricing.md)\n- [Login](/login)\n- [Feed](/feed)\n- [Old](/old)"
+    del site["/start.md"]
+    site["/login"] = '<html><main><form><input type="password"></form></main></html>'
+    site["/feed"] = (200, "application/rss+xml")
+    site["/old"] = (302, "/")
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1 and report.skipped == 3
+    assert website.refresh().status == "unchanged"
+    original = website.read_page("/pricing")
+    site["/pricing.md"] = 403
+    for failure in (site["/login"], site["/feed"], site["/old"], 503):
+        site["/pricing"] = failure
+        report = website.refresh()
+        assert report.status == "partial" and report.failed == 1
+        assert website.read_page("/pricing") == original
+    site["/pricing"] = "New rendered price."
+    assert website.refresh().updated == 1
+    assert website.read_page("/pricing").text == site["/pricing"]
+
+
+def test_website_navigation_redirects_and_new_markdown_preserve_page_identity(website_site):
+    website, site = website_site
+    del site["/llms.txt"], site["/sitemap.xml"]
+    site["/"] = '<main>Home <a href="/docs">Docs</a><a href="/forum">Forum</a><a href="/team/">Team</a></main>'
+    site["/docs"] = (301, "/docs/intro")
+    site["/docs/intro"] = "Introduction."
+    site["/forum"] = (301, "https://community.example.org/")
+    site["/team/"] = "Our team."
+    report = website.refresh()
+    assert report.status == "completed" and report.updated == 3
+    assert website.read_page("/docs/intro").text == "Introduction."
+    site["/llms.txt"] = "- [Team](/team.md)\n- [Docs](/docs/intro.md)"
+    site["/team.md"] = "# Team\n\nUpdated team."
+    site["/docs/intro.md"] = "# Introduction\n\nNew introduction."
+    assert website.refresh().status == "completed"
+    assert website.refresh().status == "unchanged"
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/team").text == site["/team.md"]
+    assert website.read_page("/team").url == website.url + "/team/"
+
+
+def test_website_new_pair_cannot_prune_a_published_markdown_page_on_sign_in(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_tool().invoke(path="/start.md").structured_content
+    assert "Installation" in original["text"]
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url><url><loc>/start</loc></url></urlset>"
+    site["/start.md"] = 404
+    site["/start"] = '<html><main><form><input type="password"></form></main></html>'
+    report = website.refresh()
+    assert report.status == "partial" and not report.deleted
+    assert website.read_tool().invoke(path="/start.md").structured_content == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_website_rendered_redirect_checks_historical_markdown(website_site, listed):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Updated rendered prices."
+    assert website.refresh().updated == 1
+    original = website.read_page("/pricing")
+
+    website = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+    assert (await website.arefresh()).status == "unchanged"
+    site["/pricing.md"] = "# Pricing\n\nRestored Markdown."
+    site["/pricing"] = (301, "/plans")
+    site["/plans"] = "Current plans."
+    pricing = "<url><loc>/pricing</loc></url>" if listed else ""
+    site["/sitemap.xml"] = f"<urlset>{pricing}<url><loc>/plans</loc></url></urlset>"
+
+    report = await website.arefresh()
+    assert report.status == "completed" and not report.deleted
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing", revision=original.revision) == original
+    site["/pricing.md"] = 410
+    assert website.refresh().deleted == 1
+    assert website.read_tool().invoke(path="/pricing").is_error
+
+
+@pytest.mark.parametrize(
+    "redirect,live,listed",
+    [("/pricing.md", "/pricing", False), ("/pricing", "/pricing.md", False), ("/pricing", "/pricing.md", True)],
+)
+def test_website_retained_page_does_not_require_skipped_replacement(website_site, redirect, live, listed):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    del site["/llms.txt"], site["/start.md"]
+    pricing = "<url><loc>/pricing</loc></url>" if listed else ""
+    site["/sitemap.xml"] = f"<urlset>{pricing}<url><loc>/plans</loc></url></urlset>"
+    site[redirect] = (301, "/plans")
+    site[live] = "Still available."
+    site["/plans"] = '<html><main><form><input type="password"></form></main></html>'
+
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert set(report.skipped_paths) == ({"/plans.md", "/pricing.md"} if listed else {"/plans.md"})
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+
+    # Once the live copy disappears, publication of the replacement is required.
+    site[live] = 404
+    report = website.refresh()
+    assert "unpublished_replacement" in report.errors and not report.deleted
+    assert website.read_page("/pricing") == original
+    site["/plans"] = "Subscription plans."
+    assert website.refresh().deleted == 1
+
+
+@pytest.mark.parametrize(
+    "markdown", [403, '<html><main><form><input type="password"></form></main></html>'], ids=["forbidden", "sign-in"]
+)
+@pytest.mark.parametrize("skip_replacement", [False, True])
+def test_website_unconfirmed_markdown_survives_rendered_redirect(website_site, markdown, skip_replacement):
+    website, site = website_site
+    assert website.refresh().updated == 3
+
+    site["/pricing.md"] = markdown
+    site["/pricing"] = "Updated rendered prices."
+    assert website.refresh().updated == 1
+    original = website.read_page("/pricing")
+    assert original.text == site["/pricing"]
+
+    site["/llms.txt"] = "- [Prices](/pricing.md)"
+    del site["/start.md"]
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url><url><loc>/plans</loc></url></urlset>"
+    site["/pricing"] = (301, "/plans")
+    site["/plans"] = (302, "/login") if skip_replacement else "Subscription plans."
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing", revision=original.revision) == original
+
+    site["/pricing.md"] = 404
+    if skip_replacement:
+        report = website.refresh()
+        assert "unpublished_replacement" in report.errors and not report.deleted
+        site["/plans"] = "Subscription plans."
+    assert website.refresh().deleted == 1
+    assert website.read_tool().invoke(path="/pricing").is_error

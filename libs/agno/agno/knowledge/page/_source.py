@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -137,6 +137,18 @@ class SourcePage:
     url: str
     title: str
     citation_url: str
+    section: Optional[str] = None
+    description: str = ""
+    markdown_urls: tuple[str, ...] = ()
+    rendered_url: Optional[str] = None
+
+    def metadata(self) -> Dict[str, Any]:
+        data: Dict[str, Any] = {"source_url": self.url}
+        if self.section is not None:
+            data.update(section=self.section, description=self.description)
+        if self.markdown_urls or self.rendered_url:
+            data.update(markdown_urls=self.markdown_urls, rendered_url=self.rendered_url)
+        return data
 
 
 def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
@@ -156,6 +168,7 @@ def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
 
 
 class PageSource:
+    use_published_pages = False
     max_pages = 20_000
     max_indexes = 100
     max_depth = 3
@@ -188,6 +201,9 @@ class PageSource:
         self.public = self._validate_url(public_url or self.base).rstrip("/")
         self.origin = parts.netloc
         self.budget = budget
+        self.published: Dict[str, SourcePage] = {}
+        self.retained_paths: set[str] = set()
+        self.replacement_paths: set[str] = set()
         self.complete = True
         self.issues: List[str] = []
         self.issue_count = 0
@@ -297,12 +313,9 @@ class PageSource:
                 httpx.RemoteProtocolError,
                 httpx.HTTPStatusError,
             ) as exc:
-                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-                if status is not None and status != 429 and status < 500:
-                    raise SyncFailed() from exc
-                if attempt == self.fetch_attempts - 1:
-                    raise SyncFailed() from exc
                 delay = self._retry_delay(attempt, exc)
+                if delay is None:
+                    raise SyncFailed() from exc
                 # Never sleep past the fetch deadline; fail now with the transport cause.
                 if time.monotonic() + delay >= deadline:
                     raise SyncFailed() from exc
@@ -310,15 +323,25 @@ class PageSource:
                     self.budget.remaining()
         raise SyncFailed()
 
-    def _retry_delay(self, attempt: int, exc: Exception) -> float:
-        """Exponential backoff with jitter; a server's bounded Retry-After takes precedence."""
+    @classmethod
+    def _retry_delay(cls, attempt: int, exc: Exception) -> Optional[float]:
+        """Return a bounded delay for a transient failure or None to stop retrying."""
+        if attempt >= cls.fetch_attempts - 1:
+            return None
         if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            if status != 429 and status < 500:
+                return None
             after = _retry_after_seconds(exc.response.headers.get("retry-after"))
             if after is not None:
-                return min(after, self.retry_after_max_seconds)
-        backoff = min(self.retry_base_seconds * 2**attempt, self.retry_max_seconds)
+                return min(after, cls.retry_after_max_seconds)
+        backoff = min(cls.retry_base_seconds * 2**attempt, cls.retry_max_seconds)
         # Jitter keeps concurrent page fetches from retrying in lockstep.
         return backoff * random.uniform(0.5, 1.0)
+
+    def fetch_page(self, page: SourcePage, max_bytes: int) -> tuple[SourcePage, str]:
+        """A website may learn the title and actual source only after fetching."""
+        return page, self.fetch(page.url, max_bytes)
 
     def discover(self) -> Dict[str, SourcePage]:
         pages: Dict[str, SourcePage] = {}
