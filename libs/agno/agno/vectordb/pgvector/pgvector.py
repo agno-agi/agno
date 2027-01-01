@@ -119,6 +119,7 @@ class PgVector(VectorDb):
             create_schema (bool): Whether to automatically create the database schema if it doesn't exist.
                 Set to False if schema is managed externally (e.g., via migrations). Defaults to True.
             similarity_threshold (Optional[float]): Minimum similarity score (0.0-1.0) to filter results.
+                0.0 disables the cutoff.
         """
         if not table_name:
             raise ValueError("Table name must be provided.")
