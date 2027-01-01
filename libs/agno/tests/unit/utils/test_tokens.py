@@ -444,23 +444,3 @@ async def test_model_acount_tokens_with_schema():
 
     # Schema should add tokens
     assert tokens_with_schema > tokens_no_schema
-
-
-def test_local_encoding_never_loads_or_downloads(monkeypatch):
-    import sys
-
-    from agno.utils.tokens import _local_tiktoken_encoding
-
-    tiktoken = pytest.importorskip("tiktoken")
-    from tiktoken import registry
-
-    monkeypatch.setattr(tiktoken, "get_encoding", lambda name: pytest.fail("cold load"))
-    loaded = {}
-    monkeypatch.setattr(registry, "ENCODINGS", loaded)
-    assert _local_tiktoken_encoding("gpt-5") is None
-    loaded["o200k_base"] = object()
-    loaded["cl100k_base"] = object()
-    assert _local_tiktoken_encoding("gpt-4") is loaded["cl100k_base"]
-    assert _local_tiktoken_encoding("other") is loaded["o200k_base"]
-    monkeypatch.setitem(sys.modules, "tiktoken.model", None)
-    assert _local_tiktoken_encoding("gpt-4") is None

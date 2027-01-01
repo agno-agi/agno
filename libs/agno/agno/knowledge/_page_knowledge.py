@@ -58,9 +58,9 @@ class _PageKnowledge(Knowledge):
     ) -> PageContext:
         """Search the current question and supply excerpts from distinct pages first.
 
-        max_tokens estimates the entire automatic context message, including citations
-        and wrapping. Set max_tokens=None to disable the limit. A custom renderer runs
-        once and its output is omitted if over budget.
+        max_tokens allows four characters per estimated token, including citations
+        and wrapping. The default allows 16,000 characters. Set max_tokens=None to
+        disable the limit. A custom renderer runs once and its output is omitted if over budget.
 
         Set expand_pages=True to read full pages at their search revisions. Supplying
         max_page_chars or expansion_timeout also enables reads unless explicitly disabled.

@@ -30,9 +30,9 @@ and can use the tools for more detail. When space is tight, the first section of
 distinct page takes priority over extra sections from the same page.
 
 The default `max_tokens=4000` includes the context wrapper and citations. History,
-the question and tool replies are separate. Agno uses a loaded model encoding or
-`o200k_base` when available, otherwise it estimates four characters per token.
-Provider counts may differ.
+the question and tool replies are separate. Agno budgets four characters per
+estimated token, so the default allows 16,000 characters. Actual token counts vary
+by model, language and formatting.
 
 Use `website.context(max_tokens=2000, include_previous_query=True)` for a smaller
 budget and additional search phrases based on the previous question.

@@ -136,18 +136,12 @@ def _group(result: PageSearchResult, hits: Optional[Iterable[Union[CompactHit, C
     return PageEvidence(result, pages)
 
 
-def _fit(
-    evidence: PageEvidence, renderer: Callable[[PageEvidence], str], budget: int, model_id: str
-) -> tuple[PageEvidence, str]:
+def _fit(evidence: PageEvidence, renderer: Callable[[PageEvidence], str], max_chars: int) -> tuple[PageEvidence, str]:
     """Fit the wrapped message, retaining the exact ranked search for evaluation."""
     from agno.run._context import _format_context
-    from agno.utils.tokens import _count_with_encoding, _local_tiktoken_encoding
-
-    encoding = _local_tiktoken_encoding(model_id)
 
     def remaining(text: str) -> int:
-        wrapped = _format_context(text) or ""
-        return budget - _count_with_encoding(wrapped, encoding)
+        return max_chars - len(_format_context(text) or "")
 
     text = renderer(evidence)
     if remaining(text) >= 0:
@@ -167,36 +161,26 @@ def _fit(
         (rest if hit["path"] in seen else first).append(hit)
         seen.add(hit["path"])
 
-    # Allow about 32 tokens for a new page's attribution in addition to a useful body.
-    min_body_tokens = 48
-    min_page_tokens = min_body_tokens + 32
     selected: list[Union[CompactHit, ConfidenceHit]] = []
     for hit in first + rest:
         if remaining(_group(result, [*selected, hit]).render()) >= 0:
             selected.append(hit)
             continue
 
-        # Shorten only the last body. Leave titles, citations and delimiters intact.
-        content = hit["content"]
-        tokens = encoding.encode_ordinary(content) if encoding else content
-        low, high = 0, len(tokens)
+        # Reserve the citation and ellipsis. Escaping literal delimiters can take extra space.
         partial = hit.copy()
-        best = ""
-        while high - low > 1:
-            mid = (low + high) // 2
-            prefix = encoding.decode(tokens[:mid], errors="ignore") if encoding else content[:mid]
-            partial["content"] = prefix + " …"
-            if remaining(_group(result, [*selected, partial]).render()) >= 0:
-                low, best = mid, partial["content"]
-            else:
-                high = mid
-        # Avoid tiny fragments. Try a shorter citation if there is space for another section.
-        if low >= (min_body_tokens if encoding else min_body_tokens * 4):
-            partial["content"] = best
-            selected.append(partial)
-            break
-        if selected and remaining(_group(result, selected).render()) < min_page_tokens:
-            break
+        partial["content"] = " …"
+        size = min(len(hit["content"]), remaining(_group(result, [*selected, partial]).render()))
+        while size >= 192:  # Keep at least 48 estimated tokens of a shortened section.
+            partial["content"] = hit["content"][:size] + " …"
+            space = remaining(_group(result, [*selected, partial]).render())
+            if space >= 0:
+                selected.append(partial)
+                break
+            size += space
+        else:
+            continue  # A shorter citation on the next page may fit.
+        break
 
     packed = _group(result, selected)
     # Opt-in reads may replace an excerpt only if the other selected pages still fit.
@@ -368,12 +352,11 @@ class PageContext:
                 page._complete(text, remaining)
         return evidence
 
-    def _render(self, evidence: PageEvidence, run_context: Optional[RunContext], started: float, agent: Any) -> str:
+    def _render(self, evidence: PageEvidence, run_context: Optional[RunContext], started: float) -> str:
         if self.max_tokens is None:
             text = self.renderer(evidence)
         else:
-            model_id = getattr(getattr(agent, "model", None), "id", None) or ""
-            evidence, text = _fit(evidence, self.renderer, self.max_tokens, model_id)
+            evidence, text = _fit(evidence, self.renderer, self.max_tokens * 4)
         observation = _observation(run_context)
         if observation is not None and observation.evidence is None:
             observation.duration_ms = (time.perf_counter() - started) * 1000
@@ -382,9 +365,7 @@ class PageContext:
         _record_revisions(run_context, ((page.path, page.revision) for page in evidence.pages))
         return text
 
-    def __call__(
-        self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None, agent: Any = None
-    ) -> str:
+    def __call__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
         started = time.perf_counter()
         query, alternatives = self._query(run_input, session, run_context)
         if not query:
@@ -395,11 +376,9 @@ class PageContext:
             evidence = PageEvidence(error=self.search_result_format.unavailable_message)
         else:
             evidence = self.expand(result)
-        return self._render(evidence, run_context, started, agent)
+        return self._render(evidence, run_context, started)
 
-    async def __acall__(
-        self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None, agent: Any = None
-    ) -> str:
+    async def __acall__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
         started = time.perf_counter()
         query, alternatives = self._query(run_input, session, run_context)
         if not query:
@@ -410,4 +389,4 @@ class PageContext:
             evidence = PageEvidence(error=self.search_result_format.unavailable_message)
         else:
             evidence = await self.aexpand(result)
-        return self._render(evidence, run_context, started, agent)
+        return self._render(evidence, run_context, started)

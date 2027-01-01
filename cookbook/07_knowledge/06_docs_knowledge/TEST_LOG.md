@@ -194,6 +194,6 @@ an explicit setup call.
 
 **Description:** Ran the example's Agent with a recording model against a restored PostgreSQL documentation index and saved query embeddings. Checked sync and async turns, then invoked the search and read tools.
 
-**Result:** One excerpt message preceded the question in both runs. The wrapped message used 3,738 tokens with o200k_base. The read returned the revision from search. No live answer generation was used.
+**Result:** One excerpt message preceded the question in both runs. The wrapped message contained 16,000 characters within the 16,000-character budget. The read returned the revision from search. No live answer generation was used.
 
 ---

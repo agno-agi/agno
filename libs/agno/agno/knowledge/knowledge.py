@@ -601,8 +601,8 @@ class Knowledge(RemoteKnowledge):
         """Build a sync/async context provider for Agent or Team, without retrieving anything yet.
 
         Set include_previous_query to search follow-ups with the previous and combined questions.
-        max_tokens limits the estimated size of the wrapped automatic message. It uses a
-        loaded model encoding or o200k_base, falling back to roughly four characters per token.
+        max_tokens limits the wrapped automatic message to four characters per estimated token.
+        Actual token counts vary by model and language.
         A custom renderer runs once and its output is omitted if it exceeds the budget.
         max_page_chars budgets expansion only. Later excerpts remain even after that budget or
         expansion_timeout (seconds across all reads) runs out. A search_result_format

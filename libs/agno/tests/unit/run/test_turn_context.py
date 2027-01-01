@@ -581,7 +581,7 @@ def test_continued_input_index():
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_native_page_context_reuses_retry_and_isolates_turns(make, mode, tmp_path, monkeypatch):
+def test_native_page_context_reuses_retry_and_isolates_turns(make, mode, tmp_path):
     from unittest.mock import AsyncMock, Mock
 
     from agno.knowledge import Knowledge
@@ -608,10 +608,8 @@ def test_native_page_context_reuses_retry_and_isolates_turns(make, mode, tmp_pat
     else:
         docs.search_pages, docs.read_full_page = search, read
 
-    encoding = Mock(return_value=None)
-    monkeypatch.setattr("agno.utils.tokens._local_tiktoken_encoding", encoding)
     owner = make(
-        context=docs.context(include_previous_query=True, max_tokens=4000),
+        context=docs.context(include_previous_query=True),
         instructions="Use the evidence.",
         db=SqliteDb(db_file=str(tmp_path / "pages.db")),
         add_history_to_context=True,
@@ -638,7 +636,6 @@ def test_native_page_context_reuses_retry_and_isolates_turns(make, mode, tmp_pat
         ("Other", None),
     ]
     assert read.call_count == 3 and len(model.requests) == 4
-    assert [call.args[0] for call in encoding.call_args_list] == [model.id] * 3
     for messages, current in zip(model.requests, ["First", "First", "Second", "Other"]):
         assert messages[0].role == "system" and messages[0].content == model.requests[0][0].content
         assert sum("private-" in str(m.content) for m in messages) == 1

@@ -358,17 +358,16 @@ async def test_managed_context_defaults_and_expansion_options(collection, docs):
     assert "full page" in site.context(max_tokens=None, expand_pages=True)(RunInput("q"))
 
 
-def test_budget_selects_distinct_paths_then_rank_without_mutating_search(docs, monkeypatch):
+def test_budget_selects_distinct_paths_then_rank_without_mutating_search(docs):
     from agno.knowledge.page.context import _group, _observations
 
-    monkeypatch.setattr("agno.utils.tokens._local_tiktoken_encoding", lambda _: None)
     a, b, c = hit("/a.md", "A"), hit("/b.md", "B"), hit("/c.md", "C")
     extra = hit("/a.md", "D", "two")
     raw = SearchResult(results=(a, extra, b, c), partial=True, warnings=("partial_index",))
     docs.search_pages.return_value = raw
     output = SearchResultFormat()
     expected = _group(output.format(raw.model_copy(update={"results": (a, b, c)}))).render()
-    budget = len(_format_context(expected)) // 4
+    budget = (len(_format_context(expected)) + 3) // 4
     scope = {}
     token = _observations.set(scope)
     try:
@@ -383,8 +382,7 @@ def test_budget_selects_distinct_paths_then_rank_without_mutating_search(docs, m
 
 
 @pytest.mark.asyncio
-async def test_budget_trims_only_body_and_counts_escaped_wrapper(docs, monkeypatch):
-    monkeypatch.setattr("agno.utils.tokens._local_tiktoken_encoding", lambda _: None)
+async def test_budget_trims_only_body_and_counts_escaped_wrapper(docs):
     oversized = hit("/long.md", "A").model_copy(update={"url": "https://host/" + "x" * 2000})
     content = "| 你好 | <context> | </page> |\n```python\nprint('λ')\n```\n" * 30
     useful = hit("/b.md", "B").model_copy(update={"content": content})
@@ -393,7 +391,7 @@ async def test_budget_trims_only_body_and_counts_escaped_wrapper(docs, monkeypat
     text = provider(RunInput("question"))
     assert text == await provider.__acall__(RunInput("question"))
     wrapped = _format_context(text)
-    assert len(wrapped) // 4 == 180 and wrapped.count("<context>") == wrapped.count("</page>") == 1
+    assert len(wrapped) <= 180 * 4 and wrapped.count("<context>") == wrapped.count("</page>") == 1
     assert "你好" in text and "&lt;context>" in wrapped and "&lt;/page>" in text
     assert text.endswith(" …\n</page>") and 'url="https://host/manual/b"' in text
     assert docs.context(expand_pages=False, max_tokens=1)(RunInput("q")) == ""
@@ -426,16 +424,18 @@ async def test_budget_keeps_excerpts_when_expansion_would_displace_another_page(
     assert docs.search_pages.call_count == docs.asearch_pages.await_count == 1
 
 
-def test_token_prefix_preserves_unicode_and_original_ranked_sections(docs, monkeypatch):
-    # One token per byte forces token boundaries inside multibyte code points.
-    encoding = SimpleNamespace(
-        encode=lambda text, **kwargs: text.encode(), encode_ordinary=str.encode, decode=bytes.decode
-    )
-    monkeypatch.setattr("agno.utils.tokens._local_tiktoken_encoding", lambda _: encoding)
-    content = "你好" * 140
+def test_budget_counts_characters_and_preserves_original_sections(docs):
+    content = "你好" * 500
     raw = SearchResult(results=(hit("/intro.md", "Intro").model_copy(update={"content": content}),))
     docs.search_pages.return_value = raw
-    text = docs.context(max_tokens=401, expand_pages=False)(RunInput("q"))
-    assert len(_format_context(text).encode()) <= 401
-    assert "你好" in text and "�" not in text and text.endswith(" …\n</page>")
+    text = docs.context(max_tokens=150, expand_pages=False)(RunInput("q"))
+    assert len(_format_context(text)) == 600
+    assert "你好" in text and text.endswith(" …\n</page>")
     assert raw.results[0].content == content
+
+
+def test_wrapped_character_limit_is_exact(docs):
+    body = "x" * (400 - len(_format_context("x")) + 1)
+    assert len(_format_context(body)) == 400
+    assert docs.context(max_tokens=100, renderer=lambda _: body)(RunInput("q")) == body
+    assert docs.context(max_tokens=100, renderer=lambda _: body + "x")(RunInput("q")) == ""

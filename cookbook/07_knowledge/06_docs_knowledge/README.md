@@ -257,10 +257,9 @@ gets priority over additional sections from the same page. The [example](10_page
 adds search and read tools for details the excerpts leave out.
 
 The default `max_tokens=4000` includes the wrapper, citations and warnings. It
-excludes the question, history and later tool replies. Agno uses the model's
-already loaded tiktoken encoding, then a loaded `o200k_base`, then an estimate
-of four characters per token. It never downloads an encoding for this check.
-Actual provider counts may differ.
+excludes the question, history and later tool replies. Agno budgets four
+characters per estimated token, so the default allows 16,000 characters.
+Actual token counts vary by model, language and formatting.
 
 To search with the previous question and both questions combined as alternatives,
 use `docs.context(include_previous_query=True)`. Agno uses the original user
