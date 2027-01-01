@@ -138,6 +138,10 @@ class AgentOSScope(str, Enum):
     - knowledge:read - View and search knowledge
     - knowledge:write - Add and update knowledge
     - knowledge:delete - Delete knowledge
+    - knowledge:<id>:refresh - Refresh the configured site and inspect own refreshes
+    - knowledge:<id>:force - Allow a drop below half the published page count
+    - knowledge:<id>:reindex - Regenerate embeddings
+    - knowledge:<id>:cancel - Stop a refresh
     - filesystem:read - Browse, read and search AgentOS and agent filesystems
     - metrics:read - View metrics
     - metrics:write - Refresh metrics

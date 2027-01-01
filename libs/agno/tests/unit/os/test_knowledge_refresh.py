@@ -1,0 +1,338 @@
+"""Native refresh through the HTTP and workflow boundaries, with offline sources."""
+
+import asyncio
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from agno.db.postgres import PostgresDb
+from agno.db.sqlite import SqliteDb
+from agno.job_queue.store import InMemoryQueueStore
+from agno.knowledge import DocsKnowledge, Knowledge, WebsiteKnowledge
+from agno.knowledge.page import PageSyncProgress, SyncReport
+from agno.os import AgentOS, QueueConfig
+from agno.os.job_queue import QueueWorker, queue_lifespan
+from agno.os.service_accounts import ServiceAccountVerifier, generate_token
+from agno.tools.knowledge.management import _knowledge_id
+
+
+@pytest.fixture
+def db(tmp_path):
+    return SqliteDb(db_file=str(tmp_path / "runs.db"))
+
+
+def collection(name="Docs", cls=DocsKnowledge):
+    kb = cls(name=name, url="https://docs.example.org", db=PostgresDb(db_url="postgresql+psycopg://localhost/offline"))
+    kb.arefresh = AsyncMock(return_value=SyncReport(status="completed", discovered=2, indexed=1, changed=1, updated=2))
+    kb.aget_status = AsyncMock(return_value=MagicMock(content_count=2))
+    kb.aget_valid_filters = AsyncMock(return_value=[])
+    return kb
+
+
+def client(app, token=None):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://local",
+        headers={"Authorization": f"Bearer {token}"} if token else {},
+    )
+
+
+async def wait(api, path, stage=None):
+    for _ in range(150):
+        response = await api.get(path)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        if stage and (data["progress"] or {}).get("stage") == stage:
+            return data
+        if data["status"] not in ("PENDING", "RUNNING"):
+            return data
+        await asyncio.sleep(0.025)
+    pytest.fail(str(data))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_native_refresh(db, partial):
+    kb = collection()
+    if partial:
+        kb.arefresh.return_value = SyncReport(status="partial", failed=2, unknown=1, errors=("incomplete_discovery",))
+    ordinary = Knowledge(db=db, vector_db=MagicMock(), name="Other")
+    server = AgentOS(db=db, knowledge=[ordinary, kb], telemetry=False)
+    app = server.get_app()
+    assert not server.workflows
+    headers = {"Idempotency-Key": "release"}
+    async with client(app) as api:
+        for options in ({"url": "http://invalid"}, {"force": "false"}, {"paths": []}, {"max_pages": 5}):
+            assert (await api.post("/knowledge/refresh", json=options)).status_code == 422
+        for key in (_knowledge_id(ordinary), "missing"):
+            assert (await api.post("/knowledge/refresh", params={"knowledge_id": key})).status_code == 404
+        kb.arefresh.assert_not_called()
+        response = await api.post("/knowledge/refresh", headers=headers)
+        assert response.status_code == 202, response.text
+        assert response.json()["knowledge_id"] == _knowledge_id(kb)
+    async with client(app) as api:
+        data = await wait(api, "/knowledge/refresh/" + response.json()["run_id"])
+        assert data["status"] == ("ERROR" if partial else "COMPLETED"), data
+        assert data["report"], data
+        assert data["report"]["failed" if partial else "updated"] == 2
+        assert (await api.post("/knowledge/refresh", headers=headers)).json() == response.json()
+        assert (await api.post("/knowledge/refresh", headers=headers, json={"force": True})).status_code == 409
+        kb.arefresh.assert_awaited_once()
+        config = await api.get("/knowledge/config", params={"knowledge_id": _knowledge_id(kb)})
+        assert config.status_code == 200, config.text
+        info = config.json()["refresh"]
+        assert info["last_attempt"]["run_id"] == data["run_id"]
+        assert bool(info["last_success"]) != partial
+        assert set(info["actions"]) == {"refresh", "force", "reindex", "cancel"}
+
+
+def account(db, name, key, scopes=None):
+    token, digest, prefix = generate_token()
+    db.create_service_account(
+        dict(
+            id=name,
+            name=name,
+            token_hash=digest,
+            token_prefix=prefix,
+            scopes=scopes or [f"knowledge:{key}:refresh"],
+            created_at=int(time.time()),
+            user_id="owner",
+        )
+    )
+    return token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "revoked", "changed", "cancel"])
+async def test_queued_service_identity(db, monkeypatch, outcome):
+    docs = collection()
+    site = collection("Website", WebsiteKnowledge)
+    key = _knowledge_id(site)
+    token = account(db, "deploy", key)
+    other = account(db, "another", key)
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore())
+    os = AgentOS(db=db, knowledge=[docs, site], queue=queue, telemetry=False)
+    app = os.get_app()
+    app.state.service_account_verifier = ServiceAccountVerifier(db=db)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    async with queue_lifespan(app, os), client(app, token) as api, client(app) as admin:
+        choices = await admin.post("/knowledge/refresh")
+        assert choices.status_code == 400 and key in choices.text and _knowledge_id(docs) in choices.text
+        for flag in ["force", "reindex"]:
+            assert (await api.post("/knowledge/refresh", json={flag: True})).status_code == 403
+        assert (await api.post("/knowledge/refresh", params={"knowledge_id": _knowledge_id(docs)})).status_code == 403
+        response = await api.post("/knowledge/refresh", headers={"Idempotency-Key": "deploy"})
+        assert response.status_code == 202, response.text
+        assert response.json()["knowledge_id"] == key
+        path = "/knowledge/refresh/" + response.json()["run_id"]
+        assert (await api.post(path + "/cancel")).status_code == 403
+        async with client(app, other) as stranger:
+            assert (await stranger.get(path)).status_code == 403
+        if outcome == "cancel":
+            assert (await admin.post(path + "/cancel")).json()["status"] == "CANCELLED"
+            site.arefresh.assert_not_awaited()
+            return
+        if outcome == "changed":
+            site.public_url = "https://new.example.org"
+        if outcome == "revoked":
+            db.update_service_account("deploy", revoked_at=int(time.time()))
+        worker = app.state.queue_worker
+        job = await worker.store.claim_job(worker.worker_id, queue.lock_grace_seconds)
+        assert job["max_attempts"] == 1
+        await worker._execute_claimed(job)
+        data = await wait(api if outcome == "success" else admin, path)
+        assert data["status"] == ("COMPLETED" if outcome == "success" else "ERROR"), data
+        assert site.arefresh.await_count == int(outcome == "success")
+        docs.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_live_progress_and_cancellation(db):
+    kb = collection()
+    stopped = asyncio.Event()
+
+    async def slow(**kwargs):
+        kwargs["on_progress"](PageSyncProgress(stage="publishing", discovered=20, processed=7))
+        try:
+            await asyncio.sleep(30)
+        finally:
+            stopped.set()
+
+    kb.arefresh.side_effect = slow
+    app = AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+    async with client(app) as api:
+        run = await api.post("/knowledge/refresh", json={"reindex": True, "force": True})
+        path = "/knowledge/refresh/" + run.json()["run_id"]
+        progress = await wait(api, path, "publishing")
+        assert progress["progress"]["processed"] == 7
+        active = (await api.get("/knowledge/config")).json()["refresh"]["active"]
+        assert active[0]["run_id"] == progress["run_id"]
+        assert kb.arefresh.await_args.kwargs["reindex"] is True
+        validate = kb.arefresh.await_args.kwargs["validate_discovery"]
+        validate(1, 10)
+        with pytest.raises(ValueError):
+            validate(0, 10)
+        await api.post(path + "/cancel")
+        assert (await wait(api, path))["status"] == "CANCELLED"
+        assert stopped.is_set()
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_declared_deployment_credential(db, monkeypatch, revoked):
+    import jwt
+    from fastapi.testclient import TestClient
+
+    from agno.os.authz import Authorization, Role, ServiceAccount
+
+    secret = "local-test-signing-key-for-fixture-only"
+    kb = collection()
+    kb.db = db
+    key = _knowledge_id(kb)
+    role = Role("deploy", scopes=[f"knowledge:{key}:refresh"])
+    account = ServiceAccount("worker", role)
+    auth = Authorization(
+        roles=[role], service_accounts=[account], verification_keys=[secret], algorithm="HS256", audience="docs"
+    )
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore())
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    server = AgentOS(id="docs", db=db, knowledge=[kb], authorization=auth, queue=queue, telemetry=False)
+    app = server.get_app()
+
+    def signed(scopes):
+        claims = {"sub": "admin", "aud": "docs", "scopes": scopes, "exp": int(time.time()) + 300}
+        return {"Authorization": "Bearer " + jwt.encode(claims, secret, algorithm="HS256")}
+
+    admin = signed(["agent_os:admin"])
+    with TestClient(app) as api:
+        path = "/service-accounts/" + account._id + "/tokens"
+        issued = api.post(path, headers=admin, json={"name": "deployment"})
+        assert issued.status_code == 201, issued.text
+        headers = {"Authorization": "Bearer " + issued.json()["token"]}
+        url = "/knowledge/refresh"
+        assert api.post(url, headers=headers, json={"reindex": True}).status_code == 403
+        assert api.post("/knowledge/content", headers=headers).status_code == 403
+        assert api.post(url, headers=signed(["knowledge:write"])).status_code == 403
+        receipt = api.post(url, headers=headers)
+        assert receipt.status_code == 202, receipt.text
+        poll = url + "/" + receipt.json()["run_id"]
+        assert api.get(poll, headers=headers).status_code == 200
+        assert api.post(poll + "/cancel", headers=headers).status_code == 403
+        if revoked:
+            api.portal.call(auth.aset_role_scopes, "deploy", [])
+        worker = app.state.queue_worker
+        job = api.portal.call(worker.store.claim_job, worker.worker_id, queue.lock_grace_seconds)
+        api.portal.call(worker._execute_claimed, job)
+        data = api.get(poll, headers=admin).json()
+        assert data["status"] == ("ERROR" if revoked else "COMPLETED"), data
+        assert kb.arefresh.await_count == int(not revoked)
+
+
+@pytest.mark.asyncio
+async def test_flag_resolution_and_combined_permissions(db):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    docs_id, site_id = _knowledge_id(docs), _knowledge_id(site)
+    token = account(
+        db,
+        "operator",
+        docs_id,
+        scopes=["knowledge:refresh", f"knowledge:{site_id}:force", f"knowledge:{docs_id}:reindex", "config:read"],
+    )
+    app = AgentOS(db=db, knowledge=[docs, site], telemetry=False).get_app()
+    app.state.service_account_verifier = ServiceAccountVerifier(db=db)
+    async with client(app, token) as api:
+        url = "/knowledge/refresh"
+        config = await api.get("/config")
+        entries = config.json()["knowledge"]["knowledge_instances"]
+        assert {c["id"]: c["refresh_actions"] for c in entries} == {
+            docs_id: ["refresh", "reindex"],
+            site_id: ["refresh", "force"],
+        }
+        assert (await api.post(url, json={"force": True, "reindex": True})).status_code == 403
+        result = await api.post(url, json={"force": True})
+        assert result.status_code == 202, result.text
+        assert result.json()["knowledge_id"] == site_id
+        assert (await wait(api, url + "/" + result.json()["run_id"]))["status"] == "COMPLETED"
+        docs.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_independent_catalogs_preserve_existing_config_without_run_database(db, tmp_path):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    docs.db = db
+    site.db = SqliteDb(db_file=str(tmp_path / "other.db"), id="other")
+    app = AgentOS(knowledge=[docs, site], telemetry=False).get_app()
+    async with client(app) as api:
+        params = {"knowledge_id": _knowledge_id(docs)}
+        config = await api.get("/knowledge/config", params=params)
+        assert config.status_code == 200, config.text
+        assert config.json().get("refresh") is None
+        instances = (await api.get("/config")).json()["knowledge"]["knowledge_instances"]
+        assert len(instances) == 2 and all(not kb["refresh_actions"] for kb in instances)
+        response = await api.post("/knowledge/refresh", params=params)
+        assert response.status_code == 503 and "AgentOS(db=" in response.text
+        docs.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_durable_receipt_is_immediately_pollable_on_another_replica(db, monkeypatch):
+    from agno.os import job_queue
+
+    kb = collection()
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore())
+    a = AgentOS(db=db, knowledge=[kb], queue=queue, telemetry=False)
+    b = AgentOS(db=db, knowledge=[kb], queue=queue, telemetry=False)
+    first, second = a.get_app(), b.get_app()
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    entered = asyncio.Event()
+    prepare = job_queue.aprepare_accepted_or_abort
+
+    async def delayed(*args, **kwargs):
+        entered.set()
+        await asyncio.sleep(0.2)
+        await prepare(*args, **kwargs)
+
+    monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", delayed)
+    headers = {"Idempotency-Key": "deploy-1"}
+    async with queue_lifespan(first, a), queue_lifespan(second, b), client(first) as one, client(second) as two:
+        pending = asyncio.create_task(one.post("/knowledge/refresh", headers=headers))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        retry = await two.post("/knowledge/refresh", headers=headers)
+        assert retry.status_code == 202, retry.text
+        poll = await two.get("/knowledge/refresh/" + retry.json()["run_id"])
+        assert (await pending).json() == retry.json()
+        assert poll.status_code == 200, poll.text
+
+
+@pytest.mark.asyncio
+async def test_config_does_not_attribute_an_old_success_to_a_replaced_site(db):
+    kb = collection()
+    app = AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+    async with client(app) as api:
+        receipt = await api.post("/knowledge/refresh")
+        path = "/knowledge/refresh/" + receipt.json()["run_id"]
+        assert (await wait(api, path))["status"] == "COMPLETED"
+        kb.public_url = "https://other.example.org"
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["last_success"] is None and history["last_attempt"] is None
+        assert (await api.get(path)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_refresh_permission_is_discoverable(db, monkeypatch):
+    kb = collection()
+    key = _knowledge_id(kb)
+    token = account(db, "reviewer", key, scopes=["knowledge:read", f"knowledge:{key}:cancel"])
+    server = AgentOS(db=db, knowledge=[kb], queue=QueueConfig(durable=True, db=InMemoryQueueStore()), telemetry=False)
+    app = server.get_app()
+    app.state.service_account_verifier = ServiceAccountVerifier(db=db)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    async with queue_lifespan(app, server), client(app, token) as reviewer, client(app) as admin:
+        assert (await reviewer.post("/knowledge/refresh")).status_code == 403
+        receipt = await admin.post("/knowledge/refresh")
+        config = await reviewer.get("/knowledge/config")
+        assert config.json()["refresh"]["actions"] == ["cancel"]
+        cancel = await reviewer.post("/knowledge/refresh/" + receipt.json()["run_id"] + "/cancel")
+        assert cancel.json()["status"] == "CANCELLED"
+        kb.arefresh.assert_not_called()

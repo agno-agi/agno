@@ -46,3 +46,60 @@ knowledge routes:
 Because this AgentOS exposes exactly one knowledge base, `db_id` and
 `knowledge_id` are optional on these calls. Applications serving multiple
 knowledge bases must select one with those identifiers.
+
+## Refresh a documentation site
+
+Register a managed collection once. This example uses a direct PostgreSQL connection
+with pgvector and the default embedder. Set `DATABASE_URL`, `DOCS_URL` and the
+embedder's credentials on the server. Use the same registration for a
+`WebsiteKnowledge` collection that reads a public HTTPS site.
+
+```python
+from os import environ
+
+from agno.db.postgres import PostgresDb
+from agno.knowledge import DocsKnowledge
+from agno.os import AgentOS, QueueConfig
+
+db = PostgresDb(db_url=environ["DATABASE_URL"])
+docs = DocsKnowledge(name="Product docs", db=db, url=environ["DOCS_URL"])
+app = AgentOS(db=db, knowledge=[docs], queue=QueueConfig(durable=True, db=db)).get_app()
+```
+
+Startup leaves the index alone. Run `agno knowledge refresh` or set
+`AGENTOS_URL` to the running server and run
+`python cookbook/05_agent_os/10_knowledge/refresh.py`. The client accepts an optional
+`KNOWLEDGE_ID` and uses `DEPLOYMENT_ID` as a retry key when set. Use a unique key
+per promotion. New and changed pages use embeddings.
+
+### Control Plane and deployment clients
+
+Read `GET /config` for `knowledge.knowledge_instances[].id` and caller-specific
+`refresh_actions`. The ID differs from the storage namespace. With
+`knowledge:read`, request `GET /knowledge/config?knowledge_id=...` for
+`refresh.source`, `page_count`, `actions`, `active`, `last_attempt` and `last_success`.
+Ordinary collections have no managed refresh actions. If managed collections use
+different databases, set `AgentOS(db=...)` for shared run history. A single
+catalog can also store the runs when no AgentOS database is set.
+
+1. Send `POST /knowledge/refresh?knowledge_id=...` with an optional
+   `Idempotency-Key` header. Omit the ID for one eligible collection. The JSON
+   body is optional and accepts only `reason`, `force` and `reindex`. The two
+   flags default to false. A conflicting use of the same key returns 409.
+2. Save the `run_id` in the 202 receipt. Poll `GET /knowledge/refresh/{run_id}`
+   while the status is `PENDING` or `RUNNING`. Show `progress` while available.
+   Require `COMPLETED` and a completed or unchanged report to pass a deployment.
+   A partial refresh returns `ERROR` with counts and bounded failure details.
+3. Use `POST /knowledge/refresh/{run_id}/cancel` to request cancellation.
+   Already published pages stay committed. Disconnecting leaves the job running.
+
+Grant a deployment account only `knowledge:<id>:refresh` to start incremental
+refreshes and inspect its own runs. Operators can inspect all runs of a collection
+with `knowledge:<id>:read`. Grant `knowledge:<id>:cancel`, `knowledge:<id>:force`
+and `knowledge:<id>:reindex` separately. Force and reindex also require refresh.
+Use `knowledge:refresh` and the other two-part scopes for platform-wide grants.
+Admins have all actions. Keep unprotected servers local.
+
+A durable queue can resume an unclaimed submission after restart. Each refresh
+gets one execution attempt to avoid repeating paid work. Inspect interrupted
+runs before resubmitting. In-process background runs have no restart guarantee.

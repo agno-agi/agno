@@ -4814,3 +4814,129 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
     with pytest.raises(ValueError, match="less than half"):
         await workflow.arun(input={"operation": "refresh_knowledge", "knowledge_id": ids["DocsKnowledge"]})
     assert len(docs.list_pages().pages) == 3
+
+
+@pytest.mark.asyncio
+async def test_native_refresh_published_history_and_worker_restart(engine, monkeypatch):
+    """Restart the queue between acceptance and claim, with no model or network access."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS, QueueConfig
+    from agno.os.job_queue import QueueWorker, queue_lifespan
+
+    site = "https://local.example.org"
+    pages = {f"{site}/{i}.md": f"# Test {i}\n\nExample {i}." for i in range(4)}
+    index = list(pages)
+    requests = []
+
+    def fetch(self, url, max_bytes):
+        requests.append(url)
+        if url == site + "/llms.txt":
+            return "\n".join(f"- [Example]({p})" for p in index)
+        return pages[url]
+
+    monkeypatch.setattr(PageSource, "fetch", fetch)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    embedder = RecordingEmbedder()
+
+    def server():
+        db = PostgresDb(db_engine=engine, id="native-refresh")
+        kb = DocsKnowledge(name="Product", db=db, url=site, namespace="native", embedder=embedder)
+        os = AgentOS(id="native", db=db, knowledge=[kb], queue=QueueConfig(durable=True, db=db), telemetry=False)
+        return os, os.get_app(), kb
+
+    def client(app):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+
+    os, app, kb = server()
+    headers = {"Idempotency-Key": "promotion"}
+    async with queue_lifespan(app, os), client(app) as api:
+        assert (await api.get("/health")).status_code == 200
+        assert (await api.get("/info")).status_code == 200
+        response = await api.post("/knowledge/refresh", headers=headers)
+        assert response.status_code == 202, response.text
+        assert not embedder.calls and not requests
+
+    os, app, kb = server()
+    async with queue_lifespan(app, os), client(app) as api:
+        worker = app.state.queue_worker
+
+        async def finish(receipt):
+            assert receipt.status_code == 202, receipt.text
+            run_id = receipt.json()["run_id"]
+            job = await worker.store.claim_job(worker.worker_id, os.queue.lock_grace_seconds)
+            assert job and job["id"] == run_id
+            await worker._execute_claimed(job)
+            status = await api.get("/knowledge/refresh/" + run_id)
+            assert status.status_code == 200, status.text
+            return status.json()
+
+        assert (await api.post("/knowledge/refresh", headers=headers)).json() == response.json()
+        initial = await finish(response)
+        assert initial["status"] == "COMPLETED", initial
+        assert initial["report"]["new"] == 4 and len(embedder.calls) == 4
+        repeat = await finish(await api.post("/knowledge/refresh"))
+        assert repeat["report"]["status"] == "unchanged" and len(embedder.calls) == 4
+        reindex = await finish(await api.post("/knowledge/refresh", json={"reindex": True}))
+        assert reindex["status"] == "COMPLETED" and len(embedder.calls) == 8
+        pages[index[0]] += "\nNew section."
+        changed = await finish(await api.post("/knowledge/refresh"))
+        assert changed["report"]["changed"] == changed["report"]["updated"] == 1
+        assert changed["report"]["new"] == 0 and len(embedder.calls) == 9
+        index.pop()
+        missing = pages.pop(index[-1])
+        failed = await finish(await api.post("/knowledge/refresh"))
+        assert failed["status"] == "ERROR" and failed["report"]["failed"] == 1, failed
+        assert len(kb.list_pages().pages) == 4
+        pages[index[-1]] = missing
+        del index[1:]
+        guarded = await finish(await api.post("/knowledge/refresh", json={"reindex": True}))
+        assert guarded["status"] == "ERROR" and "4" in guarded["error"] and "1" in guarded["error"], guarded
+        assert len(kb.list_pages().pages) == 4
+        forced = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert forced["report"]["removed"] == 3, forced
+        index.clear()
+        empty = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert empty["status"] == "ERROR" and len(kb.list_pages().pages) == 1
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["page_count"] == 1
+        assert history["last_success"]["run_id"] == forced["run_id"]
+        assert history["last_attempt"]["run_id"] == empty["run_id"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_idempotency_across_app_instances(engine):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import SyncReport
+    from agno.os import AgentOS
+
+    db = PostgresDb(db_engine=engine, id="concurrent-refresh")
+    kb = DocsKnowledge(db=db, url="https://example.org", embedder=RecordingEmbedder())
+    kb.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
+
+    def replica():
+        app = AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+
+    async with replica() as first, replica() as second:
+        headers = {"Idempotency-Key": "concurrent"}
+        a, b = await asyncio.gather(
+            first.post("/knowledge/refresh", headers=headers), second.post("/knowledge/refresh", headers=headers)
+        )
+        assert a.status_code == b.status_code == 202, (a.text, b.text)
+        assert a.json() == b.json()
+        for _ in range(100):
+            result = await second.get("/knowledge/refresh/" + a.json()["run_id"])
+            if result.json()["status"] == "COMPLETED":
+                break
+            await asyncio.sleep(0.05)
+        assert result.json()["status"] == "COMPLETED", result.text
+        kb.arefresh.assert_awaited_once()
