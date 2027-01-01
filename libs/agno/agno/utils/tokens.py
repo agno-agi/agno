@@ -232,10 +232,10 @@ def _parse_image_dimensions_from_bytes(data: bytes, img_type: Optional[str] = No
     if img_type is None:
         img_type = get_image_type(data)
 
-    if img_type == "png":
+    if img_type == "png" and len(data) >= 24:
         # PNG IHDR chunk: width at offset 16, height at offset 20 (big-endian)
         return struct.unpack(">LL", data[16:24])
-    elif img_type == "gif":
+    elif img_type == "gif" and len(data) >= 10:
         # GIF logical screen descriptor: width/height at offset 6 (little-endian)
         return struct.unpack("<HH", data[6:10])
     elif img_type == "jpeg":
@@ -248,27 +248,37 @@ def _parse_image_dimensions_from_bytes(data: bytes, img_type: Optional[str] = No
             while not 0xC0 <= ftype <= 0xCF or ftype in (0xC4, 0xC8, 0xCC):
                 f.seek(size, 1)
                 byte = f.read(1)
+                if not byte:
+                    return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
                 # Skip any padding 0xFF bytes
                 while ord(byte) == 0xFF:
                     byte = f.read(1)
+                    if not byte:
+                        return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
                 ftype = ord(byte)
-                size = struct.unpack(">H", f.read(2))[0] - 2
+                len_bytes = f.read(2)
+                if len(len_bytes) < 2:
+                    return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
+                size = struct.unpack(">H", len_bytes)[0] - 2
             f.seek(1, 1)  # Skip precision byte
-            h, w = struct.unpack(">HH", f.read(4))
+            dim_bytes = f.read(4)
+            if len(dim_bytes) < 4:
+                return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
+            h, w = struct.unpack(">HH", dim_bytes)
         return w, h
-    elif img_type == "webp":
+    elif img_type == "webp" and len(data) >= 16:
         # WebP has three encoding formats with different dimension locations
-        if data[12:16] == b"VP8X":
+        if data[12:16] == b"VP8X" and len(data) >= 30:
             # Extended format: 24-bit dimensions stored in 3 bytes each
             w = struct.unpack("<I", data[24:27] + b"\x00")[0] + 1
             h = struct.unpack("<I", data[27:30] + b"\x00")[0] + 1
             return w, h
-        elif data[12:16] == b"VP8 ":
+        elif data[12:16] == b"VP8 " and len(data) >= 30:
             # Lossy format: dimensions in first frame header, 14-bit masked
             w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
             h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
             return w, h
-        elif data[12:16] == b"VP8L":
+        elif data[12:16] == b"VP8L" and len(data) >= 25:
             # Lossless format: dimensions bit-packed in 4 bytes
             bits = struct.unpack("<I", data[21:25])[0]
             w = (bits & 0x3FFF) + 1
