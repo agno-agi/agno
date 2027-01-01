@@ -126,6 +126,7 @@ openai-decisions = ["openai>=3.26.0"]  # >=3.26.0: first release with client.dec
 portkey = ["portkey-ai"]
 
 # Dependencies for Token Counting
+tiktoken = ["tiktoken"]
 tokenizers = ["tiktoken", "tokenizers"]
 
 # Dependencies for Workflow Expression Evaluation
