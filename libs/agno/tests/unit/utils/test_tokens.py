@@ -14,6 +14,32 @@ from agno.utils.tokens import (
 )
 
 
+@pytest.mark.parametrize(
+    "model_id, expected",
+    [
+        ("gpt-5.6-luna", None),
+        ("llama-3", "Xenova/llama-3-tokenizer"),
+        ("replicate/llama2", "hf-internal-testing/llama-tokenizer"),
+        ("command-r", "Xenova/c4ai-command-r-v01-tokenizer"),
+    ],
+)
+def test_only_import_huggingface_for_matching_models(monkeypatch, model_id, expected):
+    import sys
+    from types import SimpleNamespace
+
+    from agno.utils.tokens import _get_hf_tokenizer
+
+    class Package:
+        @property
+        def Tokenizer(self):
+            if expected is None:
+                pytest.fail("Unexpected Hugging Face import")
+            return SimpleNamespace(from_pretrained=lambda name: name)
+
+    monkeypatch.setitem(sys.modules, "tokenizers", Package())
+    assert _get_hf_tokenizer.__wrapped__(model_id) == expected
+
+
 def test_count_text_tokens_basic():
     result = count_text_tokens("Hello world")
     assert isinstance(result, int)
