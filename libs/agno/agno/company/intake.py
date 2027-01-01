@@ -1,12 +1,12 @@
 """Coverage of an Intake scan, as recorded by the Source and proposal tools."""
 
 import json
-import re
 from collections import Counter, defaultdict
 from itertools import chain
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
+from agno.company.readers import remote_reader
 from agno.registry._reserved import MINI_AGENT_ID
 
 _SLACK_DISCONNECTED = {"Slack interface token is not configured", "A Slack Source needs a Slack interface on AgentOS"}
@@ -123,16 +123,15 @@ def _could_contain(source, path):
     kind = source["type"]
     if kind == "website":
         return path == source["reference"]
-    if kind == "github":
-        return re.fullmatch(r"(issues|pull)/[1-9][0-9]*", path) is not None
-    if kind == "slack":
-        return re.fullmatch(r"\d{10}\.\d{6}", path) is not None
+    reader = remote_reader(kind)
+    if reader is not None:
+        return reader.could_contain(path)
     return not (kind == "git" and source["reference"].startswith("https://")) and "://" not in path
 
 
 def _provider(source):
-    kind = source.get("type")
-    return {"github": "GitHub", "slack": "Slack"}.get(kind) or source.get("reference")
+    reader = remote_reader(source.get("type"))
+    return reader.provider_name if reader is not None else source.get("reference")
 
 
 def _read_selection(args):

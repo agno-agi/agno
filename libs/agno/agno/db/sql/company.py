@@ -714,20 +714,21 @@ def _matching_source(sess, table, source_data, exclude=None):
             if slack_channel_identity(existing.get("config")) == identity:
                 return same_slack_source(existing, source_data["reference"], source_data.get("config") or {})
     else:
+        from agno.company.readers import remote_reader
+
+        reader = remote_reader(source_data["type"])
         same_reference = table.c.reference == source_data["reference"]
-        if source_data["type"] == "github":
-            # GitHub reads a repository's name in any case.
+        if reader is not None and reader.case_insensitive_reference:
+            # GitHub, for one, reads a repository's name in any case.
             same_reference = func.lower(table.c.reference) == source_data["reference"].lower()
         rows = sess.execute(peers.where(same_reference)).all()
         for row in rows:
             existing = dict(row._mapping)
             config = {key: value for key, value in (existing.get("config") or {}).items() if key != "metadata"}
             requested = {key: value for key, value in (source_data.get("config") or {}).items() if key != "metadata"}
-            if existing["type"] == source_data["type"] == "github":
-                from agno.company.github_source import filters
-
+            if reader is not None and existing["type"] == source_data["type"]:
                 # The same filters written two ways, such as {} and {"days": 7}, are one Source.
-                config, requested = filters(config), filters(requested)
+                config, requested = reader.normalize_filters(config), reader.normalize_filters(requested)
             if (
                 existing.get("deleted_at") is not None
                 or existing["type"] != source_data["type"]

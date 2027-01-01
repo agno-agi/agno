@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agno.db.schemas.sources import same_github_repository, source_revision, validate_source_fields
+from agno.company.readers import remote_reader
+from agno.db.schemas.sources import source_revision, validate_source_fields
 from agno.knowledge.document import Document
 from agno.utils.string import hash_string_sha256
 
@@ -17,6 +18,14 @@ class SourceNotFound(LookupError):
 
 class SourceUnavailable(ValueError):
     """The configured reader is temporarily unavailable."""
+
+
+class NothingToRead(ValueError):
+    """A selected item holds nothing to use as evidence. Browsing it shows the note instead of failing."""
+
+    def __init__(self, message: str, note: str):
+        super().__init__(message)
+        self.note = note
 
 
 def is_remote_git(source: Dict[str, Any]) -> bool:
@@ -91,14 +100,9 @@ def _paths_for_links(source: Dict[str, Any], links: List[str]) -> Optional[List[
         if set(links) != {source["reference"]}:
             raise ValueError("Proposal evidence must link to the configured page")
         return None
-    if source["type"] == "slack":
-        from agno.company.slack_source import slack_paths_for_links
-
-        return slack_paths_for_links(links)
-    if source["type"] == "github":
-        from agno.company.github_source import paths_for_links
-
-        return paths_for_links(source, links)
+    reader = remote_reader(source["type"])
+    if reader is not None:
+        return reader.paths_for_links(source, links)
     if is_remote_git(source):
         raise ValueError("Git URL Sources are for sandbox checkout and publication; HTTP reading is not supported")
     root = Path(source["reference"]).expanduser().resolve()
@@ -144,15 +148,8 @@ def browse_source(
         if source["type"] == "website":
             notes["source_type"] = "website"  # This index only echoes the configured URL.
             entries = [{"path": source["reference"], "link": source["reference"]}]
-        elif source["type"] == "slack":
-            from agno.company.slack_source import slack_index, slack_index_note
-
-            entries = slack_index(source, slack)
-            notes = slack_index_note(source, entries)
-        elif source["type"] == "github":
-            from agno.company.github_source import list_items
-
-            entries, notes = list_items(source, _reader_run(source, run_id), pattern)
+        elif (reader := remote_reader(source["type"])) is not None:
+            entries, notes = reader.list_items(source, _reader_run(source, run_id), pattern, slack)
         else:
             provider, _, paths, _ = _local_files(source, pattern=pattern)
             entries = [{"path": item, "link": (provider.root / item).as_uri()} for item in paths]
@@ -171,16 +168,12 @@ def browse_source(
         if path != source["reference"]:
             raise ValueError("Source selection must match the configured page")
         documents = read_source(source, run_id)
-    elif source["type"] == "slack":
-        from agno.company.slack_source import NothingToRead
-
+    else:
         try:
             documents = read_source(source, run_id, paths=[path], slack=slack)
-        except NothingToRead:
-            # A listed thread with nothing a person wrote is skipped, not an error; it still is no evidence.
-            return {"path": path, "note": "This thread has nothing a person wrote. Propose nothing from it."}
-    else:
-        documents = read_source(source, run_id, paths=[path], slack=slack)
+        except NothingToRead as exc:
+            # A listed item with nothing to read is skipped, not an error; it still is no evidence.
+            return {"path": path, "note": exc.note}
     if len(documents) != 1:
         raise ValueError("Select exactly one Source document")
     item = {key: value for key, value in documents[0].items() if key != "skipped_paths"}
@@ -253,14 +246,9 @@ def _documents(
             raise
         except (httpx.TransportError, socket.gaierror, TimeoutError) as exc:
             raise SourceUnavailable("Website could not be reached") from exc
-    if source["type"] == "slack":
-        from agno.company.slack_source import slack_documents
-
-        return slack_documents(source, slack, paths)
-    if source["type"] == "github":
-        from agno.company.github_source import read_items
-
-        return read_items(source, paths, run_id)
+    remote = remote_reader(source["type"])
+    if remote is not None:
+        return remote.read_items(source, paths, run_id, slack)
     from agno.knowledge.reader.markdown_reader import MarkdownReader
 
     provider, workspace, paths, explicit = _local_files(source, paths=paths)
@@ -349,7 +337,15 @@ async def aread_source(
     return await asyncio.to_thread(read_source, source, run_id, paths, links, fresh, slack)
 
 
-def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
+def proposal_identity(source: Dict[str, Any], links: List[str], slack: Any = None) -> Optional[List[Any]]:
+    """A remote reader's identity for a proposal citing these links, or None to use the proposal key."""
+    reader = remote_reader(source["type"])
+    return None if reader is None else reader.proposal_identity(source, links, slack)
+
+
+def _proposal_fields(
+    source: Dict[str, Any], proposal: Any, evidence: List[Dict[str, Any]], identity: Optional[List[Any]] = None
+) -> Dict[str, Any]:
     from agno.company.declarations import IntakeProposal
 
     proposal = IntakeProposal.model_validate(proposal)
@@ -363,15 +359,9 @@ def _proposal_fields(source: Dict[str, Any], proposal: Any, evidence: List[Dict[
         raise ValueError("Proposal evidence changed; read the Source again before proposing work")
     # A stable issue identity survives edits to the evidence or proposal wording.
     # The database enforces uniqueness within the Goal, including completed Tasks.
-    identity: List[Any] = [source["id"], proposal.proposal_key]
-    if source["type"] == "github":
-        from agno.company.github_source import proposal_identity
-
-        # GitHub numbers its items, so the identity does not depend on the key a model chose.
-        identity = proposal_identity(source, [item["link"] for item in selected])
-    if source["type"] == "slack":
-        # The key names the workspace, channel and thread, so two Sources on one channel give one Task.
-        identity = ["slack", proposal.proposal_key]
+    # A remote reader's identity, from proposal_identity, does not depend on the key a model chose.
+    if identity is None:
+        identity = [source["id"], proposal.proposal_key]
     fields = {
         "title": proposal.title,
         "brief": proposal.brief,
@@ -408,7 +398,8 @@ def edited_reader(source: Dict[str, Any], changes: Dict[str, Any], slack: Any):
     validate_source_fields(
         dict(type=source["type"], reference=reference, config=config, credential_ref=source.get("credential_ref"))
     )
-    destination_changed = source["type"] == "github" and not same_github_repository(reference, source["reference"])
+    reader = remote_reader(source["type"])
+    destination_changed = reader is not None and not reader.same_reference(reference, source["reference"])
     if source["type"] == "slack":
         if "config" in changes and any(k in config for k in ("team_id", "channel_id")):
             raise ValueError("Slack channel and workspace IDs are bound by AgentOS")

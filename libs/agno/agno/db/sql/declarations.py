@@ -20,8 +20,9 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
     """Adopt the existing Source under the Goal lock, including a channel previously added in chat."""
     from uuid import uuid4
 
+    from agno.company.readers import remote_reader
     from agno.company.slack_source import declares_slack_source
-    from agno.db.schemas.sources import same_github_repository, validate_source_fields
+    from agno.db.schemas.sources import validate_source_fields
 
     source_id = previous.get("id", key)
     row = sess.execute(select(table).where(table.c.id == source_id).with_for_update()).mappings().first()
@@ -121,9 +122,11 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
         except ValueError:
             # Separately valid code and operator edits can describe an invalid reader together.
             return entry, [*conflicts, *changes]
+        remote = remote_reader(reader["type"])
         reference_changed = "reference" in changes and not (
-            saved["type"] == reader["type"] == "github"
-            and same_github_repository(saved["reference"], reader["reference"])
+            saved["type"] == reader["type"]
+            and remote is not None
+            and remote.same_reference(saved["reference"], reader["reference"])
         )
         retargeted = (
             reference_changed or bool({"type", "credential_ref"} & changes.keys()) or "team_id" in option_changes

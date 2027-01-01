@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from agno.company.sources import SourceUnavailable
+from agno.company.readers import RemoteReader
+from agno.company.sources import NothingToRead, SourceUnavailable
 from agno.knowledge.document import Document
 
 DEFAULT_LOOKBACK_HOURS = 24
@@ -130,10 +131,6 @@ class _NotJoined(ValueError):
     def __init__(self, channel: str):
         super().__init__(f"The Slack bot is not in {channel}. Invite it to the channel, then read again")
         self.channel = channel
-
-
-class NothingToRead(ValueError):
-    """A thread holds nothing a person wrote: the bot started it, or it has no text."""
 
 
 class _Workspace:
@@ -654,7 +651,11 @@ def slack_documents(
             raise ValueError("Select a Slack thread by the path the Source index gives")
         document = _thread(workspace, channel, channel_id, ts)
         if document is None:
-            raise NothingToRead("This Slack thread cannot be read as evidence: the bot started it or it has no text")
+            # The bot started the thread, or it has no text.
+            raise NothingToRead(
+                "This Slack thread cannot be read as evidence: the bot started it or it has no text",
+                note="This thread has nothing a person wrote. Propose nothing from it.",
+            )
         document.meta_data["matches_filters"] = float(ts) >= time.time() - 3600 * _lookback_hours(source)
         documents.append(document)
     return documents
@@ -688,3 +689,46 @@ def slack_proposal_key(source: Dict[str, Any], links: List[str], access: Optiona
     config = source.get("config") or {}
     team_id = config.get("team_id") or _workspace(_current(access), source["reference"], None).team_id
     return f"slack:{team_id}/{thread}"
+
+
+class SlackReader(RemoteReader):
+    type = "slack"
+    provider_name = "Slack"
+    noun = "a Slack channel"
+    is_open = True
+    added_note = (
+        "This Goal has a Slack channel Source, and anyone in the channel can write a message. So every proposal a "
+        "Routine makes for the Goal stays in Backlog until a person accepts it, also where auto-accept is on, "
+        "unless the policy names every Slack channel and GitHub Source of the Goal in source_ids. A person sets "
+        "source_ids through the Routine API."
+    )
+
+    def validate(self, fields: Dict[str, Any]) -> None:
+        validate_slack_source_fields(fields)
+
+    def describe(self, source: Dict[str, Any]) -> str:
+        return describe(source)
+
+    def list_items(
+        self, source: Dict[str, Any], run_id: str, pattern: Optional[str], access: Any = None
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        entries = slack_index(source, access)
+        return entries, slack_index_note(source, entries)
+
+    def read_items(
+        self, source: Dict[str, Any], paths: Optional[List[str]], run_id: Optional[str], access: Any = None
+    ) -> List[Document]:
+        return slack_documents(source, access, paths)
+
+    def paths_for_links(self, source: Dict[str, Any], links: List[str]) -> List[str]:
+        return slack_paths_for_links(links)
+
+    def proposal_identity(self, source: Dict[str, Any], links: List[str], access: Any = None) -> List[Any]:
+        # The workspace, channel and thread, so two Sources on one channel give one Task.
+        return ["slack", slack_proposal_key(source, links, access)]
+
+    def could_contain(self, path: str) -> bool:
+        return _THREAD_TS.fullmatch(path) is not None
+
+
+READER = SlackReader()
