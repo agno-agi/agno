@@ -329,16 +329,34 @@ class Toolkit:
             if self.exclude_tools is not None and tool_name in self.exclude_tools:
                 return
 
+            requires_confirmation = tool_name in self.requires_confirmation_tools
+            external_execution = tool_name in self.external_execution_required_tools
+            approval_type = getattr(function, "_agno_approval_type", None)
+            if approval_type == "required":
+                # Same rule as @tool() and Agent(tools=[...]): only default the HITL flag
+                # when no HITL flag is already set, so we never end up with two of them.
+                if not any([requires_confirmation, external_execution]):
+                    requires_confirmation = True
+            elif approval_type == "audit":
+                if not any([requires_confirmation, external_execution]):
+                    raise ValueError(
+                        "@approval(type='audit') requires at least one HITL flag "
+                        "('requires_confirmation', 'requires_user_input', or 'external_execution') "
+                        "to be set on the tool, or via the Toolkit's requires_confirmation_tools / "
+                        "external_execution_required_tools."
+                    )
+
             f = Function(
                 name=tool_name,
                 entrypoint=function,
                 cache_results=self.cache_results,
                 cache_dir=self.cache_dir,
                 cache_ttl=self.cache_ttl,
-                requires_confirmation=tool_name in self.requires_confirmation_tools,
-                external_execution=tool_name in self.external_execution_required_tools,
+                requires_confirmation=requires_confirmation,
+                external_execution=external_execution,
                 stop_after_tool_call=tool_name in self.stop_after_tool_call_tools,
                 show_result=tool_name in self.show_result_tools or tool_name in self.stop_after_tool_call_tools,
+                approval_type=approval_type,
             )
 
             if is_async:
