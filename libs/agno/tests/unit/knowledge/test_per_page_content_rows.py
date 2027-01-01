@@ -1216,3 +1216,97 @@ def test_skip_if_exists_records_vector_ownership_sync(tmp_path):
     assert vector_db.writes == []
     vector_db.delete_by_content_id = lambda cid, user_id=None: False
     assert kb.remove_content_by_id(row.id) is False
+
+
+def test_remove_all_content_continues_when_delete_raises_sync(vector_db, tmp_path):
+    kb = _kb(tmp_path, vector_db)
+    kb.insert(name="doc-1", text_content="first document")
+    kb.insert(name="doc-2", text_content="second document")
+    rows = _rows(kb)
+    failing_id = rows[0].id
+    succeeding_id = rows[1].id
+    attempted = []
+
+    def delete_raising_for_first(cid, user_id=None):
+        attempted.append(cid)
+        if cid == failing_id:
+            raise OSError("Qdrant unreachable")
+        return True
+
+    vector_db.delete_by_content_id = delete_raising_for_first
+
+    assert kb.remove_all_content() is False
+    assert set(attempted) == {failing_id, succeeding_id}
+    assert kb.get_content_by_id(failing_id) is not None
+    assert kb.get_content_by_id(succeeding_id) is None
+
+
+async def test_remove_all_content_continues_when_delete_raises_async(vector_db, tmp_path):
+    kb = _kb(tmp_path, vector_db)
+    await kb.ainsert(name="doc-1", text_content="first document")
+    await kb.ainsert(name="doc-2", text_content="second document")
+    rows = _rows(kb)
+    failing_id = rows[0].id
+    succeeding_id = rows[1].id
+    attempted = []
+
+    def delete_raising_for_first(cid, user_id=None):
+        attempted.append(cid)
+        if cid == failing_id:
+            raise OSError("Qdrant unreachable")
+        return True
+
+    vector_db.delete_by_content_id = delete_raising_for_first
+
+    assert await kb.aremove_all_content() is False
+    assert set(attempted) == {failing_id, succeeding_id}
+    assert await kb.aget_content_by_id(failing_id) is not None
+    assert await kb.aget_content_by_id(succeeding_id) is None
+
+
+def test_changed_page_raising_delete_keeps_last_known_good_sync(tmp_path):
+    vector_db = ZeroMatchFalseVectorDb()
+    kb = _kb(tmp_path, vector_db)
+    kb.insert(url=SITE_URL, reader=FakePagesReader({PAGE_ONE: "guide text", PAGE_TWO: "api text"}))
+    previous_child = _child_by_url(_rows(kb), PAGE_TWO)
+    previous_digest = get_agno_metadata(previous_child.metadata, "content_digest")
+    original_delete = vector_db.delete_by_content_id
+
+    def raise_on_page_replacement(content_id, user_id=None):
+        if content_id == previous_child.id:
+            raise OSError("Qdrant unreachable")
+        return original_delete(content_id, user_id=user_id)
+
+    vector_db.delete_by_content_id = raise_on_page_replacement
+    kb.insert(url=SITE_URL, reader=FakePagesReader({PAGE_ONE: "guide text", PAGE_TWO: "api text v2"}))
+
+    kept = _child_by_url(_rows(kb), PAGE_TWO)
+    assert kept.status == "completed"
+    assert get_agno_metadata(kept.metadata, "content_digest") == previous_digest
+    assert get_agno_metadata(kept.metadata, "vectors_indexed") is True
+    failure = get_agno_metadata(_site_row(_rows(kb)).metadata, "failed")
+    assert failure == [{"url": PAGE_TWO, "error": "Could not replace previous page vectors", "stale_kept": "true"}]
+
+
+async def test_changed_page_raising_delete_keeps_last_known_good_async(tmp_path):
+    vector_db = ZeroMatchFalseVectorDb()
+    kb = _kb(tmp_path, vector_db)
+    await kb.ainsert(url=SITE_URL, reader=FakePagesReader({PAGE_ONE: "guide text", PAGE_TWO: "api text"}))
+    previous_child = _child_by_url(_rows(kb), PAGE_TWO)
+    previous_digest = get_agno_metadata(previous_child.metadata, "content_digest")
+    original_delete = vector_db.delete_by_content_id
+
+    def raise_on_page_replacement(content_id, user_id=None):
+        if content_id == previous_child.id:
+            raise OSError("Qdrant unreachable")
+        return original_delete(content_id, user_id=user_id)
+
+    vector_db.delete_by_content_id = raise_on_page_replacement
+    await kb.ainsert(url=SITE_URL, reader=FakePagesReader({PAGE_ONE: "guide text", PAGE_TWO: "api text v2"}))
+
+    kept = _child_by_url(_rows(kb), PAGE_TWO)
+    assert kept.status == "completed"
+    assert get_agno_metadata(kept.metadata, "content_digest") == previous_digest
+    assert get_agno_metadata(kept.metadata, "vectors_indexed") is True
+    failure = get_agno_metadata(_site_row(_rows(kb)).metadata, "failed")
+    assert failure == [{"url": PAGE_TWO, "error": "Could not replace previous page vectors", "stale_kept": "true"}]
