@@ -8403,6 +8403,14 @@ class Workflow:
                         save_paused_session(self, session, workflow_run_response)
                         return
 
+                # Build extra kwargs for Loop resume if applicable
+                extra_kwargs: Dict[str, Any] = {}
+                if isinstance(step, Loop) and i == start_step_index:
+                    if kwargs.get("loop_resume_from_iteration"):
+                        extra_kwargs["resume_from_iteration"] = kwargs["loop_resume_from_iteration"]
+                    if kwargs.get("loop_previous_results"):
+                        extra_kwargs["previous_iteration_results"] = kwargs["loop_previous_results"]
+
                 # Execute step with streaming
                 step_error_occurred = False
                 step_error_exception = None
@@ -8426,6 +8434,7 @@ class Workflow:
                         else None,
                         num_history_runs=self.num_history_runs,
                         background_tasks=background_tasks,
+                        **extra_kwargs,
                     ):
                         is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
                         if not draining_after_cancel and not is_bypass:
@@ -10175,6 +10184,14 @@ class Workflow:
                         await asave_paused_session(self, session, workflow_run_response)
                         return
 
+                # Build extra kwargs for Loop resume if applicable
+                extra_kwargs: Dict[str, Any] = {}
+                if isinstance(step, Loop) and i == start_step_index:
+                    if kwargs.get("loop_resume_from_iteration"):
+                        extra_kwargs["resume_from_iteration"] = kwargs["loop_resume_from_iteration"]
+                    if kwargs.get("loop_previous_results"):
+                        extra_kwargs["previous_iteration_results"] = kwargs["loop_previous_results"]
+
                 # Execute step with streaming
                 step_error_occurred = False
                 step_error_exception = None
@@ -10198,6 +10215,7 @@ class Workflow:
                         else None,
                         num_history_runs=self.num_history_runs,
                         background_tasks=background_tasks,
+                        **extra_kwargs,
                     ):
                         is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
                         if not draining_after_cancel and not is_bypass:
