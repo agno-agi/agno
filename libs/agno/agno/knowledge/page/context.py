@@ -8,7 +8,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from html import escape
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, Optional, Union
 
 from agno.knowledge.page.search import (
     PageSearchResult,
@@ -119,9 +119,9 @@ def _record_revisions(run_context: Any, revisions: Iterator[tuple[str, Optional[
             live.setdefault(path, set()).add(revision)
 
 
-def _group(result: PageSearchResult) -> PageEvidence:
+def _group(result: PageSearchResult, hits: Optional[Iterable[Union[CompactHit, ConfidenceHit]]] = None) -> PageEvidence:
     groups: dict[tuple[str, Optional[str]], list[Union[CompactHit, ConfidenceHit]]] = {}
-    for hit in result["results"]:
+    for hit in result["results"] if hits is None else hits:
         groups.setdefault((hit["path"], hit.get("revision")), []).append(hit)
     pages = tuple(
         EvidencePage(
@@ -134,6 +134,85 @@ def _group(result: PageSearchResult) -> PageEvidence:
         for (path, revision), sections in groups.items()
     )
     return PageEvidence(result, pages)
+
+
+def _fit(evidence: PageEvidence, renderer: Callable[[PageEvidence], str], max_chars: int) -> tuple[PageEvidence, str]:
+    """Fit the wrapped message, retaining the exact ranked search for evaluation."""
+    from agno.run._context import _format_context
+
+    def remaining(text: str) -> int:
+        return max_chars - len(_format_context(text) or "")
+
+    text = renderer(evidence)
+    if remaining(text) >= 0:
+        return evidence, text
+
+    result = evidence.search
+    # A user renderer may be stateful or serialize the entire search. Never retry or slice it.
+    if renderer is not PageEvidence.render or result is None or not evidence.pages:
+        log_debug("Omitting page context that exceeds max_tokens")
+        return PageEvidence(search=result, error=evidence.error), ""
+
+    # Give each path a turn before taking more sections from the same page.
+    seen: set[str] = set()
+    first: list[Union[CompactHit, ConfidenceHit]] = []
+    rest: list[Union[CompactHit, ConfidenceHit]] = []
+    for hit in result["results"]:
+        (rest if hit["path"] in seen else first).append(hit)
+        seen.add(hit["path"])
+
+    reads = {(p.path, p.revision): p for p in evidence.pages if p.coverage == "full" or p.unavailable}
+
+    def page_size(page: EvidencePage) -> int:
+        return len(_format_context(PageEvidence(result, (page,)).render()) or "")
+
+    def pack(hits: list[Union[CompactHit, ConfidenceHit]]) -> PageEvidence:
+        packed = _group(result, hits)
+        if not reads:
+            return packed
+        for page in packed.pages:
+            read = reads.get((page.path, page.revision))
+            if read is None:
+                continue
+            # Reserve warnings before trimming. Indexed excerpts can repeat titles and
+            # introductions, so the full page may already be the smaller choice.
+            if read.unavailable:
+                page.unavailable = True
+            elif page_size(read) <= page_size(page):
+                page.body, page.coverage = read.body, "full"
+        return packed
+
+    selected: list[Union[CompactHit, ConfidenceHit]] = []
+    for hit in first + rest:
+        if remaining(pack([*selected, hit]).render()) >= 0:
+            selected.append(hit)
+            continue
+
+        # Reserve the citation and ellipsis. Escaping literal delimiters can take extra space.
+        partial = hit.copy()
+        partial["content"] = " …"
+        size = min(len(hit["content"]), remaining(pack([*selected, partial]).render()))
+        while size >= 192:  # Keep at least 48 estimated tokens of a shortened section.
+            partial["content"] = hit["content"][:size] + " …"
+            space = remaining(pack([*selected, partial]).render())
+            if space >= 0:
+                selected.append(partial)
+                break
+            size += space
+        else:
+            continue  # A shorter citation on the next page may fit.
+        break
+
+    packed = pack(selected)
+    # Use any remaining space for larger full pages, in rank order.
+    for page in packed.pages:
+        read = reads.get((page.path, page.revision))
+        if read and read.coverage == "full" and page.coverage == "excerpts":
+            original = page.body
+            page.body, page.coverage = read.body, "full"
+            if remaining(packed.render()) < 0:
+                page.body, page.coverage = original, "excerpts"
+    return packed, packed.render() if packed.pages else ""
 
 
 def _text(content: Any) -> str:
@@ -215,6 +294,11 @@ class PageContext:
     max_page_chars: int
     expansion_timeout: Optional[float]
     renderer: Callable[[PageEvidence], str]
+    max_tokens: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if self.max_tokens is not None and (type(self.max_tokens) is not int or self.max_tokens <= 0):
+            raise ValueError("max_tokens must be a positive integer or None")
 
     def _query(
         self, run_input: Any, session: Any, run_context: Optional[RunContext]
@@ -286,7 +370,10 @@ class PageContext:
         return evidence
 
     def _render(self, evidence: PageEvidence, run_context: Optional[RunContext], started: float) -> str:
-        text = self.renderer(evidence)
+        if self.max_tokens is None:
+            text = self.renderer(evidence)
+        else:
+            evidence, text = _fit(evidence, self.renderer, self.max_tokens * 4)
         observation = _observation(run_context)
         if observation is not None and observation.evidence is None:
             observation.duration_ms = (time.perf_counter() - started) * 1000
