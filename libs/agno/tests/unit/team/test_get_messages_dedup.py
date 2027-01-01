@@ -1,5 +1,6 @@
 """Unit tests for TeamSession."""
 
+from agno.agent.agent import Agent
 from agno.models.message import Message
 from agno.run.agent import RunInput, RunOutput
 from agno.run.base import RunStatus
@@ -297,6 +298,33 @@ class TestNestedTeamHistory:
         history = _get_history_for_member_agent(parent_team, session, nested_team)
 
         assert [message.content for message in history] == ["Nested request", "Nested response"]
+
+
+class TestMemberHistorySystemMessage:
+    """Tests for the system message left out of a member's history."""
+
+    def test_member_history_skips_the_member_system_messages(self):
+        """A member's system messages are left out when its role differs from the team's."""
+        member_run = RunOutput(
+            run_id="run-member-001",
+            agent_id="agent-001",
+            status=RunStatus.completed,
+            messages=[
+                Message(role="developer", content="Member instructions"),
+                Message(role="system", content="Extra instructions"),
+                Message(role="user", content="Hello"),
+                Message(role="assistant", content="Hi"),
+            ],
+        )
+        session = TeamSession(session_id="test-session")
+        session.runs = []
+        session.upsert_run(_make_team_run("team-001", "run-team-001", [member_run]))
+        team = Team(id="team-001", members=[], system_message_role="user")
+        member_agent = Agent(id="agent-001", system_message_role="developer")
+
+        history = _get_history_for_member_agent(team, session, member_agent)
+
+        assert [message.content for message in history] == ["Hello", "Hi"]
 
 
 class TestGetTeamHistoryZeroCount:

@@ -1243,7 +1243,7 @@ def get_chat_history_json(
     from agno.session._utils import continue_history_session
 
     messages = continue_history_session(session, None).get_messages(
-        team_id=team_id, last_n_runs=num_chats, skip_roles=["system", "tool"]
+        team_id=team_id, last_n_runs=num_chats, skip_roles=["system", "developer", "tool"]
     )
     history = [message.to_dict() for message in messages if message.role == "user" or message.content]
     return json.dumps(history, ensure_ascii=False)
@@ -1261,7 +1261,9 @@ def search_chat_history_text(
     from agno.compaction.compaction import grep_text
     from agno.session._utils import continue_history_session
 
-    messages = continue_history_session(session, None).get_messages(team_id=team_id, skip_roles=["system", "tool"])
+    messages = continue_history_session(session, None).get_messages(
+        team_id=team_id, skip_roles=["system", "developer", "tool"]
+    )
     lines: List[str] = []
     labels: List[str] = []
     turn = 0
