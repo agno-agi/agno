@@ -371,10 +371,12 @@ def test_public_info_counts_only_selected_components_and_preserves_discovery_sch
     for kind in ("agent", "team", "workflow"):
         assert public_info[kind + "_count"] == 1
         assert native_info[kind + "_count"] == 2
-    for field in ("os_id", "name", "os_version", "agno_version", "auth_mode", "mcp"):
+    for field in ("os_id", "name", "os_version", "agno_version", "auth_mode"):
         assert public_info[field] == native_info[field]
     assert public_info["auth_mode"] == "jwt"
     assert public_info["mcp"]["enabled"] is True
+    assert native_info["mcp"]["tool_run_endpoint"] is True
+    assert public_info["mcp"] == dict(native_info["mcp"], tool_run_endpoint=False)
     assert "Authorization" in anonymous.headers["vary"]
     assert authenticated.headers["cache-control"] == "private, no-store"
 
@@ -488,15 +490,19 @@ def test_unverified_development_middleware_cannot_open_the_public_api(runtime):
     assert response.status_code == 404
 
 
-def test_mixed_api_does_not_advertise_a_blocked_mcp_transport(runtime):
+@pytest.mark.parametrize("path, runner", [("/mcp", True), ("/custom", True), ("/custom", False)])
+def test_mixed_api_distinguishes_blocked_transport_from_operator_runner(runtime, path, runner):
     runtime.surface.mcp = False
-    client = TestClient(runtime.os.get_app())
-    assert runtime.os.mcp
-    for headers in ({}, auth()):
-        response = client.get("/info", headers=headers)
-        assert response.status_code == 200
-        assert response.json()["mcp"] == {"enabled": False, "path": None, "oauth": None, "tool_run_endpoint": False}
-    assert client.post("/mcp", headers=auth(), json={}).status_code == 404
+    runtime.os.mcp_config.path = path
+    runtime.os.mcp_config.tool_run_endpoint = runner
+    client = TestClient(runtime.os.get_app(), base_url="http://localhost")
+    anonymous = client.get("/info").json()["mcp"]
+    operator = client.get("/info", headers=auth()).json()["mcp"]
+    assert client.post(path, headers=auth(), json={}).status_code == 404
+    run = client.post(path + "/server/tools/echo/run", headers=auth(), json={"arguments": {"message": "hello"}})
+    assert run.status_code == (200 if runner else 404), run.text
+    assert anonymous == {"enabled": False, "path": None, "oauth": None, "tool_run_endpoint": False}
+    assert operator == dict(anonymous, tool_run_endpoint=runner, path=path if runner else None)
 
 
 @pytest.mark.parametrize("enabled", [True, False])

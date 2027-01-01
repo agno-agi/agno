@@ -48,12 +48,12 @@ Outside Compose, export that variable to select a deployment. Startup always che
 the project it started. Use `agno check -f other.yml` to repeat the check for a
 specific Compose file, even when a different URL is exported.
 
-Checks try MCP anonymously first. For a protected server, export `AGENTOS_URL`
-with the exact URL printed by the check and set `AGNO_ADMIN_TOKEN` or
-`OS_SECURITY_KEY` for that server. Remote credentials require HTTPS.
-For `agno up` and `agno check --file`, also pass `--use-env-credentials` to
-authorize that project to use the credentials. Different projects can reuse
-the same local port.
+Checks try MCP anonymously first. To use credentials with a trusted server,
+export `AGENTOS_URL` with the exact URL printed by the check and set
+`AGNO_ADMIN_TOKEN` or `OS_SECURITY_KEY` for that server. Then run
+`agno check --use-env-credentials` or `agno up --use-env-credentials`.
+Both commands require the flag because different projects can reuse the same
+local port. Remote credentials require HTTPS.
 
 Public-only deployments keep `/info` closed and advertise MCP through `/readyz`.
 If `/readyz` lacks `agentos_mcp`, upgrade agno in the API image and rebuild it.

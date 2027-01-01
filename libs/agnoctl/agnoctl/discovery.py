@@ -397,7 +397,8 @@ def discover_all(
 # Deliberately the OLD spelling: agnoctl versions independently of agno and talks to
 # servers on any agno release. ``mcp=`` only exists on newer agno; ``mcp_server=`` is a
 # kept alias there, so this line works everywhere. Flip once older agno is out of support.
-MCP_ENABLE_INSTRUCTIONS = """MCP is not enabled on this AgentOS. Enable it and restart:
+MCP_ENABLE_INSTRUCTIONS = """If MCP is configured, check whether PublicSurface permits the MCP transport.
+Otherwise enable MCP and restart the server.
 
     agent_os = AgentOS(
         agents=[...],
@@ -472,6 +473,7 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
     if not isinstance(services, dict):
         raise CLIError("Invalid Compose services. Check docker compose config -q.")
     candidates: Dict[Tuple[str, str, str], str] = {}
+    unbound: List[str] = []
     for name, service in services.items():
         url = (service.get("environment") or {}).get(URL_ENV_VAR)
         if not isinstance(url, str) or not url:
@@ -505,6 +507,7 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
                 if binding:
                     break
         if not binding:
+            unbound.append(name)
             continue
         if len(ports) > 1:
             bindings = ", ".join(str(p.get("published", "dynamic")) for p in ports)
@@ -524,6 +527,10 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
             address = f"[{host}]" if ":" in host else host
             candidates[(name, address, published)] = f"{parts.scheme}://{address}:{published}{parts.path.rstrip('/')}"
     if not candidates:
+        if unbound:
+            raise CLIError(
+                f"No live port for {', '.join(unbound)}. The service may have stopped. Check docker compose ps -a."
+            )
         raise CLIError(
             "No running AgentOS matched the Compose configuration. The service's AGENTOS_URL must use loopback "
             "and the container port (8000 for 8100:8000). Check the TCP binding with docker compose ps."

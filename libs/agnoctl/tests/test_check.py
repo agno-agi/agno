@@ -101,7 +101,11 @@ def test_never_fall_back(monkeypatch, tmp_path, stopped):
     monkeypatch.setattr(subprocess, "run", docker)
     calls = install(monkeypatch, FakeAgentOS(auth_mode="none"))
     data = invoke("check", ok=False)
-    assert ("No running" if stopped else "one (127.0.0.1:8100)") in data["error"]
+    if stopped:
+        assert "stopped" in data["error"] and "docker compose ps" in data["error"]
+        assert "AGENTOS_URL" not in data["error"]
+    else:
+        assert "one (127.0.0.1:8100)" in data["error"]
     assert not calls and "secret" not in str(data)
 
 
@@ -136,6 +140,14 @@ def test_check_exported_without_docker(monkeypatch, tmp_path, mode):
         return res
 
     calls = install(monkeypatch, fake, mutate)
+    if mode == "protected":
+        result = invoke("check", ok=False)
+        assert "No credential was sent" in result["error"]
+        assert "Export" not in result["hint"]
+        assert "agno check --use-env-credentials" in result["hint"]
+        assert calls == ["/health", "/info", "initialize"]
+        assert invoke("check", "--use-env-credentials")["checks"]["mcp"]["ok"]
+        return
     data = invoke("check", ok=mode not in ("bad", "missing", "forbidden", "metadata"))
     if mode == "disabled":
         assert calls == ["/health", "/info"]
@@ -196,19 +208,21 @@ def test_failed_up_retries_same_project_without_foreign_credentials(monkeypatch,
     assert data["checks"]["api"]["ok"] and data["checks"]["mcp"]["status_code"] == 401
     assert commands == ["up", "config", "port"] and calls == ["/health", "/info", "initialize"]
     retry = shlex.split(data["hint"].split("Run agno ")[1].removesuffix(" to retry."))
-    assert retry == ["check", "--file", str(project)]
-    assert invoke(*retry, ok=False)["target"] == data["target"]
+    assert retry == ["check", "--file", str(project), "--use-env-credentials"]
+    mismatch = invoke(*retry, ok=False)
+    assert mismatch["target"] == data["target"]
+    assert mismatch["checks"]["mcp"]["status_code"] == 401
     assert commands == ["up", "config", "port", "config", "port"]
 
-    mismatch = invoke(*retry, "--use-env-credentials", ok=False)
-    assert mismatch["checks"]["mcp"]["status_code"] == 401
-    assert "--use-env-credentials" in mismatch["hint"]
     # A different project previously used the same local port.
     monkeypatch.setenv("AGENTOS_URL", data["target"])
-    assert "--use-env-credentials" in invoke("up", "-f", project.name, ok=False)["hint"]
-    assert invoke(*retry, ok=False)["checks"]["mcp"]["status_code"] == 401
+    flag_only = invoke("up", "-f", project.name, ok=False)
+    assert "Export" not in flag_only["hint"]
+    assert shlex.split(flag_only["hint"].split("Run agno ")[1].removesuffix(" to retry.")) == retry
+    assert invoke("check", ok=False)["checks"]["mcp"]["status_code"] == 401
+    assert invoke("check", "-f", project.name, ok=False)["checks"]["mcp"]["status_code"] == 401
     install(monkeypatch, FakeAgentOS(auth_mode="security_key"))
-    assert invoke(*retry, "--use-env-credentials")["checks"]["mcp"]["ok"]
+    assert invoke(*retry)["checks"]["mcp"]["ok"]
     project.unlink()
     assert "Compose file not found" in invoke(*retry, ok=False)["error"]
 

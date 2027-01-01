@@ -455,23 +455,29 @@ def _collect_unique_models(os: "AgentOS") -> List[Model]:
 
 def _mcp_info(os: "AgentOS", *, public_only: bool = False) -> McpInfo:
     """Describe the MCP transport available to the caller."""
-    if not os.mcp or (os.public is not None and not os.public.mcp):
+    if not os.mcp:
+        return McpInfo()
+
+    # PublicSurface gates the transport separately from the authenticated HTTP runner.
+    config = os.mcp_config
+    transport = os.public is None or os.public.mcp
+    runner = not public_only and (config is None or config.tool_run_endpoint)
+    if not transport and not runner:
         return McpInfo()
 
     oauth = None
-    if os.mcp_auth is not None:
+    if transport and os.mcp_auth is not None:
         from agno.os.mcp_auth import describe_mcp_auth
         from agno.os.schema import McpOAuthInfo
 
         provider = os._get_mcp_auth_provider()
         if provider is not None:
             oauth = McpOAuthInfo(**describe_mcp_auth(provider))
-    config = os.mcp_config
     return McpInfo(
-        enabled=True,
+        enabled=transport,
         path=(config.path if config is not None else None) or "/mcp",
         oauth=oauth,
-        tool_run_endpoint=not public_only and (config is None or config.tool_run_endpoint),
+        tool_run_endpoint=runner,
     )
 
 
@@ -507,7 +513,7 @@ def get_info_router(os: "AgentOS") -> APIRouter:
             team_count=len(public_selection["teams"] if public_selection is not None else os.teams or []),
             workflow_count=len(public_selection["workflows"] if public_selection is not None else os.workflows or []),
             readyz=policy is not None,
-            mcp=_mcp_info(os),
+            mcp=_mcp_info(os, public_only=public_selection is not None),
             auth_mode=get_effective_auth_mode(
                 settings=os.settings,
                 authorization=os.authorization,

@@ -378,10 +378,7 @@ def _connect(
     )
     if not os_info.mcp_enabled:
         raise CLIError(
-            "Found an AgentOS at "
-            + os_info.base_url
-            + ", but its MCP server is not enabled.\n\n"
-            + MCP_ENABLE_INSTRUCTIONS
+            f"AgentOS at {os_info.base_url} does not expose the MCP transport.\n\n" + MCP_ENABLE_INSTRUCTIONS
         )
     # The entry name carries the OS's identity (its /info name) unless the operator chose
     # one. legacy_name marks runs where entries named "agno" (agnoctl 0.1.x) that point at

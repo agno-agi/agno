@@ -461,18 +461,18 @@ class McpOAuthInfo(BaseModel):
 class McpInfo(BaseModel):
     """MCP server availability for the /info endpoint."""
 
-    enabled: bool = Field(False, description="Whether the MCP server is enabled on this OS instance")
-    path: Optional[str] = Field(None, description="Path where the MCP server is mounted, null when disabled")
+    enabled: bool = Field(False, description="Whether the MCP transport is enabled")
+    path: Optional[str] = Field(
+        None, description="Mount path shared by the MCP transport and HTTP tool runner, null when both are disabled"
+    )
     oauth: Optional[McpOAuthInfo] = Field(
         None, description="OAuth discovery details when the MCP endpoint is OAuth-protected, null otherwise"
     )
     tool_run_endpoint: bool = Field(
         False,
         description=(
-            "Whether this deployment serves the plain-HTTP tool runner at "
-            "`{path}/server/tools/{tool_name}/run`. False both when the MCP server is off and "
-            "when it is on with `MCPConfig(tool_run_endpoint=False)`, so a client can tell upfront "
-            "whether running a tool is possible instead of discovering it on the call."
+            "Whether the HTTP tool runner is available at `{path}/server/tools/{tool_name}/run`. "
+            "Authenticated operators can have access even when the MCP transport is disabled."
         ),
     )
 
