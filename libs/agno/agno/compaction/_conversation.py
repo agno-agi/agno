@@ -344,6 +344,13 @@ def _compaction_history_runs(owner: "CompactionOwner") -> Optional[int]:
     return max(owner.num_history_runs or 0, _PLANNER_WINDOW_MAX_RUNS)
 
 
+def history_skip_roles(skip_role: Optional[str]) -> Optional[List[str]]:
+    """The roles history leaves out: both system roles hold instructions every run builds again."""
+    if skip_role in ["system", "developer"]:
+        return ["system", "developer"]
+    return [skip_role] if skip_role else None
+
+
 def history_for_run(
     owner: "CompactionOwner",
     session: "CompactionSession",

@@ -1708,19 +1708,20 @@ def _get_messages_for_parser_model_stream(
     ]
 
 
-def _get_messages_for_output_model(team: "Team", messages: List[Message]) -> List[Message]:
+def _get_messages_for_output_model(team: "Team", run_messages: RunMessages) -> List[Message]:
     """Get the messages for the output model."""
     from copy import deepcopy
 
     # Copy the list and messages to avoid mutating the originals
-    messages = [deepcopy(m) for m in messages]
+    messages = [deepcopy(m) for m in run_messages.messages]
 
     if team.output_model_prompt is not None:
         system_message_exists = False
-        for message in messages:
-            if message.role == "system":
+        for index, message in enumerate(run_messages.messages):
+            # Only the team's own system message is replaced, never a message the caller added
+            if message is run_messages.system_message:
                 system_message_exists = True
-                message.content = team.output_model_prompt
+                messages[index].content = team.output_model_prompt
                 break
         if not system_message_exists:
             messages.insert(0, Message(role="system", content=team.output_model_prompt))

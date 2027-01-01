@@ -255,6 +255,9 @@ class ModelResponse:
         """Serialize ModelResponse to dictionary for caching."""
         _dict = asdict(self)
 
+        if self.citations is not None:
+            _dict["citations"] = self.citations.model_dump(mode="json", exclude_none=True)
+
         # Handle special serialization for audio
         if self.audio is not None:
             _dict["audio"] = self.audio.to_dict()
@@ -309,7 +312,7 @@ class ModelResponse:
             data["tool_executions"] = [ToolExecution.from_dict(te) for te in data["tool_executions"]]
 
         # Reconstruct citations
-        if data.get("citations") and isinstance(data["citations"], dict):
+        if isinstance(data.get("citations"), dict):
             data["citations"] = Citations(**data["citations"])
 
         # Reconstruct response usage (Metrics)

@@ -64,10 +64,10 @@ def endpoint():
 def pages(monkeypatch):
     data = {f"https://site{i}.example.org/guide.md": f"# Guide {i}\n\nOriginal guide" for i in range(3)}
 
-    async def fetch(url, **kwargs):
-        return url, data[url].encode()
+    async def fetch(url, max_bytes):
+        return url, data[url].encode(), "text/markdown"
 
-    monkeypatch.setattr("agno.knowledge.reader._website_ingest.afetch_public_page", fetch)
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", fetch)
     return data
 
 
@@ -121,7 +121,7 @@ def collection(request, tmp_path):
 
 @pytest.mark.parametrize("provider", ["ollama", "cohere", "mistral", "openai_like", "azure_openai"])
 def test_repeat_sync_ingestion_with_real_clients(provider, endpoint, pages, collection):
-    module = pytest.importorskip("agno.knowledge.embedder." + provider)
+    module = pytest.importorskip("agno.knowledge.embedder." + provider, exc_type=ImportError)
     if provider == "ollama":
         embedder = module.OllamaEmbedder(host=endpoint, dimensions=3)
     elif provider == "cohere":
@@ -233,14 +233,14 @@ def test_recover_first_import_keeps_source_and_citation(collection, monkeypatch,
         root + "/sitemap.xml": f"<urlset><url><loc>{url}/</loc></url></urlset>",
     }
 
-    async def fetch(target, **kwargs):
+    async def fetch(target, max_bytes):
         if target not in pages:
             httpx.Response(
                 503 if target == url + ".md" else 404, request=httpx.Request("GET", target)
             ).raise_for_status()
-        return target, pages[target].encode()
+        return target, pages[target].encode(), "text/html"
 
-    monkeypatch.setattr("agno.knowledge.reader._website_ingest.afetch_public_page", fetch)
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", fetch)
     report = kb.ingest(url=root, max_pages=2)
     assert report.failed == {url: "HTTP 503"}
     row = next(r for r in kb.get_content()[0] if r.metadata["_agno"]["source_url"] == url)
@@ -274,7 +274,7 @@ async def test_supplied_clients_never_fall_back_to_provider_defaults(
 ):
     from unittest.mock import AsyncMock, Mock
 
-    cls = getattr(pytest.importorskip("agno.knowledge.embedder." + module), provider)
+    cls = getattr(pytest.importorskip("agno.knowledge.embedder." + module, exc_type=ImportError), provider)
     embedder = cls(dimensions=3, async_client=object())
     kb = collection(embedder)
     first, second, third = pages

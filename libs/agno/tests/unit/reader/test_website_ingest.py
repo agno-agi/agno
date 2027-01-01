@@ -21,15 +21,15 @@ def serve(monkeypatch):
     def install(routes):
         seen = []
 
-        async def get(url, *, max_bytes, deadline):
-            assert max_bytes <= 2 * 1024 * 1024 and deadline <= 15
+        async def get(url, max_bytes):
+            assert max_bytes <= 2 * 1024 * 1024
             seen.append(url)
             response = routes.get(url, 404)
             if isinstance(response, int):
                 httpx.Response(response, request=httpx.Request("GET", url)).raise_for_status()
-            return url, response.encode()
+            return url, response.encode(), "text/html"
 
-        monkeypatch.setattr(site, "afetch_public_page", get)
+        monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", get)
         return seen
 
     return install
@@ -157,7 +157,7 @@ async def test_cancellation_stops_queued_extraction(monkeypatch):
     active = 0
     total = 0
 
-    async def get(url, **kwargs):
+    async def get(url, max_bytes):
         nonlocal active, total
         active += 1
         total += 1
@@ -168,7 +168,7 @@ async def test_cancellation_stops_queued_extraction(monkeypatch):
         finally:
             active -= 1
 
-    monkeypatch.setattr(site, "afetch_public_page", get)
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", get)
     task = asyncio.create_task(site._extract([site.Candidate(f"{ROOT}/{i}") for i in range(10)]))
     await asyncio.wait_for(started.wait(), timeout=2)
     task.cancel()
@@ -202,7 +202,10 @@ async def test_markdown_with_comments_and_example_form_stays_markdown(serve):
 
 async def test_same_page_redirect_keeps_the_source(monkeypatch):
     url = ROOT + "/guide"
-    monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(url + "/", b"<main>Welcome</main>")))
+    monkeypatch.setattr(
+        "agno.knowledge.reader.utils.public_fetch._fetch",
+        AsyncMock(return_value=(url + "/", b"<main>Welcome</main>", "text/html")),
+    )
     page = await site._fetch(site.Candidate(url))
     assert page.ok and page.url == url
 
@@ -230,7 +233,9 @@ async def test_transport_errors_are_actionable_without_exposing_private_values(m
     assert "final public URL" in page.error and "www.product.example" in page.error
     assert "private" not in page.error and "/guide" not in page.error
     assert "Agno" in redirect.request.headers["user-agent"]
-    monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(target, b"caf\xe9")))
+    monkeypatch.setattr(
+        "agno.knowledge.reader.utils.public_fetch._fetch", AsyncMock(return_value=(target, b"caf\xe9", "text/html"))
+    )
     assert "UTF-8" in (await site._fetch(site.Candidate(target))).error
     assert "private" not in site._error(ValueError("private"))
 

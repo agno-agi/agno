@@ -143,7 +143,7 @@ class ParallelMCPBackend(ContextBackend):
     fetch_batch_limit = 20  # web_fetch takes up to 20 URLs per request
 
     def _pages_from_fetch_payload(self, urls: list, payload: dict, max_chars: int = 50_000) -> list:
-        from agno.knowledge.reader.page_fetcher import FetchedPage
+        from agno.knowledge.fetcher.base import FetchedPage
 
         by_url: dict = {}
         for entry in payload.get("results") or []:
@@ -185,7 +185,7 @@ class ParallelMCPBackend(ContextBackend):
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
 
-        from agno.knowledge.reader.page_fetcher import FetchedPage, RateLimited, rate_limit_from_text
+        from agno.knowledge.fetcher.base import FetchedPage, RateLimited, rate_limit_from_text
 
         arguments: dict[str, Any] = {"urls": list(urls), "full_content": True}
         if not self.api_key:
