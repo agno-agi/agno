@@ -77,7 +77,7 @@ class OSInfo:
     mcp_enabled: bool
     mcp_path: Optional[str]
     auth_mode: str  # REST/WS plane only: "none" | "security_key" | "jwt" | "unknown"; MCP OAuth is signaled by `oauth`
-    discovered_via: str  # "info" | "probe"
+    discovered_via: str  # "info" | "readyz" | "probe"
     url_source: str = "default"  # "flag" | "env" | "env-file" | "client-config" | "default"
     # Provenance detail: the env file AGENTOS_URL came from ("env-file"), or the client
     # display names whose configs point at this OS ("client-config").
@@ -558,21 +558,28 @@ def operation_target(deadline: float, *, compose_file: Optional[Path] = None, wr
     if not write:
         for candidate in DEFAULT_URLS:
             with AgentOSAPI(candidate, timeout=min(remaining(deadline), DISCOVERY_TIMEOUT)) as api:
-                if (api.health() or {}).get("status") == "ok" and (api.info() or {}).get("agno_version"):
+                if (api.health() or {}).get("status") != "ok":
+                    continue
+                info = api.info()
+                if info and info.get("agno_version"):
+                    return candidate
+                if info is None and "agentos_mcp" in (api._get_json_or_none("/readyz") or {}):
                     return candidate
     raise CLIError("Run in a running Compose project or export AGENTOS_URL to select the server.")
 
 
-def wait_for_api(url: str, deadline: float) -> OSInfo:
+def wait_for_api(url: str, deadline: float, *, allow_public: bool = False) -> OSInfo:
     """Require positive identification and explicit MCP metadata before operating."""
     path = "/health"
     with build_client(base_url=url) as client:
         client.follow_redirects = False
 
-        def read(endpoint: str) -> Dict[str, Any]:
+        def read(endpoint: str) -> Optional[Dict[str, Any]]:
             nonlocal path
             path = endpoint
             response = client.get(path, timeout=min(remaining(deadline), DISCOVERY_TIMEOUT))
+            if allow_public and path == "/info" and response.status_code == 404:
+                return None
             if response.status_code in (401, 403):
                 raise CLIError(f"AgentOS {path} denied access (HTTP {response.status_code}).")
             if 300 <= response.status_code < 500:
@@ -587,29 +594,36 @@ def wait_for_api(url: str, deadline: float) -> OSInfo:
 
         while time.monotonic() < deadline:
             try:
-                if read("/health").get("status") != "ok":
+                if (read("/health") or {}).get("status") != "ok":
                     raise ValueError()
                 info = read("/info")
+                if info is None:
+                    # Public-only servers keep /info closed and publish MCP metadata on /readyz.
+                    ready = read("/readyz") or {}
+                    if ready.get("status") != "ok":
+                        raise ValueError()
+                    info = {"mcp": ready.get("agentos_mcp"), "auth_mode": "none"}
+                source = path
                 mcp = info.get("mcp")
                 if (
-                    not _str_or_none(info.get("agno_version"))
+                    (source == "/info" and not _str_or_none(info.get("agno_version")))
                     or not isinstance(mcp, dict)
                     or not isinstance(mcp.get("enabled"), bool)
                     or not _str_or_none(info.get("auth_mode"))
                     or not isinstance(info.get("readyz", False), bool)
                     or (mcp["enabled"] and not _str_or_none(mcp.get("path")))
                 ):
-                    raise CLIError("Invalid AgentOS /info metadata. Check the server version and MCP configuration.")
-                if info.get("readyz") and read("/readyz").get("status") != "ok":
+                    raise CLIError(f"Invalid AgentOS {path} metadata. Check the server version and MCP configuration.")
+                if info.get("readyz") and (read("/readyz") or {}).get("status") != "ok":
                     raise ValueError()
                 remaining(deadline)
                 return OSInfo(
                     url,
-                    info["agno_version"],
+                    info.get("agno_version"),
                     mcp["enabled"],
                     mcp.get("path"),
                     info["auth_mode"],
-                    "info",
+                    source.lstrip("/"),
                     oauth=_parse_mcp_oauth(mcp),
                 )
             except (httpx.HTTPError, ValueError):

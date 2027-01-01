@@ -1,4 +1,5 @@
 import json
+import shlex
 import subprocess
 
 import httpx
@@ -30,6 +31,10 @@ def install(monkeypatch, fake, mutate=None):
     calls = []
 
     def handle(request):
+        if request.method == "DELETE":
+            assert request.headers["mcp-session-id"] == "fake-session-1"
+            calls.append("DELETE")
+            return httpx.Response(204)
         calls.append(json.loads(request.content)["method"] if request.content else request.url.path)
         response = fake.handler(request)
         return mutate(request, response, calls) if mutate else response
@@ -44,6 +49,7 @@ def test_up_project_only(monkeypatch, tmp_path, port):
     project = tmp_path / "other.yml"
     project.touch()
     monkeypatch.setenv("AGENTOS_URL", "https://remote.invalid")
+    monkeypatch.setenv("AGNO_ADMIN_TOKEN", "other-deployment")
 
     def docker(args, **kwargs):
         assert args[3] == str(project) and kwargs["cwd"] == str(tmp_path)
@@ -65,11 +71,16 @@ def test_up_project_only(monkeypatch, tmp_path, port):
 
     monkeypatch.setattr(subprocess, "run", docker)
     monkeypatch.setattr("shutil.which", lambda name: name)
-    calls = install(monkeypatch, FakeAgentOS(auth_mode="none"))
+
+    def no_credentials(req, res, calls):
+        assert "authorization" not in req.headers
+        return res
+
+    calls = install(monkeypatch, FakeAgentOS(auth_mode="none"), no_credentials)
     data = invoke("up", "--file", str(project), "--pull")
     assert data["target"] == f"http://127.0.0.1:{port}"
     assert data["command"][-2:] == ["--pull", "always"] and "secret" not in str(data)
-    assert calls == ["/health", "/info", "initialize", "notifications/initialized", "tools/list"]
+    assert calls == ["/health", "/info", "initialize", "notifications/initialized", "tools/list", "DELETE"]
 
 
 @pytest.mark.parametrize("stopped", [True, False])
@@ -151,12 +162,18 @@ def test_cold_and_ready_timeout(monkeypatch):
     assert calls == ["/health", "/health", "/info", "/readyz"]
 
 
-def test_post_start_failure_preserves_command_and_never_stops(monkeypatch, tmp_path):
+@pytest.mark.parametrize("credential", ["OS_SECURITY_KEY", "AGNO_ADMIN_TOKEN"])
+def test_failed_up_retries_same_project_without_foreign_credentials(monkeypatch, tmp_path, credential):
+    project = tmp_path / "other project.yml"
+    project.touch()
     (tmp_path / "compose.yaml").touch()
+    monkeypatch.setenv("AGENTOS_URL", "https://other.invalid")
+    monkeypatch.setenv(credential, "test-admin-key")
     monkeypatch.setattr("shutil.which", lambda name: name)
     commands = []
 
     def docker(args, **kwargs):
+        assert args[3] == str(project)
         commands.append(args[4])
         if args[4] == "port":
             return subprocess.CompletedProcess(args, 0, stdout="127.0.0.1:8000")
@@ -166,11 +183,27 @@ def test_post_start_failure_preserves_command_and_never_stops(monkeypatch, tmp_p
         return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
 
     monkeypatch.setattr(subprocess, "run", docker)
-    calls = install(monkeypatch, FakeAgentOS(auth_mode="security_key"))
-    data = invoke("up", ok=False)
+
+    def local_only(req, res, calls):
+        assert req.url.host == "127.0.0.1"
+        assert "authorization" not in req.headers
+        return res
+
+    calls = install(monkeypatch, FakeAgentOS(auth_mode="security_key"), local_only)
+    data = invoke("up", "-f", project.name, ok=False)
     assert data["command"][-3:] == ["up", "-d", "--build"]
     assert data["checks"]["api"]["ok"] and data["checks"]["mcp"]["status_code"] == 401
     assert commands == ["up", "config", "port"] and calls == ["/health", "/info", "initialize"]
+    retry = shlex.split(data["hint"].split("Run agno ")[1].removesuffix(" to retry."))
+    assert retry == ["check", "--file", str(project)]
+    assert invoke(*retry, ok=False)["target"] == data["target"]
+    assert commands == ["up", "config", "port", "config", "port"]
+
+    monkeypatch.setenv("AGENTOS_URL", data["target"])
+    install(monkeypatch, FakeAgentOS(auth_mode="security_key"))
+    assert invoke("check", "-f", str(project))["checks"]["mcp"]["ok"]
+    project.unlink()
+    assert "Compose file not found" in invoke(*retry, ok=False)["error"]
 
 
 def test_compose_ignores_remote_metadata_and_udp(monkeypatch, tmp_path):
@@ -202,7 +235,7 @@ def test_mcp_notification_before_result_and_incomplete_identity(monkeypatch, inv
             if invalid:
                 body = res.json()
                 body["result"]["serverInfo"] = {}
-                return httpx.Response(200, json=body)
+                return httpx.Response(200, json=body, headers={"mcp-session-id": "fake-session-1"})
         elif calls[-1] == "tools/list":
             assert req.headers["mcp-protocol-version"] == "2025-03-26"
             assert req.headers["mcp-session-id"] == "fake-session-1"
@@ -216,7 +249,7 @@ def test_mcp_notification_before_result_and_incomplete_identity(monkeypatch, inv
 
     calls = install(monkeypatch, FakeAgentOS(auth_mode="none"), mutate)
     result = invoke("check", ok=not invalid)
-    assert calls[-1] == ("initialize" if invalid else "tools/list")
+    assert calls[-2:] == ["initialize" if invalid else "tools/list", "DELETE"]
     assert result["checks"]["mcp"]["ok"] == (not invalid)
 
 
@@ -239,14 +272,18 @@ def test_check_finishes_on_sse_reply_without_waiting_for_disconnect(monkeypatch,
 
     def mutate(req, res, calls):
         if calls[-1] == method:
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Events(res.content))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream", "mcp-session-id": "fake-session-1"},
+                stream=Events(res.content),
+            )
         return res
 
     calls = install(monkeypatch, FakeAgentOS(auth_mode="none"), mutate)
     result = invoke("check")
     assert closed == [True]
     assert result["checks"]["mcp"]["ok"]
-    assert calls[-1] == "tools/list"
+    assert calls[-2:] == ["tools/list", "DELETE"]
 
 
 def test_check_stops_at_deadline_during_sse_heartbeats(monkeypatch):
@@ -270,3 +307,43 @@ def test_check_stops_at_deadline_during_sse_heartbeats(monkeypatch):
     assert not invoke("check", ok=False)["checks"]["mcp"]["ok"]
     assert now[0] == 2
     assert calls[-1] == "initialize"
+
+
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_public_only_checks_require_mcp_metadata(monkeypatch, enabled):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost:9281")
+
+    def public(req, res, calls):
+        if req.url.path == "/info":
+            return httpx.Response(404)
+        if req.url.path == "/readyz":
+            ready = {"status": "ok"}
+            if enabled is not None:
+                ready["agentos_mcp"] = {"enabled": enabled, "path": "/mcp" if enabled else None}
+            return httpx.Response(200, json=ready)
+        return res
+
+    calls = install(monkeypatch, FakeAgentOS(auth_mode="none"), public)
+    result = invoke("check", ok=enabled is not None)
+    assert calls[:3] == ["/health", "/info", "/readyz"]
+    if enabled is None:
+        assert "Invalid AgentOS /readyz metadata" in result["error"]
+    else:
+        assert result["checks"]["mcp"]["enabled"] is enabled
+        assert ("tools/list" in calls) is enabled
+        monkeypatch.delenv("AGENTOS_URL")
+        assert invoke("check")["target"] == "http://localhost:7777"
+
+
+def test_check_open_localhost_does_not_send_credentials(monkeypatch):
+    monkeypatch.setenv("AGNO_ADMIN_TOKEN", "unrelated")
+
+    def anonymous(req, res, calls):
+        assert "authorization" not in req.headers
+        return res
+
+    install(monkeypatch, FakeAgentOS(auth_mode="none"), anonymous)
+    result = runner.invoke(app, ["check"])
+    assert result.exit_code == 0
+    assert "AgentOS API" in result.output and "MCP server" in result.output
+    assert result.output.isascii()

@@ -433,7 +433,13 @@ class PublicMiddleware:
                 from agno.os.public._limits import WORKERS
 
                 await WORKERS.run(ready, seconds=3)
-                await JSONResponse({"status": "ok", "database": "ok", "request_limits": "ok"})(scope, receive, send)
+                readiness: dict[str, Any] = {"status": "ok", "database": "ok", "request_limits": "ok"}
+                if not self.policy.authenticated_api:
+                    # Public-only deployments keep /info closed. Advertise only the public transport.
+                    from agno.os.router import _mcp_info
+
+                    readiness["agentos_mcp"] = _mcp_info(self.agent_os, public_only=True).model_dump()
+                await JSONResponse(readiness)(scope, receive, send)
                 return
             if path in ("/agents", "/teams") and method == "GET":
                 await JSONResponse(

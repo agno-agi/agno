@@ -38,9 +38,14 @@ is healthy. Verification initializes MCP and lists tools without running them.
 OAuth servers can answer with a sign-in challenge.
 
 Inside an API container, `agno check` uses the exported `AGENTOS_URL` directly.
-Outside Compose, export that variable to select a deployment. Use HTTPS for remote
-credentials (`AGNO_ADMIN_TOKEN` or `OS_SECURITY_KEY`). Startup always checks the
-project it started, even when a different URL is exported.
+Outside Compose, export that variable to select a deployment. Startup always checks
+the project it started. Use `agno check -f other.yml` to repeat the check for a
+specific Compose file, even when a different URL is exported.
+
+Checks try MCP anonymously first. For a protected server, export `AGENTOS_URL`
+with the exact URL printed by the check and set `AGNO_ADMIN_TOKEN` or
+`OS_SECURITY_KEY` for that server. Remote credentials require HTTPS.
+Public-only deployments keep `/info` closed and advertise MCP through `/readyz`.
 
 With only Docker installed, run `docker compose up -d --build` and then
 `docker compose exec agentos-api agno check`. Use your API service's name.

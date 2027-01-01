@@ -953,6 +953,7 @@ def test_infra_down_dry_run_volumes(monkeypatch, tmp_path):
 
 
 def test_infra_up_runs_compose(monkeypatch, tmp_path, fake_os):
+    monkeypatch.setenv("AGENTOS_URL", "http://127.0.0.1:8100")
     monkeypatch.setenv("OS_SECURITY_KEY", fake_os.security_key)
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     monkeypatch.chdir(tmp_path)

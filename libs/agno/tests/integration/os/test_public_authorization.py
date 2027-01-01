@@ -4,6 +4,7 @@ import json
 import time
 from contextlib import ExitStack
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import jwt
 import pytest
@@ -484,6 +485,27 @@ def test_unverified_development_middleware_cannot_open_the_public_api(runtime):
     app.add_middleware(AuthMiddleware, validate=False, authorization=True)
     response = TestClient(app).get("/config", headers=auth(token(key="untrusted-signature-key-at-least-32-bytes")))
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_public_readiness_advertises_only_the_public_mcp_transport(runtime, enabled):
+    runtime.os.authorization = False
+    runtime.os.authorization_config = None
+    runtime.surface.mcp = enabled
+    runtime.limiter.engine = MagicMock()
+    client = TestClient(runtime.os.get_app())
+    assert client.get("/info").status_code == 404
+    assert client.get("/readyz").json() == {
+        "status": "ok",
+        "database": "ok",
+        "request_limits": "ok",
+        "agentos_mcp": {
+            "enabled": enabled,
+            "path": "/mcp" if enabled else None,
+            "oauth": None,
+            "tool_run_endpoint": False,
+        },
+    }
 
 
 def test_public_only_mode_retains_its_closed_api_and_sockets(runtime):

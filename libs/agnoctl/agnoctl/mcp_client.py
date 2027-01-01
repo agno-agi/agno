@@ -7,6 +7,7 @@ plain httpx so the CLI does not depend on the mcp package.
 
 import json
 import time
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -114,12 +115,25 @@ def _verify_mcp(
                 raise httpx.TimeoutException("MCP handshake timed out")
             return seconds
 
-        with build_client(timeout=timeout) as client:
+        with build_client(timeout=timeout) as client, ExitStack() as cleanup:
             if strict:
                 client.follow_redirects = False
 
+            def close_session() -> None:
+                # Some servers do not support DELETE. Cleanup must not change the verification result.
+                with suppress(httpx.HTTPError):
+                    with client.stream(
+                        "DELETE", mcp_url, headers=headers, timeout=min(2.0, remaining()), follow_redirects=False
+                    ):
+                        pass
+
             def post(message: Dict[str, Any]) -> Tuple[httpx.Response, Optional[Dict[str, Any]]]:
                 with client.stream("POST", mcp_url, headers=headers, timeout=remaining(), json=message) as response:
+                    if message["method"] == "initialize" and response.is_success:
+                        session_id = response.headers.get(SESSION_HEADER)
+                        if session_id:
+                            headers[SESSION_HEADER] = session_id
+                            cleanup.callback(close_session)
                     remaining()
                     if not response.is_success or "id" not in message:
                         return response, None
@@ -193,9 +207,6 @@ def _verify_mcp(
                 return MCPVerifyResult(ok=False, error="Invalid MCP initialize response.")
             if strict:
                 headers["MCP-Protocol-Version"] = init_message["result"]["protocolVersion"]
-            session_id = init_response.headers.get(SESSION_HEADER)
-            if session_id:
-                headers[SESSION_HEADER] = session_id
 
             initialized, _ = post({"jsonrpc": "2.0", "method": "notifications/initialized"})
             if strict and not initialized.is_success:
