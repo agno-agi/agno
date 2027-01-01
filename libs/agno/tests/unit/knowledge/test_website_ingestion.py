@@ -43,15 +43,10 @@ def site(monkeypatch):
         "<urlset>" + "".join(f"<url><loc>{SITE}/{path}</loc></url>" for path in pages) + "</urlset>"
     )
 
-    async def fetch(url, **kwargs):
-        return url, data[url].encode()
+    async def fetch(url, max_bytes):
+        return url, data[url].encode(), "text/markdown" if url.endswith(".md") else "text/html"
 
-    async def http_fetch(url, max_bytes):
-        final, body = await fetch(url)
-        return final, body, "text/html"
-
-    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", http_fetch)
-    monkeypatch.setattr("agno.knowledge.reader._website_ingest.afetch_public_page", fetch)
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", fetch)
     return data
 
 
@@ -419,8 +414,8 @@ def test_single_page_keeps_markdown_distinct(kb, site):
 def test_redirect_preserves_previous_revision(kb, site, vector_db):
     url = SITE + "/teams/overview.md"
     assert kb.ingest(url=url, max_pages=1).indexed == [url]
-    login = (SITE + "/login", b"<html><main>Sign in to continue</main></html>")
-    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", new=AsyncMock(return_value=login)):
+    login = (SITE + "/login", b"<html><main>Sign in to continue</main></html>", "text/html")
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", new=AsyncMock(return_value=login)):
         report = kb.ingest(url=url, max_pages=1)
     assert "Redirected" in report.failed[url] and "/login" in report.failed[url]
     assert kb.ingest(url=url, max_pages=1).skipped == [url]
@@ -598,7 +593,12 @@ async def test_tool_registration_respects_overrides(kb, intelligent):
 
 
 @pytest.mark.parametrize("first", ["site", "markdown"])
-def test_paired_urls_keep_one_page_across_refreshes(kb, site, first):
+@pytest.mark.parametrize("http_fetcher", [False, True])
+def test_paired_urls_keep_one_page_across_refreshes(kb, site, first, http_fetcher):
+    from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+    if http_fetcher:
+        kb.fetcher = HttpxPageFetcher()
     url = SITE + "/teams/overview"
     md = url + ".md"
     source = md if first == "markdown" else url
@@ -812,12 +812,12 @@ def test_missing_markdown_uses_rendered_page_only_during_discovery(kb, site, vec
     site[rendered] = "<main>Rendered instructions</main>"
     assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
 
-    async def fetch(target, **kwargs):
+    async def fetch(target, max_bytes):
         if target == md:
             httpx.Response(status, request=httpx.Request("GET", target)).raise_for_status()
-        return target, site[target].encode()
+        return target, site[target].encode(), "text/html"
 
-    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch):
         assert kb.ingest(url=md, max_pages=1).failed[url] == f"HTTP {status}"
         assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).updated
         assert "Rendered instructions" in vector_db.upserted_documents[-1].content
@@ -837,12 +837,12 @@ def test_noscript_fallback_preserves_indexed_markdown(kb, site, vector_db):
         "<body><noscript>Enable JavaScript</noscript><div id='root'></div><script src='/app.js'></script></body>"
     )
 
-    async def fetch(target, **kwargs):
+    async def fetch(target, max_bytes):
         if target == md:
             httpx.Response(404, request=httpx.Request("GET", target)).raise_for_status()
-        return target, site[target].encode()
+        return target, site[target].encode(), "text/html"
 
-    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch):
         report = kb.ingest(url=SITE, instructions="teams", max_pages=2)
     assert report.failed[url] == "empty page"
     assert kb.ingest(url=md, max_pages=1).skipped == [url]
@@ -1013,16 +1013,12 @@ def test_discovered_markdown_can_fall_back_to_rendered_page(kb, site, http_fetch
     kb.fetcher = HttpxPageFetcher() if http_fetcher else None
     page = next(p for p in kb.discover(url=SITE) if p.url == url + ".md")
 
-    async def fetch(target, *args, **kwargs):
+    async def fetch(target, max_bytes):
         if target == page.url:
             httpx.Response(404, request=httpx.Request("GET", target)).raise_for_status()
-        body = site[target].encode()
-        return (target, body, "text/html") if http_fetcher else (target, body)
+        return target, site[target].encode(), "text/html"
 
-    with (
-        patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch),
-        patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch),
-    ):
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch):
         assert kb.ingest(urls=[page.url]).indexed == [url]
         assert kb.refresh().skipped == [url]
     assert kb.get_content()[0][0].metadata["_agno"]["fetch_url"] == url
@@ -1087,12 +1083,28 @@ def test_collection_pages_follow_current_fetcher(kb, site):
     assert kb.get_status().content_count == 1
 
 
-def test_http_refresh_rejects_json_error_response(kb, site, vector_db):
+@pytest.mark.parametrize("http_fetcher", [False, True])
+@pytest.mark.parametrize("mime", ["text/plain", "text/markdown"])
+def test_text_responses_keep_literal_placeholders(kb, vector_db, mime, http_fetcher):
+    from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+    if http_fetcher:
+        kb.fetcher = HttpxPageFetcher()
+    url = SITE + "/guide"
+    text = "Use <filename> and <token> to configure."
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", return_value=(url, text.encode(), mime)):
+        assert kb.ingest(urls=[url]).indexed == [url]
+    assert text in vector_db.upserted_documents[-1].content
+
+
+@pytest.mark.parametrize("http_fetcher", [False, True])
+def test_http_refresh_rejects_json_error_response(kb, site, vector_db, http_fetcher):
     from agno.knowledge.fetcher.httpx import HttpxPageFetcher
 
     url = SITE + "/guide"
     site[url] = "<main>Useful instructions</main>"
-    kb.fetcher = HttpxPageFetcher()
+    if http_fetcher:
+        kb.fetcher = HttpxPageFetcher()
     assert kb.ingest(urls=[url]).indexed == [url]
     error = url, b'{"error":"temporarily unavailable"}', "application/json; charset=utf-8"
     with patch("agno.knowledge.reader.utils.public_fetch._fetch", return_value=error):

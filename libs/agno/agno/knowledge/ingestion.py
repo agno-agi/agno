@@ -264,7 +264,7 @@ async def _ingest(
         for page in selected:
             try:
                 await resolve_page(
-                    knowledge, page, user_id, single_page=url is not None and max_pages == 1 and page_fetcher is None
+                    knowledge, page, user_id, single_page=url is not None and max_pages == 1 and not override
                 )
             except PageStorageError as exc:
                 report.failed[page.url] = str(exc)

@@ -74,6 +74,9 @@ except ImportError:
     raise ImportError("`google-cloud-storage` not installed. Please install it with `pip install google-cloud-storage`")
 
 
+_KNOWLEDGE_WRITE_RETRIES = 5
+
+
 class GcsJsonDb(BaseDb):
     def __init__(
         self,
@@ -2071,6 +2074,22 @@ class GcsJsonDb(BaseDb):
         owner = item.get("user_id")
         return owner is None or owner == user_id
 
+    def _update_knowledge_items(self, update: Callable[[List[Dict[str, Any]]], None]) -> None:
+        from google.cloud.exceptions import PreconditionFailed  # type: ignore[import-untyped]
+
+        # Serialize local writers. If another client changed the blob, reapply
+        # the mutation to its latest generation, including the ownership check.
+        with self._knowledge_lock:
+            for attempt in range(_KNOWLEDGE_WRITE_RETRIES + 1):
+                items, generation = self._read_json_file_with_generation(self.knowledge_table_name)
+                update(items)
+                try:
+                    self._write_json_file(self.knowledge_table_name, items, if_generation_match=generation)
+                    return
+                except PreconditionFailed:
+                    if attempt == _KNOWLEDGE_WRITE_RETRIES:
+                        raise
+
     def delete_knowledge_content(self, id: str, user_id: Optional[str] = None):
         """Delete knowledge content by ID.
 
@@ -2078,18 +2097,15 @@ class GcsJsonDb(BaseDb):
             id (str): The ID of the knowledge row to delete.
             user_id (Optional[str]): The ID of the user. If provided, only rows owned by that user are deleted.
         """
-        try:
-            with self._knowledge_lock:
-                knowledge_items = self._read_json_file(self.knowledge_table_name)
-                knowledge_items = [
-                    item
-                    for item in knowledge_items
-                    if not (item.get("id") == id and (user_id is None or item.get("user_id") == user_id))
-                ]
-                self._write_json_file(self.knowledge_table_name, knowledge_items)
-        except Exception as e:
-            log_warning(f"Error deleting knowledge content: {str(e)}")
-            raise e
+
+        def delete(items: List[Dict[str, Any]]) -> None:
+            items[:] = [
+                item
+                for item in items
+                if not (item.get("id") == id and (user_id is None or item.get("user_id") == user_id))
+            ]
+
+        self._update_knowledge_items(delete)
 
     def get_knowledge_content(self, id: str, user_id: Optional[str] = None) -> Optional[KnowledgeRow]:
         """Get knowledge content by ID.
@@ -2163,31 +2179,18 @@ class GcsJsonDb(BaseDb):
 
     def upsert_knowledge_content(self, knowledge_row: KnowledgeRow):
         """Upsert knowledge content in the GCS JSON file."""
-        try:
-            with self._knowledge_lock:
-                knowledge_items = self._read_json_file(self.knowledge_table_name, create_table_if_not_found=True)
-                knowledge_dict = knowledge_row.model_dump()
 
-                # Find existing item to update
-                item_updated = False
-                for i, existing_item in enumerate(knowledge_items):
-                    if existing_item.get("id") == knowledge_row.id:
-                        # A scoped write must not overwrite an item it does not own
-                        if knowledge_row.user_id is not None and existing_item.get("user_id") != knowledge_row.user_id:
-                            raise ValueError(f"Knowledge content {knowledge_row.id} not found")
-                        knowledge_items[i] = knowledge_dict
-                        item_updated = True
-                        break
+        def upsert(items: List[Dict[str, Any]]) -> None:
+            for i, item in enumerate(items):
+                if item.get("id") == knowledge_row.id:
+                    if knowledge_row.user_id is not None and item.get("user_id") != knowledge_row.user_id:
+                        raise ValueError(f"Knowledge content {knowledge_row.id} not found")
+                    items[i] = knowledge_row.model_dump()
+                    return
+            items.append(knowledge_row.model_dump())
 
-                if not item_updated:
-                    knowledge_items.append(knowledge_dict)
-
-                self._write_json_file(self.knowledge_table_name, knowledge_items)
-                return knowledge_row
-
-        except Exception as e:
-            log_warning(f"Error upserting knowledge row: {str(e)}")
-            raise e
+        self._update_knowledge_items(upsert)
+        return knowledge_row
 
     # -- Eval methods --
     def create_eval_run(self, eval_run: EvalRunRecord) -> Optional[EvalRunRecord]:

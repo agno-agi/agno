@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from agno.knowledge.fetcher.base import FetchedPage, PageFetcher
+from agno.knowledge.fetcher.base import _TEXT_CONTENT_TYPES, FetchedPage, PageFetcher
 from agno.knowledge.ingestion import Candidate
 from agno.knowledge.page._source import PageSource, is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
@@ -416,13 +416,10 @@ def _html(page: Candidate, text: str) -> FetchedPage:
 
 
 async def _fetch(page: Candidate, *, use_httpx: bool = False) -> FetchedPage:
-    async def download(url: str) -> tuple[str, bytes, str]:
-        if use_httpx:
-            from agno.knowledge.reader.utils.public_fetch import _fetch as fetch
+    from agno.knowledge.reader.utils.public_fetch import _fetch as fetch
 
-            return await asyncio.wait_for(fetch(url, _MAX_BYTES), timeout=15)
-        final, raw = await afetch_public_page(url, max_bytes=_MAX_BYTES, deadline=15)
-        return final, raw, ""
+    async def download(url: str) -> tuple[str, bytes, str]:
+        return await asyncio.wait_for(fetch(url, _MAX_BYTES), timeout=15)
 
     target = page.fetch_url or page.url
     try:
@@ -439,12 +436,14 @@ async def _fetch(page: Candidate, *, use_httpx: bool = False) -> FetchedPage:
         final = _validate(final, None)
         if canonical_page_url(final) not in (canonical_page_url(target), page.url):
             return FetchedPage(page.url, error=f"Redirected to a different page. Use {final} directly.")
+        mime = content_type.partition(";")[0].strip().lower()
+        if mime == "application/json" or mime.endswith("+json"):
+            return FetchedPage(page.url, error=f"not-html ({mime})")
         if use_httpx:
             # Preserve the fetcher's PDF and charset support on the bounded
             # transport. HTML still goes through the website sign-in checks.
-            from agno.knowledge.fetcher.httpx import _TEXT_CONTENT_TYPES, _is_html, _pdf_page_text
+            from agno.knowledge.fetcher.httpx import _is_html, _pdf_page_text
 
-            mime = content_type.partition(";")[0].strip().lower()
             if mime == "application/pdf" or raw.startswith(b"%PDF-"):
                 return await asyncio.to_thread(_pdf_page_text, page.url, raw)
             response = httpx.Response(200, content=raw, headers={"content-type": content_type})
@@ -455,11 +454,13 @@ async def _fetch(page: Candidate, *, use_httpx: bool = False) -> FetchedPage:
             text = raw.decode()
         if "\x00" in text:
             return FetchedPage(page.url, error="binary content")
-        if page.markdown_url and not _looks_like_html(text):
+        if (page.markdown_url or mime in _TEXT_CONTENT_TYPES) and not _looks_like_html(text):
             if len(text) > _MAX_CHARS:
                 return FetchedPage(page.url, error="page exceeds character limit")
             if "<form" in text.lower() and await asyncio.to_thread(_markdown_has_sign_in_form, text):
                 return FetchedPage(page.url, error="Page requires sign-in")
+            if not page.markdown_url:
+                return FetchedPage(page.url, text, page.title)
             content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)
             from agno.knowledge.chunking.page import clean_heading
 

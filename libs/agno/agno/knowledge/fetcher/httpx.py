@@ -5,7 +5,7 @@ from typing import List, Optional
 
 import httpx
 
-from agno.knowledge.fetcher.base import FetchedPage
+from agno.knowledge.fetcher.base import _TEXT_CONTENT_TYPES, FetchedPage
 from agno.knowledge.reader.utils.url_validation import (
     is_host_allowed,
     make_async_redirect_guard,
@@ -16,8 +16,6 @@ try:
     from bs4 import BeautifulSoup  # noqa: F401
 except ImportError:
     raise ImportError("The `bs4` package is not installed. Please install it via `pip install beautifulsoup4`.")
-
-_TEXT_CONTENT_TYPES = ("text/plain", "text/markdown")
 
 
 def extract_page_text(html: str) -> str:

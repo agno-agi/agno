@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Protocol, runtime_checkable
 
+_TEXT_CONTENT_TYPES = ("text/plain", "text/markdown")
+
 
 @dataclass
 class FetchedPage:
