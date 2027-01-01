@@ -248,8 +248,11 @@ class _PageKnowledge(Knowledge):
         """Read-only, revision-aware page commands and chat/MCP tools."""
         return PageFileSystem(knowledge=self)
 
-    def _refresh_args(self, reindex: bool, validate_discovery: Optional[_Validation]) -> dict[str, Any]:
+    def _refresh_args(
+        self, reindex: bool, validate_discovery: Optional[_Validation], paths: Optional[list[str]] = None
+    ) -> dict[str, Any]:
         return dict(
+            paths=paths,
             url=self.index_url,
             public_url=self.public_url,
             transform=self.transform,
@@ -261,39 +264,61 @@ class _PageKnowledge(Knowledge):
     def refresh(
         self,
         *,
+        paths: Optional[list[str]] = None,
+        content_ids: Optional[list[str]] = None,
+        user_id: Optional[str] = None,
         reindex: bool = False,
         validate_discovery: Optional[_Validation] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Reconcile the site using this collection's configured source; prefer this over sync_pages().
 
+        With paths, publish only those exact pages and never prune.
         Validation runs under the namespace lock before publication. An
         incomplete_discovery error logs the reason for incomplete discovery.
         """
-        return self.sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
+        if content_ids is not None or user_id is not None:
+            raise ValueError("Managed collections use shared page paths")
+        return self.sync_pages(**self._refresh_args(reindex, validate_discovery, paths), on_progress=on_progress)
 
     async def arefresh(
         self,
         *,
+        paths: Optional[list[str]] = None,
+        content_ids: Optional[list[str]] = None,
+        user_id: Optional[str] = None,
         reindex: bool = False,
         validate_discovery: Optional[_Validation] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Refresh on bounded workers. Both callbacks are synchronous."""
-        return await self.async_sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
+        if content_ids is not None or user_id is not None:
+            raise ValueError("Managed collections use shared page paths")
+        return await self.async_sync_pages(
+            **self._refresh_args(reindex, validate_discovery, paths), on_progress=on_progress
+        )
 
     def stream_refresh(
-        self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
+        self,
+        *,
+        paths: Optional[list[str]] = None,
+        reindex: bool = False,
+        validate_discovery: Optional[_Validation] = None,
     ) -> Iterator[_Event]:
         """Yield progress snapshots and a final SyncReport."""
-        yield from self.stream_sync_pages(**self._refresh_args(reindex, validate_discovery))
+        yield from self.stream_sync_pages(**self._refresh_args(reindex, validate_discovery, paths))
 
     async def astream_refresh(
-        self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
+        self,
+        *,
+        paths: Optional[list[str]] = None,
+        reindex: bool = False,
+        validate_discovery: Optional[_Validation] = None,
     ) -> AsyncGenerator[_Event, None]:
         """Stream refresh progress. Close the iterator to cancel early."""
         events = cast(
-            AsyncGenerator[_Event, None], self.astream_sync_pages(**self._refresh_args(reindex, validate_discovery))
+            AsyncGenerator[_Event, None],
+            self.astream_sync_pages(**self._refresh_args(reindex, validate_discovery, paths)),
         )
         try:
             async for event in events:
