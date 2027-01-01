@@ -68,6 +68,10 @@ class PublicSurface:
     sockets. HTTP runs retain public input limits and quotas.
     Selecting a workflow still requires authentication, even on an open server.
 
+    Rate limits use ``namespace``, then an explicitly supplied ``AgentOS.id``, then
+    ``"default"``. Replicas share counters across restarts. Use distinct namespaces
+    for independent applications sharing a PostgreSQL database.
+
     ``enforce_browser_origins=True`` rejects run and workflow-socket requests with
     an Origin outside AgentOS's exact/regex CORS policy. Browsers also send Origin
     on same-origin POSTs and WebSockets, so a page served from the AgentOS's own
@@ -106,8 +110,13 @@ class PublicSurface:
         if not isinstance(agent_os.db, PostgresDb):
             raise ValueError("PublicSurface requires a synchronous PostgreSQL AgentOS db")
         namespace = self.namespace if self.namespace is not None else agent_os._explicit_id
+        if namespace is None:
+            namespace = "default"
         if not isinstance(namespace, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", namespace):
-            raise ValueError("PublicSurface requires a stable explicit namespace or AgentOS.id")
+            raise ValueError(
+                "PublicSurface namespace must be 1-64 characters, start with a letter or digit, "
+                "and contain only ASCII letters, digits, or _ . : -"
+            )
         if min(self.max_body_bytes, self.max_run_seconds, self.max_output_bytes, self.max_active_runs) <= 0:
             raise ValueError("PublicSurface request bounds must be positive")
         self.namespace = namespace

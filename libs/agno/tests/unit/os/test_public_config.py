@@ -7,19 +7,59 @@ from agno.os import AgentOS
 from agno.os.public import PublicSurface, RateLimit
 
 
-def test_object_selection_identity_and_stable_namespace():
-    db = PostgresDb(db_engine=create_engine("postgresql+psycopg://unused:unused@127.0.0.1:1/unused"))
+@pytest.fixture
+def db():
+    return PostgresDb(db_engine=create_engine("postgresql+psycopg://unused:unused@127.0.0.1:1/unused"))
+
+
+@pytest.mark.parametrize(
+    "os_id, namespace, expected",
+    [
+        (None, None, "default"),
+        ("stable", None, "stable"),
+        ("stable", "custom", "custom"),
+        (None, "custom", "custom"),
+    ],
+)
+def test_public_rate_limit_namespace(db, os_id, namespace, expected):
+    surface = PublicSurface(namespace=namespace)
+    agent_os = AgentOS(id=os_id, db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    agent_os.get_app()
+    assert surface.namespace == expected
+    assert surface._limiter.namespace == expected
+
+
+@pytest.mark.parametrize(
+    "os_id, namespace",
+    [
+        ("stable", ""),
+        ("stable", " "),
+        ("stable", "bad/name"),
+        ("stable", "-leading"),
+        ("stable", "a" * 65),
+        ("stable", 0),
+        ("", None),
+        ("bad/id", None),
+    ],
+)
+def test_invalid_public_rate_limit_namespace(db, os_id, namespace):
+    surface = PublicSurface(namespace=namespace)
+    agent_os = AgentOS(id=os_id, db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    with pytest.raises(ValueError, match="namespace"):
+        agent_os.get_app()
+
+
+def test_object_selection_identity(db):
     visible = Agent(id="visible")
     surface = PublicSurface(agents=[visible, visible])
-    os = AgentOS(id="stable", db=db, agents=[visible], public=surface, auto_provision_dbs=False, telemetry=False)
+    os = AgentOS(db=db, agents=[visible], public=surface, auto_provision_dbs=False, telemetry=False)
     os.get_app()
-    assert surface.agents == [visible] and surface.namespace == "stable"
+    assert surface.agents == [visible]
     with pytest.raises(ValueError, match="not prepared"):
         surface.limiter
     for invalid in (
         PublicSurface(agents=[Agent(id="visible")]),
         PublicSurface(agents=[object()]),
-        PublicSurface(namespace=""),
     ):
         instance = AgentOS(db=db, agents=[visible], public=invalid, telemetry=False, auto_provision_dbs=False)
         with pytest.raises(ValueError):

@@ -257,3 +257,27 @@ after a server restart. Anonymous requests and reuse after revocation returned
 **Result:** The deployment hook issued a credential, started and read a private workflow run, and rejected the revoked credential.
 
 ---
+
+### declared_service_accounts.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py`
+on fresh PostgreSQL storage without a public namespace override.
+
+**Result:** The deployment hook started and read its private workflow run.
+The revoked credential was rejected.
+
+---
+
+### declared_service_accounts_server.py
+
+**Status:** PASS
+
+**Description:** Started `cookbook/05_agent_os/07_security/declared_service_accounts_server.py`
+with TestClient, a fresh PostgreSQL database and a temporary verification key.
+
+**Result:** Readiness returned 200. The public limiter used the explicit AgentOS
+ID `docs-sync-demo` without a namespace override.
+
+---
