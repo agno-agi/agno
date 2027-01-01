@@ -71,16 +71,25 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
 
     async def _pages(self, run: AnyRunOutput, citations: CitationScorer) -> tuple[str, dict]:
         from agno.knowledge.page import PageChanged, PageMoved, PageNotFound, PageNotMarkdown
-        from agno.knowledge.page.context import _observation
+        from agno.knowledge.page.context import _observations
         from agno.knowledge.page.search import to_site_path
 
         report = citations.inspect(run.get_content_as_string())
-        # Page search tools retain storage paths, whereas initial context uses site paths.
-        observation = _observation(run)
-        revisions = {k: set(v) for k, v in observation.revisions.items()} if observation else {}
+        # Looking up evidence must not create a tracker for a standalone answer.
+        scope = _observations.get()
+        observation = scope.get(run.run_id) if scope and run.run_id else None
         live = getattr(run, "_page_revisions", None)
-        for path, seen in (live or {}).items():
-            revisions.setdefault(path, set()).update(seen)
+        revisions: dict[str, set[str]] = {}
+        for tracker in (observation.revisions if observation else None, live):
+            if tracker is None:
+                continue
+            for cited_path in report.paths:
+                if cited_path in tracker:
+                    revisions.setdefault(cited_path, set()).update(tracker[cited_path])
+                elif tracker.overflowed:
+                    # Even a search reference cannot rule out a discarded conflicting revision.
+                    raise _RevisionError(f"page revision tracking budget exceeded for {cited_path}")
+        # Search references use storage paths, whereas context and reads use site paths.
         for group in getattr(run, "references", None) or ():
             for ref in group.references or ():
                 meta = ref.get("meta_data") if isinstance(ref, dict) else None
@@ -89,7 +98,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
                 path, revision = meta.get("path"), meta.get("revision")
                 if isinstance(path, str) and path.endswith(".md") and isinstance(revision, str) and revision:
                     revisions.setdefault(to_site_path(path), set()).add(revision)
-        pinned = live is not None or bool(revisions) or (observation is not None and observation.evidence is not None)
+        pinned = live is not None or observation is not None or bool(revisions)
         try:
             documents = await report._read_documents(
                 self.knowledge, self.max_evidence_chars, revisions if pinned else None
