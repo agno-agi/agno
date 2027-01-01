@@ -79,6 +79,31 @@ class PageEvidence:
         return "\n\n".join(blocks)
 
 
+# Charge for the UTF-8 identifiers and a fixed allowance per dictionary entry
+# so many short paths cannot consume disproportionate memory.
+_MAX_REVISION_BYTES = 1024 * 1024
+
+
+class _PageRevisions(dict[str, set[str]]):
+    used = 0
+    overflowed = False
+
+    def record(self, path: str, revision: Optional[str]) -> None:
+        seen = self.get(path)
+        if not revision or (seen and (revision in seen or len(seen) == 2)):
+            return  # Two distinct revisions already establish a conflict.
+        if self.overflowed and seen is None:
+            return  # A later read cannot recover a discarded observation.
+        cost = len(revision.encode()) + (256 + len(path.encode()) if seen is None else 0)
+        if self.used + cost > _MAX_REVISION_BYTES:
+            self.overflowed = True
+            # If the second revision did not fit, the first alone is unsafe.
+            self.pop(path, None)
+            return
+        self.used += cost
+        self.setdefault(path, set()).add(revision)
+
+
 @dataclass
 class _PageObservation:
     """Transient, private to one turn. Neither the evidence nor the rendered text goes into session metadata."""
@@ -86,11 +111,7 @@ class _PageObservation:
     evidence: Optional[PageEvidence] = None
     rendered: Optional[str] = None
     duration_ms: Optional[float] = None
-    revisions: dict[str, set[str]] = field(default_factory=dict)
-
-    def record(self, path: str, revision: Optional[str]) -> None:
-        if revision and (path in self.revisions or len(self.revisions) < 256):
-            self.revisions.setdefault(path, set()).add(revision)
+    revisions: _PageRevisions = field(default_factory=_PageRevisions)
 
 
 # A child task inherits the scope, but never the parent's observation.
@@ -104,19 +125,19 @@ def _observation(run_context: Any) -> Optional[_PageObservation]:
     return observations.setdefault(run_context.run_id, _PageObservation())
 
 
-def _record_revisions(run_context: Any, revisions: Iterator[tuple[str, Optional[str]]]) -> None:
-    """Keep only revision identifiers on the live output, even outside an evaluation scope."""
+def _record_revisions(run_context: Any, revisions: Iterable[tuple[str, Optional[str]]] = ()) -> None:
+    """Even an empty tracker requires pinned evidence after a failed lookup."""
     output = run_context._reference_output() if hasattr(run_context, "_reference_output") else None
     observation = _observation(run_context)
     if output is None and observation is None:
         return
-    # An empty mapping distinguishes observed but unversioned pages from an unpinned answer.
-    live = vars(output).setdefault("_page_revisions", {}) if output is not None else None
+    tracker = observation.revisions if observation is not None else _PageRevisions()
+    if output is not None:
+        tracker = vars(output).setdefault("_page_revisions", tracker)
     for path, revision in revisions:
-        if observation is not None:
-            observation.record(path, revision)
-        if live is not None and revision and (path in live or len(live) < 256):
-            live.setdefault(path, set()).add(revision)
+        tracker.record(path, revision)
+        if observation is not None and observation.revisions is not tracker:
+            observation.revisions.record(path, revision)
 
 
 def _group(result: PageSearchResult, hits: Optional[Iterable[Union[CompactHit, ConfidenceHit]]] = None) -> PageEvidence:

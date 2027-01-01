@@ -668,3 +668,153 @@ async def test_grounding_pins_live_page_reads(docs, source, use_async, as_team):
     docs.aread_page.assert_not_called()
     docs.aread_full_page.assert_awaited_once_with("/guide.md", revision="r1", max_chars=72000)
     scorer._evaluator.arun.assert_not_awaited()
+
+
+@pytest.fixture
+def page_run(docs):
+    from agno.knowledge.page.context import _observations
+    from agno.run.base import RunContext
+    from agno.scorer import CitationScorer, GroundednessScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    docs.aread_page = AsyncMock(return_value=SimpleNamespace(revision="latest"))
+    docs.aread_full_page = AsyncMock(return_value="Agent(tool_call_limit=3)")
+    scorer = GroundednessScorer("openai:test", knowledge=docs, citations=CitationScorer("https://example.org"))
+    verdict = BinaryJudgeResponse(passed=True, reason="supported")
+    scorer._evaluator = SimpleNamespace(arun=AsyncMock(return_value=SimpleNamespace(content=verdict)))
+    run = RunOutput(run_id="run")
+    context = RunContext(run_id="run", session_id="s")
+    context._bind_references(run)
+    kit = PageFileSystem(knowledge=docs).tool()
+
+    async def browse(command, async_mode):
+        if async_mode:
+            return await kit.async_functions["query_pages"].entrypoint(command, run_context=context)
+        return kit.functions["query_pages"].entrypoint(command, run_context=context)
+
+    async def score(path):
+        url = "https://example.org" + path
+        run.content = f"Use tool_call_limit. [1]({url})\n\nSources: [Example]({url})"
+        return await scorer.ascore(run)
+
+    scope = {}
+    token = _observations.set(scope)
+    try:
+        yield run, context, scope, browse, score, scorer._evaluator.arun
+    finally:
+        _observations.reset(token)
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("dense", [False, True])
+async def test_grounding_after_broad_filesystem_scan(docs, page_run, async_mode, dense):
+    run, context, scope, browse, score, judge = page_run
+    target = "/examples/agents/tools/tool-call-limit"
+    pages = tuple(
+        SimpleNamespace(path=f"/agents/{i:03}.md", content_id=str(i), revision="r1", filesystem_version=1)
+        for i in range(300)
+    )
+    docs.list_pages.return_value = PageList.model_construct(pages=pages)
+
+    def read(path, **kwargs):
+        if path == target + ".md":
+            return SimpleNamespace(text="Agent(tool_call_limit=3)", revision="example", next_offset=None)
+        text = "tool_call_limit" if dense or path == "/agents/299.md" else "unrelated"
+        return SimpleNamespace(text=text, revision=kwargs.get("revision") or "r2", next_offset=None)
+
+    docs.read_page = Mock(side_effect=read)
+    scan = await browse('rg -C 3 "tool_call_limit" /', async_mode)
+    assert "/agents/299.md" in scan.content
+    assert docs.read_page.call_count == 300
+    assert scope["run"].revisions == run._page_revisions
+    assert len(run._page_revisions) == (300 if dense else 1)
+    assert run._page_revisions["/agents/299"] == {"r1"}
+    with pytest.raises(RuntimeError, match="unobserved revision"):
+        await score(target)
+    judge.assert_not_awaited()
+
+    for _ in range(2):
+        assert "Agent(tool_call_limit=3)" in (await browse(f"cat {target}.md", async_mode)).content
+    assert (await score(target)).passed
+    docs.aread_full_page.assert_awaited_once_with(target + ".md", revision="example", max_chars=72000)
+    docs.aread_page.assert_not_awaited()
+    assert "_page_revisions" not in run.to_dict()
+
+    # The final match was shown at r1, even if hundreds of earlier pages also matched.
+    assert "tool_call_limit" in (await browse("cat /agents/299.md", async_mode)).content
+    with pytest.raises(RuntimeError, match="conflicting revision"):
+        await score("/agents/299")
+    assert scope["run"].revisions == run._page_revisions
+    assert run._page_revisions["/agents/299"] == {"r1", "r2"}
+    assert docs.aread_full_page.await_count == judge.await_count == 1
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("tracking", ["live", "observation"])
+@pytest.mark.parametrize("failure", ["unavailable", "exception", "empty", "no_matches"])
+async def test_failed_or_empty_filesystem_cannot_pin_latest(docs, page_run, async_mode, tracking, failure):
+    from agno.knowledge.page.context import _observations
+
+    run, context, scope, browse, score, judge = page_run
+    if tracking == "observation":
+        context._reference_target = None
+    else:
+        _observations.set(None)
+    if failure == "unavailable":
+        docs.list_pages.side_effect = PageError()
+    elif failure == "exception":
+        docs.list_pages.side_effect = RuntimeError("offline")
+    elif failure == "no_matches":
+        docs.list_pages.return_value = PageList.model_construct(pages=(SimpleNamespace(path="/guide.md"),))
+    result = await browse("rg missing /", async_mode)
+    assert result.is_error == (failure != "no_matches")
+    with pytest.raises(RuntimeError, match="unobserved revision"):
+        await score("/guide")
+    docs.aread_page.assert_not_awaited()
+    docs.aread_full_page.assert_not_awaited()
+    judge.assert_not_awaited()
+
+
+@pytest.mark.parametrize("oversize_first", [False, True])
+async def test_revision_budget_cannot_forget_a_conflict(docs, page_run, monkeypatch, oversize_first):
+    import agno.knowledge.page.context as context_module
+
+    run, context, scope, browse, score, judge = page_run
+    monkeypatch.setattr(context_module, "_MAX_REVISION_BYTES", 1024)
+    docs.list_pages.return_value = PageList.model_construct(pages=(SimpleNamespace(path="/guide.md"),))
+    revisions = ["x" * 1025, "r2"] if oversize_first else ["r1", "x" * 1025]
+    docs.read_page = Mock(
+        side_effect=[
+            SimpleNamespace(text="body", revision=revision, next_offset=None)
+            for revision in ("known", *revisions, "r3")
+        ]
+    )
+    await browse("cat /known", False)
+    for _ in range(3):
+        assert "body" in (await browse("cat /guide", True)).content
+    with pytest.raises(RuntimeError, match="revision.*budget"):
+        await score("/guide")
+    assert scope["run"].revisions == run._page_revisions == {"/known": {"known"}}
+    docs.aread_page.assert_not_awaited()
+    docs.aread_full_page.assert_not_awaited()
+    judge.assert_not_awaited()
+    assert (await score("/known")).passed
+    docs.aread_full_page.assert_awaited_once_with("/known.md", revision="known", max_chars=72000)
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_failed_structured_page_read_cannot_pin_latest(docs, page_run, async_mode):
+    run, context, scope, browse, score, judge = page_run
+    reader = docs.read_tool()
+    if async_mode:
+        docs.aread_page.side_effect = PageNotFound()
+        result = await reader.async_functions["read_page"].entrypoint("/guide", run_context=context)
+        docs.aread_page.reset_mock(side_effect=True)
+    else:
+        result = reader.functions["read_page"].entrypoint("/guide", run_context=context)
+    assert result.is_error
+    with pytest.raises(RuntimeError, match="unobserved revision"):
+        await score("/guide")
+    docs.aread_page.assert_not_awaited()
+    docs.aread_full_page.assert_not_awaited()
+    judge.assert_not_awaited()
