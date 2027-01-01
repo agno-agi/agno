@@ -29,6 +29,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 # Setup
 # ---------------------------------------------------------------------------
 VIEW_CHAT_TOKEN = os.getenv("VIEW_CHAT_TOKEN")
+if not VIEW_CHAT_TOKEN:
+    raise SystemExit("Set VIEW_CHAT_TOKEN before running this example.")
 
 # ViewChat's ingestion endpoint speaks standard OTLP over HTTP. The exporter
 # appends "/v1/traces" to the base OTEL_EXPORTER_OTLP_ENDPOINT.
