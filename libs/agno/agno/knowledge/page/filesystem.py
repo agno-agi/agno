@@ -99,10 +99,7 @@ class PageFileSystem:
     def _run_result(self, command: str, *, budget: WorkBudget) -> PageCommandResult:
         from agno.knowledge.page._commands import run_command_result
 
-        corpus = PageCorpus(self, budget=budget)
-        result = run_command_result(command, corpus)
-        result._read_revisions = dict(corpus.read_revisions)
-        return result
+        return run_command_result(command, PageCorpus(self, budget=budget))
 
     def run_command_result(self, command: str, *, max_output_bytes: int = 32000) -> PageCommandResult:
         """Run a command with typed errors/completeness and a final UTF-8 JSON bound."""
@@ -460,7 +457,8 @@ class PageCorpus(Mapping[str, str]):
             self._read_chars += len(body)
             if self._read_chars > fs.max_read_chars:
                 raise PageError()
-        if revision and len(self.read_revisions) < 256:
+        # Catalog-backed reads already have a pinned revision in the snapshot.
+        if revision and page is None:
             self.read_revisions[path] = revision
         self.loaded[path] = body
         size = len(body.encode("utf-8"))
@@ -479,9 +477,12 @@ class PageCorpus(Mapping[str, str]):
             return GrepResult()
         matches = self.filesystem.knowledge.grep_pages(query, prefix=scoped, ignore_case=ignore_case, limit=100)
         for match in matches.matches:
-            if len(self.read_revisions) < 256:
-                self.read_revisions[match.path] = match.revision
+            self.read_revisions[match.path] = match.revision
         return matches
+
+    def _revision_for(self, path: str) -> Optional[str]:
+        page = self._pages.get(path) if self._pages is not None else self._selected.get(path)
+        return page.revision if page is not None else self.read_revisions.get(path)
 
     @property
     def stamp(self) -> str:
