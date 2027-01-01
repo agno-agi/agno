@@ -300,8 +300,8 @@ async def test_management_model_scope_caps_and_permissions(kb, site, vector_db):
         scope="user",
         max_pages=2,
         requires_confirmation_tools=["ingest_url"],
-        allowed_hosts=["docs.example.com"],
     )
+    kb.allowed_hosts = ["docs.example.com"]
     assert tools.functions["ingest_url"].requires_confirmation
     assert tools.async_functions["ingest_url"].requires_confirmation
     assert tools.functions["remove_content"].requires_confirmation
@@ -313,17 +313,19 @@ async def test_management_model_scope_caps_and_permissions(kb, site, vector_db):
     assert result["selection"] == "model" and len(result["indexed"]) == 2
     assert vector_db.owners == ["alice", "alice"]
     page = result["indexed"][0]
+    assert "budget" in json.loads(await tools.aingest_pages(ctx, [page]))["error"]
+    ctx = RunContext(run_id="next", session_id="s", user_id="alice")
     site.pop(page + ".md")
     failed = json.loads(tools.ingest_url(ctx, page + ".md", max_pages=1))
     assert not failed["ok"] and page in failed["failed"]
-    rows = json.loads(await tools.alist_content(ctx))["other"]
+    rows = json.loads(await tools.alist_content(ctx))["content"]
     row = next(r for r in rows if r["url"] == page)
     assert row["last_error"] and row["status"] == "completed"
-    assert json.loads(tools.ingest_status(ctx, row["id"]))["last_error"]
+    assert json.loads(tools.get_knowledge_status(ctx))["last_error"]
     ctx.user_id = "bob"
-    assert not json.loads(tools.list_content(ctx))["other"]
+    assert not json.loads(tools.list_content(ctx))["content"]
     assert not json.loads(tools.ingest_url(ctx, "https://outside.example.org"))["ok"]
-    disabled = KnowledgeManagementTools(knowledge=kb, intelligent=True, ingest_url=False)
+    disabled = KnowledgeManagementTools(knowledge=kb, ingest_url=False)
     assert "ingest_url" not in disabled.functions and "ingest_url" not in disabled.async_functions
 
 
@@ -333,13 +335,13 @@ def test_topic_is_not_drowned_out_by_section_diversity():
     assert all("/billing/" in page.url for page in _rank(pages, "billing")[:25])
 
 
-def test_legacy_schema_and_invalid_urls(kb, caplog):
+def test_management_schema_and_invalid_urls(kb, caplog):
     from inspect import signature
 
-    legacy = KnowledgeManagementTools(knowledge=kb)
-    smart = KnowledgeManagementTools(knowledge=kb, intelligent=True)
+    with pytest.raises(TypeError):
+        KnowledgeManagementTools(knowledge=kb, intelligent=True)
+    smart = KnowledgeManagementTools(knowledge=kb)
     for attr in ("functions", "async_functions"):
-        assert "instructions" not in signature(getattr(legacy, attr)["ingest_url"].entrypoint).parameters
         assert "instructions" in signature(getattr(smart, attr)["ingest_url"].entrypoint).parameters
     progress = []
     url = SITE + "?token=hidden"
@@ -352,14 +354,13 @@ def test_legacy_schema_and_invalid_urls(kb, caplog):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intelligent", [True, False])
-async def test_shared_tools_cannot_inspect_or_delete_personal_content(kb, site, intelligent):
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=intelligent)
+async def test_shared_tools_cannot_inspect_or_delete_personal_content(kb, site):
+    tools = KnowledgeManagementTools(knowledge=kb)
     ctx = RunContext(run_id="r", session_id="s")
     kb.ingest(url=SITE + "/teams/overview.md", max_pages=1, user_id="personal")
     row = kb.get_content(user_id="personal")[0][0]
     assert json.loads(tools.list_content(ctx))["total_rows"] == 0
-    assert not json.loads(await tools.aingest_status(ctx, row.id))["ok"]
+    assert not json.loads(await tools.aget_knowledge_status(ctx))["content_count"]
     assert not json.loads(tools.remove_content(ctx, row.id))["ok"]
     assert not json.loads(await tools.aremove_content(ctx, row.id))["ok"]
     assert kb.get_content_by_id(row.id, user_id="personal")
@@ -372,32 +373,30 @@ def test_unsupported_store_fails_before_discovery(kb):
 
 
 def test_refresh_uses_original_markdown_url(kb, site):
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True)
+    tools = KnowledgeManagementTools(knowledge=kb)
     ctx = RunContext(run_id="r", session_id="s")
     url = SITE + "/teams/overview.md"
     assert json.loads(tools.ingest_url(ctx, url, max_pages=1))["ok"]
-    row = json.loads(tools.list_content(ctx))["other"][0]
+    row = json.loads(tools.list_content(ctx))["content"][0]
     assert row["refresh_url"] == url and row["url"] == url
     assert json.loads(tools.ingest_url(ctx, row["refresh_url"], max_pages=1))["skipped"] == [row["url"]]
 
 
-@pytest.mark.parametrize("intelligent", [True, False])
-def test_manager_copy_shares_live_storage(kb, intelligent):
+def test_manager_copy_shares_live_storage(kb):
     from copy import deepcopy
 
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=intelligent)
+    tools = KnowledgeManagementTools(knowledge=kb)
     copied = deepcopy(tools)
     assert copied.knowledge is kb
     assert copied.functions is not tools.functions
     assert copied.functions["ingest_url"].entrypoint.__self__ is copied
 
     assert copied.async_functions["ingest_url"].entrypoint.__self__ is copied
-    if not intelligent:
-        copied.scope = "user"
-        ctx = RunContext(run_id="r", session_id="s", user_id="alice")
-        with patch.object(kb, "insert") as insert:
-            copied.functions["ingest_url"].entrypoint(ctx, SITE)
-        assert insert.call_args.kwargs["user_id"] == "alice"
+    copied.scope = "user"
+    ctx = RunContext(run_id="r", session_id="s", user_id="alice")
+    with patch.object(kb, "ingest", return_value=IngestionReport()) as insert:
+        copied.functions["ingest_url"].entrypoint(ctx, SITE)
+    assert insert.call_args.kwargs["user_id"] == "alice"
 
 
 def test_single_page_keeps_markdown_distinct(kb, site):
@@ -574,8 +573,7 @@ def test_direct_refresh_preserves_title_from_index(kb, site, vector_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intelligent", [False, True])
-async def test_tool_registration_respects_overrides(kb, intelligent):
+async def test_tool_registration_respects_overrides(kb):
     class RestrictedTools(KnowledgeManagementTools):
         def ingest_url(self, run_context, url, max_pages=None):
             return "denied"
@@ -583,7 +581,7 @@ async def test_tool_registration_respects_overrides(kb, intelligent):
         async def aingest_url(self, run_context, url, max_pages=None):
             return "denied"
 
-    tools = RestrictedTools(knowledge=kb, intelligent=intelligent)
+    tools = RestrictedTools(knowledge=kb)
     ctx = RunContext(run_id="r", session_id="s")
     with patch.object(kb, "insert") as insert, patch.object(kb, "ainsert") as ainsert:
         assert tools.functions["ingest_url"].entrypoint(ctx, SITE) == "denied"
@@ -665,7 +663,7 @@ def test_landing_page_explains_how_to_discover_the_whole_site(kb, site, suffix):
     url = SITE + "/introduction"
     site[url + suffix] = "<main>Welcome</main>"
     site[SITE + "/llms.txt"] = f"- [Introduction](/introduction{suffix})\n- [Quickstart](/quickstart)"
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True)
+    tools = KnowledgeManagementTools(knowledge=kb)
     ctx = RunContext(run_id="r", session_id="s")
     result = json.loads(tools.ingest_url(ctx, url))
     assert result["indexed"] == [url + suffix]
@@ -975,11 +973,14 @@ async def test_concurrent_json_inserts_keep_all_catalog_rows(tmp_path, vector_db
 
 
 def test_toolkit_hosts_are_normalized_before_checking_collection(kb, site):
-    kb.allowed_hosts = ["docs.example.com"]
+    kb = Knowledge(db=kb.db, vector_db=kb.vector_db, name=kb.name, allowed_hosts=["Docs.Example.com"])
+    assert kb.allowed_hosts == ["docs.example.com"]
     url = SITE + "/teams/overview.md"
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True, allowed_hosts=["Docs.Example.com"])
+    tools = KnowledgeManagementTools(knowledge=kb)
     result = tools.ingest_url(RunContext(run_id="r", session_id="s"), url, max_pages=1)
     assert json.loads(result)["indexed"] == [url]
+    other = SITE + "/teams/quickstart.md"
+    assert kb.ingest(urls=[other], allowed_hosts=["Docs.Example.com"]).indexed == [other]
     with pytest.raises(TypeError, match="list of hostnames"):
         kb.ingest(urls=[url], allowed_hosts="docs.example.com")
     with pytest.raises(ValueError, match="Cannot expand"):
@@ -1121,3 +1122,15 @@ def test_explicit_rendered_url_recovers_a_missing_markdown_export(kb, site):
     assert url in kb.ingest(url=url, max_pages=1).failed
     assert kb.ingest(urls=[url], max_pages=1).updated == [url]
     assert url in kb.refresh().skipped
+
+
+def test_full_refresh_ignores_downloaded_files(kb, site):
+    with patch("agno.utils.http.fetch_with_retry", return_value=SimpleNamespace(content=b"ordinary notes")):
+        kb.insert(url=SITE + "/notes.txt")
+    page = SITE + "/teams/overview.md"
+    assert kb.ingest(urls=[page]).indexed == [page]
+    site[page] = "# Guide\n\nUpdated instructions"
+    ctx = RunContext(run_id="r", session_id="s")
+    result = json.loads(KnowledgeManagementTools(kb).refresh_knowledge(ctx))
+    assert result["ok"] and result["updated"] == [page]
+    assert not result["warnings"]

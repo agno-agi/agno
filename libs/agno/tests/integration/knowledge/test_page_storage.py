@@ -4721,3 +4721,96 @@ def test_managed_status_follows_namespace_across_name_changes(corpus):
     )
     other.setup()
     assert other.get_status().content_count == 0
+
+
+@pytest.mark.asyncio
+async def test_manager_queued_refresh_rejects_replaced_source(docs_site):
+    import json
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS, OSManager
+    from agno.os.manager.background_runs import BackgroundRunTools
+    from agno.run import RunContext
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    docs, site = docs_site
+    server = AgentOS(
+        db=docs.db,
+        knowledge=[docs],
+        telemetry=False,
+        manager=OSManager(
+            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
+        ),
+    )
+    app = server.get_app()
+    tools = next(t for t in server.manager.tools if isinstance(t, KnowledgeManagementTools))
+    runner = next(t for t in server.manager.tools if isinstance(t, BackgroundRunTools))
+    runner.astart_background_run = AsyncMock(return_value='{"started": true, "run_id": "queued"}')
+    ctx = RunContext(run_id="r", session_id="s")
+    await tools.arefresh_knowledge(ctx)
+    submitted = json.loads(runner.astart_background_run.await_args.args[2])
+    url = "https://example.org/replacement"
+    site[url + "/llms.txt"] = "- [Other](other.md)"
+    site[url + "/other.md"] = "# Other\n\nReplacement site."
+    replacement = DocsKnowledge(db=docs.db, name=docs.name, url=url, embedder=RecordingEmbedder())
+    server.knowledge = [replacement]
+    server.resync(app)
+    with pytest.raises(ValueError, match="changed"):
+        await server._workflows[0].arun(input=submitted)
+    assert not replacement.list_pages().pages
+
+
+@pytest.mark.asyncio
+async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site, website_site):
+    import json
+
+    from agno.os import AgentOS, OSManager
+    from agno.run import RunContext
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    docs, guide = docs_site
+    website, site = website_site
+    guide[docs.url + "/llms.txt"] += "\n- [Extra](extra.md)"
+    guide[docs.url + "/extra.md"] = "# Extra\n\nOther instructions."
+    assert docs.refresh().indexed == 3
+    # A partial index is unsafe to prune from, but one exact repair is safe.
+    guide[docs.url + "/llms.txt"] = "- [Agent](agent.md)\n- [Broken](#)"
+    assert website.refresh().indexed == 3
+    os = AgentOS(
+        db=docs.db,
+        knowledge=[docs, website],
+        manager=OSManager(
+            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
+        ),
+        telemetry=False,
+    )
+    tools = next(t for t in os.manager.tools if isinstance(t, KnowledgeManagementTools))
+    ctx = RunContext(run_id="test", session_id="test")
+    targets = json.loads(await tools.alist_knowledge_bases(ctx))["knowledge_bases"]
+    assert len(targets) == 2
+    assert "ingest_url" not in tools.functions
+    assert not json.loads(await tools.arefresh_knowledge(ctx))["ok"]
+    ids = {t["type"]: t["id"] for t in targets}
+    old_docs = docs.read_page("/agent.md")
+    old_pricing = website.read_page("/pricing")
+    guide[docs.url + "/agent.md"] += "# New guide\n\nLearn to write tools."
+    site["/pricing.md"] = "# Pricing\n\nThe service costs ten credits."
+    workflow = os._workflows[0]
+    for kind, path in (("DocsKnowledge", "/agent.md"), ("WebsiteKnowledge", "/pricing")):
+        result = await workflow.arun(
+            input={"operation": "refresh_content", "knowledge_id": ids[kind], "content_ids": [path]}
+        )
+        report = json.loads(result.content)
+        assert report["ok"] and report["changed"] == 1 and report["deleted"] == 0
+        if kind == "DocsKnowledge":
+            assert report["status"] == "completed" and report["warnings"] == ["incomplete_discovery"]
+            assert docs.read_page("/agent.md").revision != old_docs.revision
+            assert website.read_page("/pricing") == old_pricing
+        else:
+            assert website.read_page("/pricing").revision != old_pricing.revision
+    status = json.loads(await tools.aget_knowledge_status(ctx, ids["DocsKnowledge"]))
+    assert status["content_count"] == 3 and status["last_sync"]["indexed"] == 3
+    with pytest.raises(ValueError, match="less than half"):
+        await workflow.arun(input={"operation": "refresh_knowledge", "knowledge_id": ids["DocsKnowledge"]})
+    assert len(docs.list_pages().pages) == 3

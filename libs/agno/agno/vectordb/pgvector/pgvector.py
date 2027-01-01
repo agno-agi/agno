@@ -39,6 +39,7 @@ from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
     raise_search_errors,
@@ -1078,6 +1079,8 @@ class PgVector(VectorDb):
 
     def _apply_user_scope(self, stmt, user_id: Optional[str]):
         """AND ``user_id = X OR user_id IS NULL`` into ``stmt``. No-op when ``user_id`` is ``None``."""
+        if exact_owner_search.get() and self._require_owner_column(user_id):
+            return stmt.where(self.table.c.user_id == user_id)
         if user_id is None:
             return stmt
         # Defense in depth for direct helper calls that bypass search()
