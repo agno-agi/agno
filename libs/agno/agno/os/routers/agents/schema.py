@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 from agno.agent import Agent
 from agno.agent._init import has_filesystem
 from agno.models.message import Message
-from agno.os.schema import ModelResponse, stored_component_fields
+from agno.os.schema import ModelResponse, VoiceConfigResponse, stored_component_fields
 from agno.os.utils import (
     format_tools,
 )
@@ -26,6 +26,10 @@ class AgentResponse(BaseModel):
     name: Optional[str] = None
     db_id: Optional[str] = None
     filesystem: bool = False
+    voice: Optional[VoiceConfigResponse] = None
+    voice_enabled: bool = False
+    voice_mode: Optional[str] = None
+    voice_continuous_input: bool = False
     description: Optional[str] = None
     role: Optional[str] = None
     is_factory: bool = False
@@ -322,11 +326,17 @@ class AgentResponse(BaseModel):
             "stream_events": agent.stream_events,
         }
 
+        voice = VoiceConfigResponse.from_component(agent)
+        enabled = voice is not None and agent.db is not None
         return AgentResponse(
             id=agent.id,
             name=agent.name,
             db_id=agent.db.id if agent.db else None,
             filesystem=has_filesystem(agent),
+            voice_mode=voice.mode if enabled and voice else None,
+            voice_continuous_input=voice.continuous_input if enabled and voice else False,
+            voice=voice,
+            voice_enabled=enabled,
             description=agent.description,
             role=agent.role,
             model=ModelResponse(**_agent_model_data) if _agent_model_data else None,

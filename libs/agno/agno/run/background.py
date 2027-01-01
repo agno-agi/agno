@@ -49,6 +49,12 @@ TERMINAL_RUN_EVENT_TYPES = (
 )
 
 
+# Only the originating manager turn should follow delegated work on a voice call.
+# Tasks created by a run inherit context variables, including nested dispatches.
+voice_turn_progress: ContextVar[Optional[tuple[str, Callable[[str], Awaitable[None]]]]] = ContextVar(
+    "agno_voice_turn_progress", default=None
+)
+
 # Whether this turn was started through the AgentOS run route. A client of that route reads the
 # conversation's stored runs, so a finished-work report stored there reaches the person. A chat
 # interface (Slack, Telegram, WhatsApp, AG-UI, A2A, MCP) calls the component itself and shows only

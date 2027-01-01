@@ -83,6 +83,9 @@ _HEADER = "Work started from this conversation"
 # endpoints refuse the second message.
 _DELIVERED_TO = frozenset(
     {
+        # The voice adapters carry context before the current microphone input.
+        ("agno.voice.realtime.openai", "_OpenAIModel"),
+        ("agno.voice.realtime.gemini", "_GeminiModel"),
         # OpenAI accepts consecutive user messages.
         ("agno.models.openai.chat", "OpenAIChat"),
         ("agno.models.openai.responses", "OpenAIResponses"),

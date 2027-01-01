@@ -46,6 +46,7 @@ from agno.os.manager.linked_work import (
 )
 from agno.registry._reserved import RESERVED_MANAGER_IDS
 from agno.run.authorization import requires_permission
+from agno.run.background import voice_turn_progress
 from agno.tools.studio_runner import StudioRunnerError, StudioRunnerTools
 from agno.utils.log import logger
 
@@ -855,10 +856,52 @@ class BackgroundRunTools(StudioRunnerTools):
         finally:
             self._release(session_id)
 
+    async def _voice_dispatch(
+        self, kind: str, identifier: str, message: str, context: Any, agent: Any, team: Any
+    ) -> Optional[str]:
+        current = voice_turn_progress.get()
+        if current is None or current[0] != getattr(context, "run_id", None):
+            return None
+
+        # Submit through the same authenticated route used by start_background_run.
+        # Neither the server task nor a queued job should retain the peer's callbacks.
+        token = voice_turn_progress.set(None)
+        try:
+            receipt = await self.astart_background_run(
+                kind, identifier, message, _agno_run_context=context, _agno_agent=agent, _agno_team=team
+            )
+        finally:
+            voice_turn_progress.reset(token)
+        start = json.loads(receipt)
+        if not start.get("started"):
+            return receipt
+
+        # The call owns only this wait. A disconnect cancels it, leaving the accepted
+        # job and its linked-work receipt available to the next turn.
+        clock = asyncio.get_running_loop().time
+        began = clock()
+        next_update = 8.0
+        while clock() - began < 90:
+            await asyncio.sleep(1.0 if clock() - began < 10 else 2.0)
+            result = await self.acheck_background_run(start["run_id"], _agno_run_context=context)
+            status = json.loads(result).get("status")
+            if status not in _RUN_LIVE:
+                return result if status else receipt
+            elapsed = clock() - began
+            if elapsed >= next_update and status in ("RUNNING", "PENDING"):
+                next_update = elapsed + 30
+                await current[1](
+                    "The work is queued." if status == "PENDING" else f"The {kind} is still working on your request."
+                )
+        return receipt
+
     @requires_permission()
     async def arun_agent(
         self, agent_id: str, message: str, _agno_run_context=None, _agno_agent=None, _agno_team=None
     ) -> str:
+        result = await self._voice_dispatch("agent", agent_id, message, _agno_run_context, _agno_agent, _agno_team)
+        if result is not None:
+            return result
         session_id, refusal = await self._aenter("agent", agent_id, _agno_run_context)
         if refusal is not None:
             return refusal
@@ -873,6 +916,9 @@ class BackgroundRunTools(StudioRunnerTools):
     async def arun_team(
         self, team_id: str, message: str, _agno_run_context=None, _agno_agent=None, _agno_team=None
     ) -> str:
+        result = await self._voice_dispatch("team", team_id, message, _agno_run_context, _agno_agent, _agno_team)
+        if result is not None:
+            return result
         session_id, refusal = await self._aenter("team", team_id, _agno_run_context)
         if refusal is not None:
             return refusal
@@ -887,6 +933,11 @@ class BackgroundRunTools(StudioRunnerTools):
     async def arun_workflow(
         self, workflow_id: str, message: str, _agno_run_context=None, _agno_agent=None, _agno_team=None
     ) -> str:
+        result = await self._voice_dispatch(
+            "workflow", workflow_id, message, _agno_run_context, _agno_agent, _agno_team
+        )
+        if result is not None:
+            return result
         session_id, refusal = await self._aenter("workflow", workflow_id, _agno_run_context)
         if refusal is not None:
             return refusal

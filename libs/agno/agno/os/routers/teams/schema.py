@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from agno.agent import Agent
 from agno.os.routers.agents.schema import AgentResponse
-from agno.os.schema import ModelResponse, stored_component_fields
+from agno.os.schema import ModelResponse, VoiceConfigResponse, stored_component_fields
 from agno.os.utils import (
     format_team_tools,
 )
@@ -25,6 +25,10 @@ class TeamResponse(BaseModel):
     id: Optional[str] = None
     name: Optional[str] = None
     db_id: Optional[str] = None
+    voice: Optional[VoiceConfigResponse] = None
+    voice_enabled: bool = False
+    voice_mode: Optional[str] = None
+    voice_continuous_input: bool = False
     description: Optional[str] = None
     role: Optional[str] = None
     mode: Optional[str] = None
@@ -303,8 +307,14 @@ class TeamResponse(BaseModel):
                 team_response = await TeamResponse.from_team(member)
                 members.append(team_response)
 
+        voice = VoiceConfigResponse.from_component(team)
+        enabled = voice is not None and team.db is not None
         return TeamResponse(
             id=team.id,
+            voice=voice,
+            voice_enabled=enabled,
+            voice_mode=voice.mode if enabled and voice else None,
+            voice_continuous_input=voice.continuous_input if enabled and voice else False,
             name=team.name,
             db_id=team.db.id if team.db else None,
             description=team.description,

@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from agno.compaction.types import CompactionResult
     from agno.learn.machine import LearningMachine
     from agno.tools.component import ComponentTool
+    from agno.voice import VoiceConfig
 
 from agno.media import Audio, File, Image, Video
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -92,6 +93,7 @@ class Team:
 
     # Model for this Team
     model: Optional[Model] = None
+    voice: Optional[VoiceConfig] = field(default=None, repr=False, compare=False)
     # Fallback models tried when the primary model fails
     fallback_models: Optional[List[Union[Model, str]]] = None
     # Fallback configuration for model failures (advanced: error-specific routing)
@@ -488,6 +490,7 @@ class Team:
         *,
         id: Optional[str] = None,
         model: Optional[Union[Model, str]] = None,
+        voice: Optional[VoiceConfig] = None,
         fallback_config: Optional[FallbackConfig] = None,
         fallback_models: Optional[List[Union[Model, str]]] = None,
         name: Optional[str] = None,
@@ -605,6 +608,7 @@ class Team:
         callable_knowledge_cache_key: Optional[Callable[..., Optional[str]]] = None,
         callable_members_cache_key: Optional[Callable[..., Optional[str]]] = None,
     ):
+        self.voice = voice
         _init.__init__(
             self,
             members=members,

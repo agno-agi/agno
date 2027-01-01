@@ -1489,6 +1489,8 @@ def test_gemini_sends_a_completion_notice_with_an_image_only_turn(tmp_path):
 
 
 LISTED = [
+    ("agno.voice.realtime.openai", "_OpenAIModel"),
+    ("agno.voice.realtime.gemini", "_GeminiModel"),
     ("agno.models.openai.chat", "OpenAIChat"),
     ("agno.models.openai.responses", "OpenAIResponses"),
     ("agno.models.azure.openai_chat", "AzureOpenAI"),

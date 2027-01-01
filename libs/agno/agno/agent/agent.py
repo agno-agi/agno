@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from agno.fs import FileSystem
     from agno.learn.machine import LearningMachine
     from agno.tools.component import ComponentTool
+    from agno.voice import VoiceConfig
 
 from agno.media import Audio, File, Image, Video
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -85,6 +86,7 @@ class Agent:
     # --- Agent settings ---
     # Model for this Agent
     model: Optional[Union[Model, DecisionModel]] = None
+    voice: Optional[VoiceConfig] = field(default=None, repr=False, compare=False)
     # Fallback models tried when the primary model fails
     fallback_models: Optional[List[Union[Model, str]]] = None
     # Fallback configuration for model failures (advanced: error-specific routing)
@@ -421,6 +423,7 @@ class Agent:
         self,
         *,
         model: Optional[Union[Model, DecisionModel, str]] = None,
+        voice: Optional[VoiceConfig] = None,
         fallback_config: Optional[FallbackConfig] = None,
         fallback_models: Optional[List[Union[Model, str]]] = None,
         name: Optional[str] = None,
@@ -539,6 +542,7 @@ class Agent:
                 "CodexAgent(sandbox=...) to run a coding harness inside a sandbox."
             )
         self.model = model  # type: ignore[assignment]
+        self.voice = voice
         if fallback_config is not None:
             if fallback_models:
                 log_warning("Both fallback_config and fallback_models provided. Using fallback_config.")

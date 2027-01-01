@@ -1666,3 +1666,113 @@ def test_an_os_without_authorization_starts_runs_as_the_named_user(tmp_path):
     assert receipt["started"] is True and stored["status"] == "COMPLETED" and stored["user_id"] == "alice"
     assert SEEN["authority"] is None
     value.db.close()
+
+
+def test_voice_disconnect_leaves_delegation_running(plain):
+    from unittest.mock import AsyncMock
+
+    from agno.voice import VoiceConfig, voice_turn
+
+    async def steps():
+        manager = plain.os.manager
+        manager.voice = VoiceConfig(stt=AsyncMock(return_value="Write the notes"))
+        manager.model = Scripted([("run_agent", {"agent_id": "writer", "message": "Write the notes"})])
+        with authorization_scope(lambda: plain.context().authorization):
+            turn = voice_turn(manager, b"pcm", session_id="chat", user_id="alice")
+            async for event in turn:
+                if event.type == "tool":
+                    break
+            for _ in range(300):
+                if SEEN.get("inputs"):
+                    break
+                await asyncio.sleep(0.01)
+            await turn.aclose()
+            state = await manager.aget_session_state(session_id="chat")
+            assert SEEN.get("inputs") == ["Write the notes"]
+            entry = state[LINKED_WORK_KEY][0]
+            assert plain.row(entry["id"])["status"] in ("PENDING", "RUNNING")
+            await finish(plain)
+            later = plain.context(run_id="follow-up")
+            later.session_state = state
+            session = await manager.aget_session(session_id="chat", user_id="alice")
+            note = await manager.context.__acall__(later, session=session)
+            assert "run_agent" in note and "writer" in note, note
+            assert (await plain.check(later, entry["id"]))["status"] == "COMPLETED"
+
+    scenario(steps)
+
+
+def test_voice_team_returns_background_result(plain):
+    from unittest.mock import AsyncMock
+
+    from agno.voice import VoiceConfig, voice_turn
+
+    async def steps():
+        manager = plain.os.manager
+        manager.voice = VoiceConfig(stt=AsyncMock(return_value="Run Crew"))
+        manager.model = Scripted([("run_team", {"team_id": "crew", "message": "Write"})])
+        with authorization_scope(lambda: plain.context().authorization):
+            events = [e async for e in voice_turn(manager, b"pcm", session_id="chat", user_id="alice")]
+        result = json.loads("".join(e.text for e in events if e.type == "text"))
+        assert result["status"] == "COMPLETED", result
+        assert result["team_id"] == "crew"
+        assert plain.row(result["run_id"])["status"] == "COMPLETED"
+
+    scenario(steps)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_voice_company_task_respects_caller_permissions(plain, allowed):
+    from unittest.mock import AsyncMock
+
+    from agno.voice import VoiceConfig, voice_turn
+
+    async def steps():
+        manager = plain.os.manager
+        plain.os._company_app = plain.app
+        manager.voice = VoiceConfig(stt=AsyncMock(return_value="Create a task to triage issues"))
+        manager.model = Scripted(
+            [("add_company_task", {"title": "Triage issues", "brief": "Review GitHub issues", "start": False})]
+        )
+        ctx = plain.context(scopes=[*SCOPES, "tasks:write", "agents:miniagent:run"] if allowed else SCOPES)
+        with authorization_scope(lambda: ctx.authorization):
+            events = [e async for e in voice_turn(manager, b"pcm", session_id="chat", user_id="alice")]
+        state = await manager.aget_session_state(session_id="chat")
+        tasks = [entry for entry in state.get(LINKED_WORK_KEY, []) if entry.get("kind") == "task"]
+        if allowed:
+            assert tasks, [e.text for e in events]
+            record = plain.db.get_task(tasks[0]["id"])
+            assert record["status"] == "ready" and record["title"] == "Triage issues"
+        else:
+            assert not tasks
+            assert plain.db.get_tasks() == ([], 0)
+
+    scenario(steps)
+
+
+def test_voice_reports_progress_before_result(plain):
+    from unittest.mock import AsyncMock
+
+    from agno.voice import VoiceConfig, voice_turn
+
+    spoken = []
+
+    async def speak(text):
+        spoken.append(text)
+        yield bytes(960)
+
+    async def steps():
+        manager = plain.os.manager
+        manager.voice = VoiceConfig(stt=AsyncMock(return_value="Run Writer"), tts=speak)
+        manager.model = Scripted([("run_agent", {"agent_id": "writer", "message": "Write"})])
+        with authorization_scope(lambda: plain.context().authorization):
+            events = []
+            async for event in voice_turn(manager, b"pcm", session_id="chat", user_id="alice"):
+                events.append(event)
+                if event.type == "progress":
+                    GATES["writer"].set()
+        assert spoken[0] == "The agent is still working on your request."
+        assert [e.text for e in events if e.type == "progress"] == [spoken[0]]
+        assert json.loads("".join(e.text for e in events if e.type == "text"))["status"] == "COMPLETED"
+
+    scenario(lambda: asyncio.wait_for(steps(), timeout=18))
