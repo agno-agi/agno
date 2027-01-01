@@ -1,6 +1,7 @@
 """Native refresh through the HTTP and workflow boundaries, with offline sources."""
 
 import asyncio
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -275,8 +276,59 @@ async def test_independent_catalogs_preserve_existing_config_without_run_databas
         docs.arefresh.assert_not_called()
 
 
+def test_overlapping_refreshes_after_app_creation_on_another_loop(db):
+    kb = MagicMock(spec=DocsKnowledge)
+    kb.name = "Docs"
+    kb.db = kb.contents_db = db
+    kb.index_url = kb.public_url = "https://docs.example.org"
+    kb.page_store.namespace = "docs"
+    kb.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
+
+    async def build():
+        return AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+
+    app = asyncio.run(build())
+
+    async def submit():
+        async with client(app) as api:
+            url = "/knowledge/refresh"
+            headers = {"Idempotency-Key": "release"}
+            first, retry = await asyncio.gather(api.post(url, headers=headers), api.post(url, headers=headers))
+            assert first.status_code == retry.status_code == 202
+            assert first.json() == retry.json()
+            assert (await wait(api, url + "/" + first.json()["run_id"]))["status"] == "COMPLETED"
+
+    asyncio.run(submit())
+    kb.arefresh.assert_awaited_once()
+
+
 @pytest.mark.asyncio
-async def test_duplicate_durable_receipt_is_immediately_pollable_on_another_replica(db, monkeypatch):
+async def test_queued_refresh_is_immutable_and_cancellation_is_final(db, monkeypatch):
+    kb = collection()
+    server = AgentOS(db=db, knowledge=[kb], queue=QueueConfig(durable=True, db=InMemoryQueueStore()), telemetry=False)
+    app = server.get_app()
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    headers = {"Idempotency-Key": "release"}
+    async with queue_lifespan(app, server), client(app) as api:
+        receipt = await api.post("/knowledge/refresh", headers=headers)
+        run_id = receipt.json()["run_id"]
+        store = app.state.queue_worker.store
+        ticket = await store.get_job(run_id)
+        original = ticket["payload"]["input"]
+        edit = await api.post(
+            f"/workflows/{ticket['component_id']}/runs/{run_id}/edit",
+            data={"message": json.dumps({**original, "options": {"reason": "edited"}})},
+        )
+        assert edit.status_code == 409
+        assert (await store.get_job(run_id))["payload"]["input"] == original
+        assert (await api.post(f"/knowledge/refresh/{run_id}/cancel")).json()["status"] == "CANCELLED"
+        assert (await api.post("/knowledge/refresh", headers=headers)).json() == receipt.json()
+        assert await store.claim_job("worker", 60) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aborted", [False, True])
+async def test_duplicate_durable_receipt_is_immediately_pollable_on_another_replica(db, monkeypatch, aborted):
     from agno.os import job_queue
 
     kb = collection()
@@ -293,9 +345,13 @@ async def test_duplicate_durable_receipt_is_immediately_pollable_on_another_repl
         await asyncio.sleep(0.2)
         await prepare(*args, **kwargs)
 
-    monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", delayed)
     headers = {"Idempotency-Key": "deploy-1"}
     async with queue_lifespan(first, a), queue_lifespan(second, b), client(first) as one, client(second) as two:
+        if aborted:
+            with monkeypatch.context() as failure:
+                failure.setattr(job_queue, "aprepare_queued_run", AsyncMock(side_effect=RuntimeError("storage down")))
+                assert (await one.post("/knowledge/refresh", headers=headers)).status_code == 500
+        monkeypatch.setattr(job_queue, "aprepare_accepted_or_abort", delayed)
         pending = asyncio.create_task(one.post("/knowledge/refresh", headers=headers))
         await asyncio.wait_for(entered.wait(), timeout=3)
         retry = await two.post("/knowledge/refresh", headers=headers)
@@ -303,6 +359,10 @@ async def test_duplicate_durable_receipt_is_immediately_pollable_on_another_repl
         poll = await two.get("/knowledge/refresh/" + retry.json()["run_id"])
         assert (await pending).json() == retry.json()
         assert poll.status_code == 200, poll.text
+        worker = first.state.queue_worker
+        job = await worker.store.claim_job(worker.worker_id, 60)
+        assert job["id"] == retry.json()["run_id"]
+        assert await worker.store.claim_job(worker.worker_id, 60) is None
 
 
 @pytest.mark.asyncio

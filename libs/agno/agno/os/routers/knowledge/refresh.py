@@ -80,7 +80,7 @@ def _database(os: Any) -> Any:
     return db
 
 
-async def _read(db: Any, method: str, **kwargs: Any) -> Any:
+async def _db_call(db: Any, method: str, **kwargs: Any) -> Any:
     function = getattr(db, method)
     if isinstance(db, AsyncBaseDb):
         return await function(**kwargs)
@@ -147,7 +147,7 @@ async def _authorize_execution(os: Any, app: Any, job: _Job) -> _PageKnowledge:
         if authority.context._credential_id:
             valid = await _refresh_credential_role(app, authority.context)
         else:
-            row = await _read(
+            row = await _db_call(
                 app.state.service_account_verifier.db, "get_service_account", service_account_id=job.account_id
             )
             account = ServiceAccount.from_dict(row) if row else None
@@ -282,7 +282,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
         return None
 
     async def runs(status: Optional[RunStatus] = None, limit: Optional[int] = 32) -> List[RefreshRun]:
-        rows, _ = await _read(
+        rows, _ = await _db_call(
             db,
             "get_runs",
             workflow_id=_workflow_id(key, _target(kb)),
@@ -310,7 +310,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
 
 
 async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
-    row = await _read(_database(os), "get_run", run_id=run_id, deserialize=False)
+    row = await _db_call(_database(os), "get_run", run_id=run_id, deserialize=False)
     if not row:
         raise HTTPException(404, "Refresh run not found.")
     job = _job(row)
@@ -325,7 +325,7 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
 
 
 def _attach_refresh(router: APIRouter, os: Any) -> None:
-    submission_lock = asyncio.Lock()
+    submission_lock: Optional[asyncio.Lock] = None
 
     @router.post("/knowledge/refresh", status_code=202, operation_id="refresh_knowledge")
     async def refresh_knowledge(
@@ -346,7 +346,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
             db = _history_db(os)
             if db is None:
                 return None
-            rows, _ = await _read(db, "get_runs", session_id=session_id, limit=1, deserialize=False)
+            rows, _ = await _db_call(db, "get_runs", session_id=session_id, limit=1, deserialize=False)
             if not rows:
                 return None
             previous = _job(rows[0])
@@ -370,8 +370,10 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                 await asyncio.sleep(0.05)
             raise HTTPException(409, "Concurrent refresh submission. Retry with the same key.")
 
-        # Queue stores arbitrate duplicates across replicas. For in-process runs, reserve
-        # the caller's deterministic session before dispatch and serialize local submissions.
+        nonlocal submission_lock
+        if submission_lock is None:
+            # Python 3.9 binds locks to the loop that creates them.
+            submission_lock = asyncio.Lock()
         async with submission_lock:
             if token:
                 previous = await prior_receipt()
@@ -394,28 +396,39 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
 
             if worker is not None:
                 run_id = str(uuid4())
-                accepted = await aaccept_queued_run(
-                    worker,
-                    workflow,
-                    "workflow",
-                    workflow_id,
-                    run_id=run_id,
-                    session_id=session_id,
-                    user_id=caller,
-                    max_attempts=1,
-                    idempotency_key=session_id if token else None,
-                    payload={"input": payload, "kwargs": {}, "scope": {"source": "knowledge_refresh"}},
-                )
-                if not accepted["accepted"]:
+                queue_key = session_id if token else None
+                while True:
+                    accepted = await aaccept_queued_run(
+                        worker,
+                        workflow,
+                        "workflow",
+                        workflow_id,
+                        run_id=run_id,
+                        session_id=session_id,
+                        user_id=caller,
+                        max_attempts=1,
+                        idempotency_key=queue_key,
+                        payload={"input": payload, "kwargs": {}, "scope": {"source": "knowledge_refresh"}},
+                    )
+                    if accepted["accepted"]:
+                        break
                     if accepted["reason"] == "queue_full":
                         raise HTTPException(429, "Job queue is full.")
                     existing = accepted.get("job")
-                    if existing and existing["component_id"] == workflow_id and existing["user_id"] == caller:
+                    if not existing or existing["component_id"] != workflow_id or existing["user_id"] != caller:
+                        raise HTTPException(409, "Conflicting refresh submission.")
+                    if existing["status"] != "cancelled" or existing["attempt"]:
                         return await wait_for_receipt()
-                    raise HTTPException(409, "Conflicting refresh submission.")
+                    # A user cancellation has a run. A failed prepare leaves only a cancelled ticket.
+                    previous = await prior_receipt()
+                    if previous:
+                        return previous
+                    # All replicas retry the aborted submission under the same replacement key.
+                    queue_key = generate_id(json.dumps([session_id, existing["id"]]))
             else:
                 if getattr(os.queue, "durable", False):
                     raise HTTPException(503, "Durable queue is unavailable.")
+                reserved: Optional[bool] = False
                 if token and hasattr(workflow.db, "insert_session_if_absent"):
                     session = WorkflowSession(
                         session_id=session_id, user_id=caller, workflow_id=workflow_id, created_at=int(work.submitted)
@@ -425,11 +438,16 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                         raise HTTPException(503, "Could not reserve a refresh session.")
                     if not reserved:
                         return await wait_for_receipt()
-                result = await workflow.arun(
-                    input=payload, session_id=session_id, user_id=caller, background=True, stream=False
-                )
-                if not result.run_id:
-                    raise HTTPException(500, "Missing refresh receipt.")
+                try:
+                    result = await workflow.arun(
+                        input=payload, session_id=session_id, user_id=caller, background=True, stream=False
+                    )
+                    if not result.run_id:
+                        raise HTTPException(500, "Missing refresh receipt.")
+                except (Exception, asyncio.CancelledError):
+                    if reserved and await prior_receipt() is None:
+                        await _db_call(workflow.db, "delete_session", session_id=session_id, user_id=caller)
+                    raise
                 run_id = result.run_id
             return RefreshReceipt(run_id=run_id, knowledge_id=key, status=RunStatus.pending)
 

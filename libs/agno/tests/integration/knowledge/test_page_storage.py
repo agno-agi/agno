@@ -4908,7 +4908,8 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
 
 
 @pytest.mark.asyncio
-async def test_concurrent_refresh_idempotency_across_app_instances(engine):
+@pytest.mark.parametrize("aborted", [False, True])
+async def test_concurrent_refresh_idempotency_across_app_instances(engine, monkeypatch, aborted):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -4927,7 +4928,14 @@ async def test_concurrent_refresh_idempotency_across_app_instances(engine):
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
 
     async with replica() as first, replica() as second:
-        headers = {"Idempotency-Key": "concurrent"}
+        headers = {"Idempotency-Key": str(uuid4())}
+        if aborted:
+            from agno.workflow import Workflow
+
+            with monkeypatch.context() as failure:
+                failure.setattr(Workflow, "arun", AsyncMock(side_effect=RuntimeError("dispatch failed")))
+                with pytest.raises(RuntimeError, match="dispatch failed"):
+                    await first.post("/knowledge/refresh", headers=headers)
         a, b = await asyncio.gather(
             first.post("/knowledge/refresh", headers=headers), second.post("/knowledge/refresh", headers=headers)
         )
