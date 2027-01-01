@@ -1,6 +1,6 @@
 [project]
 name = "agno"
-version = "3.3.6"
+version = "3.3.7"
 description = "The programming language for agentic software."
 requires-python = ">=3.9,<4"
 readme = "README.md"
@@ -240,7 +240,7 @@ weaviate = ["weaviate-client"]
 
 # Dependencies for Knowledge
 chonkie = [
-    "chonkie[semantic,code]>=1.6.7",
+    "chonkie[semantic,code]>=1.6.7,<2",  # 2.0.0rc0 drops SemanticChunker and chonkie.tokenizer, which agno's chunkers import, and uv falls back to pre-releases. Drop when agno moves to the chonkie 2 API
     "tree-sitter-language-pack<1.16",  # 1.16.1 process() returns a dict; chonkie reads .chunks. Drop when xberg-io/tree-sitter-language-pack#183 or chonkie fixes that
 ]
 csv = ["aiofiles"]

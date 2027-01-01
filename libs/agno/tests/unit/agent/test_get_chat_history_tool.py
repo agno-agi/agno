@@ -17,7 +17,7 @@ def _run(
     history: Optional[List[Message]] = None,
     status: RunStatus = RunStatus.completed,
 ) -> RunOutput:
-    messages = [Message(role="system", content="You are helpful.")]
+    messages = [Message(role="system", content="You are helpful."), Message(role="developer", content="Reply briefly.")]
     messages += history or []
     messages.append(Message(role="user", content=f"Q{index}"))
     if tool_call:

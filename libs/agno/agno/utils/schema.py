@@ -110,7 +110,7 @@ def unwrap_annotation(hint: Any) -> Any:
 def is_union(hint: Any) -> bool:
     """True when the annotation is a Union type."""
     origin = get_origin(hint)
-    return origin is Union or origin is getattr(types, "UnionType", None)
+    return origin is not None and (origin is Union or origin is getattr(types, "UnionType", None))
 
 
 def annotation_reaches(hint: Any, targets: tuple, depth: int = 0, seen: Optional[List[Any]] = None) -> bool:

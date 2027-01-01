@@ -102,6 +102,15 @@ def is_lock_not_available(error: Exception) -> bool:
     return cause.args[:1] == (1205,)
 
 
+def _session_data_with_name(session_data: Any, name: str) -> Any:
+    """Initialize both SQL NULL and JSON null before setting the name in the same update."""
+    target = case(
+        (or_(session_data.is_(None), func.json_type(session_data) == "NULL"), func.json_object()),
+        else_=session_data,
+    )
+    return func.json_set(target, "$.session_name", name)
+
+
 def apply_sorting(stmt, table: Table, sort_by: Optional[str] = None, sort_order: Optional[str] = None):
     """Apply sorting to the given SQLAlchemy statement.
 
