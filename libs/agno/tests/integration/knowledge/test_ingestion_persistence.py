@@ -100,10 +100,10 @@ def _run(stage, schema):
         TOOLS: "# Tools\n\nRegister tools.",
     }
 
-    async def fetch(url, **kwargs):
-        return url, site[url.removesuffix(".md")].encode()
+    async def fetch(url, max_bytes):
+        return url, site[url.removesuffix(".md")].encode(), "text/markdown"
 
-    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch):
         if stage == "initial":
             assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
             return
@@ -185,17 +185,17 @@ def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
         vector = Qdrant(collection="docs", location=":memory:", embedder=embedder)
 
     knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
-    with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
-        fetch.return_value = (AGENTS, b"<main>Original instructions for agents</main>")
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch") as fetch:
+        fetch.return_value = (AGENTS, b"<main>Original instructions for agents</main>", "text/html")
         assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
         assert knowledge.ingest(url=AGENTS, max_pages=1).skipped == [AGENTS]
-        fetch.return_value = (AGENTS + "/", b"<main>Original instructions for agents</main>")
+        fetch.return_value = (AGENTS + "/", b"<main>Original instructions for agents</main>", "text/html")
         moved = knowledge.ingest(url=AGENTS + "/", max_pages=1)
         assert "cannot safely replace" in moved.failed[AGENTS]
         row = knowledge.get_content()[0][0]
         assert row.metadata["_agno"]["citation_url"] == row.metadata["_agno"]["fetch_url"] == AGENTS
         assert knowledge.search("agents")[0].meta_data["url"] == AGENTS
-        fetch.return_value = (AGENTS, b"<main>Changed instructions for agents</main>")
+        fetch.return_value = (AGENTS, b"<main>Changed instructions for agents</main>", "text/html")
         result = knowledge.ingest(url=AGENTS, max_pages=1)
         assert "cannot safely replace" in result.failed[AGENTS]
         assert "Original instructions" in knowledge.search("agents")[0].content
@@ -238,10 +238,10 @@ async def test_async_gateway_used_for_insert_only_stores(backend, tmp_path):
 
         knowledge = Knowledge(content_db=SqliteDb(db_file=str(tmp_path / "catalog.db")), vector_db=vector)
         with (
-            patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch,
+            patch("agno.knowledge.reader.utils.public_fetch._fetch") as fetch,
             patch("agno.knowledge.embedder.openai.OpenAIClient", side_effect=AssertionError("Wrong provider")),
         ):
-            fetch.return_value = (AGENTS, b"<main>Guide for agents</main>")
+            fetch.return_value = (AGENTS, b"<main>Guide for agents</main>", "text/html")
             assert (await knowledge.aingest(url=AGENTS, max_pages=1, user_id="alice")).indexed == [AGENTS]
             assert (await knowledge.aingest(url=AGENTS, max_pages=1, user_id="alice")).skipped == [AGENTS]
             assert calls == ["gateway.example"]
@@ -268,10 +268,10 @@ def test_chroma_interrupted_first_insert_can_be_removed_and_reingested(tmp_path)
             raise RuntimeError("Interrupted after inserting vectors")
         await save(page, vectors_indexed=vectors_indexed)
 
-    with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
-        fetch.return_value = (TOOLS, b"<main>Other page</main>")
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch") as fetch:
+        fetch.return_value = (TOOLS, b"<main>Other page</main>", "text/html")
         assert knowledge.ingest(url=TOOLS, max_pages=1).indexed == [TOOLS]
-        fetch.return_value = (AGENTS, b"<main>Agent guide</main>")
+        fetch.return_value = (AGENTS, b"<main>Agent guide</main>", "text/html")
         with patch.object(knowledge, "_ainsert_contents_db", interrupt):
             assert AGENTS in knowledge.ingest(url=AGENTS, max_pages=1).failed
         assert "cannot safely replace" in knowledge.ingest(url=AGENTS, max_pages=1).failed[AGENTS]
@@ -300,15 +300,15 @@ def test_pgvector_failed_replacement_rolls_back(options):
             conn.execute(text(f'CREATE SCHEMA "{schema}"'))
         vector = PgVector(db_engine=engine, schema=schema, table_name="docs", embedder=LocalEmbedder(dimensions=3))
         knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
-        with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
-            fetch.return_value = (AGENTS, b"<main>Original instructions</main>")
+        with patch("agno.knowledge.reader.utils.public_fetch._fetch") as fetch:
+            fetch.return_value = (AGENTS, b"<main>Original instructions</main>", "text/html")
             assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
             with engine.begin() as conn:
                 conn.execute(text(f"""ALTER TABLE "{schema}".docs ADD CHECK (content NOT LIKE '%Rejected%')"""))
-            fetch.return_value = (AGENTS, b"<main>Rejected replacement</main>")
+            fetch.return_value = (AGENTS, b"<main>Rejected replacement</main>", "text/html")
             assert AGENTS in knowledge.ingest(url=AGENTS, max_pages=1).failed
             assert "Original instructions" in knowledge.search("agents")[0].content
-            fetch.return_value = (AGENTS, b"<main>Corrected instructions</main>")
+            fetch.return_value = (AGENTS, b"<main>Corrected instructions</main>", "text/html")
             assert knowledge.ingest(url=AGENTS, max_pages=1).updated == [AGENTS]
             assert "Corrected instructions" in knowledge.search("agents")[0].content
             with engine.connect() as conn:

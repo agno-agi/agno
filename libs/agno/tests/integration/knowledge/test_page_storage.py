@@ -3931,6 +3931,31 @@ def test_docs_named_storage_reopens_explicit_index(docs_site):
     assert not neighbor.list_pages().pages
 
 
+def test_targeted_first_refresh_claims_catalog_without_a_full_sync(docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    template, _ = docs_site
+    options = dict(db=template.content_db, id="manual", url=template.url, embedder=RecordingEmbedder())
+    first = DocsKnowledge(**options, files_table="first_files")
+    other = DocsKnowledge(**options, files_table="other_files")
+    other.setup()
+    assert first.refresh(paths=["/agent.md"]).updated == 1
+    with pytest.raises(ValueError, match="another filesystem"):
+        other.refresh()
+    status = first.get_status()
+    assert status.last_sync is status.sync_status is status.last_refreshed_at is None
+    assert first.refresh().updated == 1
+
+
+def test_targeted_website_refresh_skips_removal_probes(website_site, monkeypatch):
+    from agno.knowledge.page._website_source import WebsitePageSource
+
+    website, _ = website_site
+    assert website.refresh().updated == 3
+    monkeypatch.setattr(WebsitePageSource, "_verify_removals", lambda *_: pytest.fail("unexpected removal probe"))
+    assert website.refresh(paths=["/pricing.md"]).deleted == 0
+
+
 @pytest.mark.parametrize("separate_vectors", [False, True])
 def test_docs_catalog_rejects_same_namespace_in_other_files_table(docs_site, separate_vectors):
     from agno.knowledge import DocsKnowledge
@@ -4652,3 +4677,42 @@ def test_website_unconfirmed_markdown_survives_rendered_redirect(website_site, m
         site["/plans"] = "Subscription plans."
     assert website.refresh().deleted == 1
     assert website.read_tool().invoke(path="/pricing").is_error
+
+
+@pytest.mark.asyncio
+async def test_exact_paths_never_prune_or_overwrite_full_sync_status(corpus):
+    knowledge, _, site = corpus
+    index = "https://docs.example.com/llms.txt"
+    other = "https://docs.example.com/other.md"
+    site[index] += f"\n- [Other]({other})"
+    site[other] = "# Other\n\nMore details."
+    report = knowledge.sync_pages(url=index)
+    assert report.indexed == report.updated == 2
+    site[index] = site[index].splitlines()[0]
+    site["https://docs.example.com/agent.md"] += "Updated."
+    with pytest.raises(ValueError, match="missing"):
+        await knowledge.async_sync_pages(url=index, paths=["/agent.md", "/other.md"])
+    report = await knowledge.async_sync_pages(url=index, paths=["/agent.md"])
+    assert report.changed == 1 and report.indexed == report.deleted == 0
+    assert {p.path for p in knowledge.list_pages().pages} == {"/agent.md", "/other.md"}
+    assert knowledge.get_status().last_sync["indexed"] == 2
+
+
+def test_managed_status_follows_namespace_across_name_changes(corpus):
+    knowledge, _, _ = corpus
+    knowledge.sync_pages(url="https://docs.example.com/llms.txt")
+    reopened = Knowledge(
+        name="Renamed", db=knowledge.db, page_store=knowledge.page_store, vector_db=knowledge.vector_db
+    )
+    reopened.setup()
+    assert len(reopened.list_pages().pages) == 1
+    assert reopened.get_status().content_count == 1
+
+    other = Knowledge(
+        name=knowledge.name,
+        db=knowledge.db,
+        page_store=FileSystem(knowledge.db, namespace="other-" + uuid4().hex[:8]),
+        vector_db=knowledge.vector_db,
+    )
+    other.setup()
+    assert other.get_status().content_count == 0

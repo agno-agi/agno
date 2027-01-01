@@ -35,7 +35,7 @@ from agno.exceptions import EmbeddingError
 from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
-from agno.knowledge.ingestion import IngestionReport
+from agno.knowledge.ingestion import Candidate, DiscoveredPage, IngestionReport, KnowledgeStatus
 from agno.knowledge.page import (
     GrepResult,
     PageContext,
@@ -74,7 +74,7 @@ from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.string import generate_id
 
 if TYPE_CHECKING:
-    from agno.knowledge.reader.page_fetcher import PageFetcher
+    from agno.knowledge.fetcher.base import PageFetcher
     from agno.models.base import Model
     from agno.tools.toolkit import Toolkit
 
@@ -134,6 +134,9 @@ class Knowledge(RemoteKnowledge):
     # widen the candidate pool.
     reranker: Optional[Reranker] = None
 
+    fetcher: Optional["PageFetcher"] = None
+    allowed_hosts: Optional[List[str]] = None
+
     def __init__(
         self,
         *,
@@ -141,6 +144,8 @@ class Knowledge(RemoteKnowledge):
         name: Optional[str] = None,
         description: Optional[str] = None,
         vector_db: Optional[Any] = None,
+        fetcher: Optional["PageFetcher"] = None,
+        allowed_hosts: Optional[List[str]] = None,
         page_store: Optional[Any] = None,
         readers: Optional[Dict[str, Reader]] = None,
         content_sources: Optional[List[BaseStorageConfig]] = None,
@@ -169,6 +174,11 @@ class Knowledge(RemoteKnowledge):
                 raise ValueError("db, content_db and contents_db must refer to the same database object")
             db = alias
 
+        from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
+
+        self._discovered_pages: Dict[Tuple[Optional[str], str], Candidate] = {}
+        self.fetcher = fetcher
+        self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
         self.name = name
         self.description = description
         self.vector_db = vector_db
@@ -394,6 +404,7 @@ class Knowledge(RemoteKnowledge):
         public_url: Optional[str] = None,
         transform: Any = None,
         index_version: str = "1",
+        paths: Optional[List[str]] = None,
         reindex: bool = False,
         validate_discovery: Optional[Callable[[int, int], None]] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
@@ -412,6 +423,7 @@ class Knowledge(RemoteKnowledge):
             public_url=public_url,
             transform=transform,
             index_version=index_version,
+            paths=paths,
             reindex=reindex,
             validate_discovery=validate_discovery,
             on_progress=on_progress,
@@ -424,6 +436,7 @@ class Knowledge(RemoteKnowledge):
         public_url: Optional[str] = None,
         transform: Any = None,
         index_version: str = "1",
+        paths: Optional[List[str]] = None,
         reindex: bool = False,
         validate_discovery: Optional[Callable[[int, int], None]] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
@@ -442,6 +455,7 @@ class Knowledge(RemoteKnowledge):
             public_url=public_url,
             transform=transform,
             index_version=index_version,
+            paths=paths,
             reindex=reindex,
             validate_discovery=validate_discovery,
             on_progress=on_progress,
@@ -821,10 +835,155 @@ class Knowledge(RemoteKnowledge):
     # PUBLIC API - INSERT METHODS
     # ==========================================
 
+    def _thread_local_catalog(self) -> bool:
+        engine = getattr(self.content_db, "db_engine", None)
+        if engine is None:
+            return False
+        from sqlalchemy.pool import SingletonThreadPool
+
+        return isinstance(getattr(engine, "pool", None), SingletonThreadPool)
+
+    def _check_sync_catalog(self, async_method: str) -> None:
+        # Inside a running loop the sync bridge switches threads. SQLite's
+        # thread-local in-memory pool would silently write a different catalog.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._thread_local_catalog():
+            raise ValueError(f"Use await knowledge.{async_method}() with in-memory SQLite inside an event loop")
+
+    async def _catalog_io(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        from agno.db.json import JsonDb
+
+        # JsonDb updates a whole file per upsert. Keep calls on the same loop
+        # serialized so concurrent inserts cannot replace each other's rows.
+        if self._thread_local_catalog() or isinstance(self.content_db, JsonDb):
+            return method(*args, **kwargs)
+        return await asyncio.to_thread(method, *args, **kwargs)
+
+    def discover(
+        self, *, url: str, query: str = "", limit: int = 25, user_id: Optional[str] = None
+    ) -> List[DiscoveredPage]:
+        """Rank website candidates without selecting, embedding or writing them."""
+        from agno.agents.base import run_coroutine_sync
+
+        self._check_sync_catalog("adiscover")
+        return run_coroutine_sync(self.adiscover(url=url, query=query, limit=limit, user_id=user_id))
+
+    async def adiscover(
+        self, *, url: str, query: str = "", limit: int = 25, user_id: Optional[str] = None
+    ) -> List[DiscoveredPage]:
+        """Asynchronously discover website candidates and their indexed state."""
+        from agno.knowledge.ingestion import _discover_pages
+
+        return await _discover_pages(self, url, query, limit, user_id)
+
+    async def _owned_contents(self, user_id: Optional[str]) -> List[Content]:
+        """Management operates on one owner, excluding even shared rows in user mode."""
+        if self.db is None:
+            raise ValueError("Knowledge management requires a database")
+        await self._aensure_page_setup()
+        filters: Dict[str, Any] = (
+            {"page_scope": self._pages()._catalog_scope}
+            if self.page_store is not None
+            else {"linked_to": self.name or ""}
+        )
+        if isinstance(self.db, AsyncBaseDb):
+            rows, _ = await self.db.get_knowledge_contents(user_id=user_id, **filters)
+        else:
+            rows, _ = await self._catalog_io(self.db.get_knowledge_contents, user_id=user_id, **filters)
+        return [
+            self._content_row_to_content(row)
+            for row in rows
+            if row.user_id == user_id
+            and row.type != "source"
+            and (
+                self.page_store is not None
+                or (
+                    (row.linked_to or "") == (self.name or "")
+                    and not self._other_website_collection(row)
+                    and not _is_managed_page(row.type, row.metadata)
+                )
+            )
+        ]
+
+    def get_status(self, *, user_id: Optional[str] = None) -> KnowledgeStatus:
+        """Inspect shared or user-owned catalog health."""
+        from agno.agents.base import run_coroutine_sync
+
+        self._check_sync_catalog("aget_status")
+        return run_coroutine_sync(self.aget_status(user_id=user_id))
+
+    async def aget_status(self, *, user_id: Optional[str] = None) -> KnowledgeStatus:
+        """Read catalog counts, most recent failure and managed synchronization state."""
+        rows = sorted(await self._owned_contents(user_id), key=lambda row: row.updated_at or 0, reverse=True)
+        errors = [
+            get_agno_metadata(r.metadata, "last_error") or r.status_message or "failed"
+            for r in rows
+            if r.status in (ContentStatus.FAILED, ContentStatus.PARTIAL) or get_agno_metadata(r.metadata, "last_error")
+        ]
+        status = KnowledgeStatus(
+            name=self.name,
+            content_count=len(rows),
+            failed_count=len(errors),
+            last_ingested_at=max(
+                (r.created_at or 0 for r in rows if r.status == ContentStatus.COMPLETED), default=None
+            ),
+            last_error=errors[0] if errors else None,
+        )
+        if self.page_store is not None and user_id is None:
+            status.source = getattr(self, "index_url", None)
+            if isinstance(self.db, BaseDb):
+                source = await asyncio.to_thread(self.db.get_knowledge_content, self._pages().source_id)
+                if source:
+                    status.last_sync = get_agno_metadata(source.metadata, "sync")
+                    status.sync_status = source.status
+                    if source.status in ("failed", "completed", "partial"):
+                        status.last_refreshed_at = source.updated_at
+                    status.last_error = source.status_message or status.last_error
+        elif rows:
+            status.last_refreshed_at = max(
+                (
+                    get_agno_metadata(r.metadata, "last_refreshed_at")
+                    for r in rows
+                    if get_agno_metadata(r.metadata, "last_refreshed_at")
+                ),
+                default=None,
+            )
+        return status
+
+    def refresh(
+        self,
+        *,
+        content_ids: Optional[List[str]] = None,
+        user_id: Optional[str] = None,
+        on_progress: Optional[Callable[[Any], None]] = None,
+    ) -> Union[IngestionReport, SyncReport]:
+        """Recheck previously ingested website pages without pruning other content."""
+        from agno.agents.base import run_coroutine_sync
+        from agno.knowledge.ingestion import _refresh
+
+        self._check_sync_catalog("arefresh")
+        return run_coroutine_sync(_refresh(self, content_ids, user_id, on_progress, sync=True))
+
+    async def arefresh(
+        self,
+        *,
+        content_ids: Optional[List[str]] = None,
+        user_id: Optional[str] = None,
+        on_progress: Optional[Callable[[Any], None]] = None,
+    ) -> Union[IngestionReport, SyncReport]:
+        """Asynchronously recheck previously ingested website pages."""
+        from agno.knowledge.ingestion import _refresh
+
+        return await _refresh(self, content_ids, user_id, on_progress, sync=False)
+
     def ingest(
         self,
         *,
-        url: str,
+        url: Optional[str] = None,
+        urls: Optional[List[str]] = None,
         max_pages: int = 25,
         instructions: Optional[str] = None,
         model: Optional[Union["Model", str]] = None,
@@ -841,6 +1000,7 @@ class Knowledge(RemoteKnowledge):
 
         Args:
             url: Public HTTP(S) site, section or documentation index. A section path limits selection to that subtree.
+            urls: Exact page addresses instead of a seed. Bypasses discovery and selection.
             max_pages: Page budget (1–100). Use 1 to fetch only the supplied page.
             instructions: Guide ranking by topic. Without a model this uses keyword matches.
             model: Optional Agno model or provider:id for selecting from ranked metadata.
@@ -855,25 +1015,13 @@ class Knowledge(RemoteKnowledge):
         from agno.agents.base import run_coroutine_sync
         from agno.knowledge.ingestion import _ingest
 
-        # Inside a running loop the sync bridge switches threads. SQLite's
-        # thread-local in-memory pool would silently write a different catalog.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            engine = getattr(self.content_db, "db_engine", None)
-            if engine is not None:
-                from sqlalchemy.pool import SingletonThreadPool
-
-                if isinstance(getattr(engine, "pool", None), SingletonThreadPool):
-                    raise ValueError("Use await knowledge.aingest() with in-memory SQLite inside an event loop")
-
+        self._check_sync_catalog("aingest")
         return run_coroutine_sync(
             _ingest(
                 self,
                 sync=True,
                 url=url,
+                urls=urls,
                 max_pages=max_pages,
                 instructions=instructions,
                 model=model,
@@ -887,7 +1035,8 @@ class Knowledge(RemoteKnowledge):
     async def aingest(
         self,
         *,
-        url: str,
+        url: Optional[str] = None,
+        urls: Optional[List[str]] = None,
         max_pages: int = 25,
         instructions: Optional[str] = None,
         model: Optional[Union["Model", str]] = None,
@@ -902,6 +1051,7 @@ class Knowledge(RemoteKnowledge):
         return await _ingest(
             self,
             url=url,
+            urls=urls,
             max_pages=max_pages,
             instructions=instructions,
             model=model,
@@ -1674,7 +1824,7 @@ class Knowledge(RemoteKnowledge):
         filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
             return await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
-        return self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
+        return await self._catalog_io(self.contents_db.get_knowledge_content, content_id, user_id=user_id, **filters)
 
     def _other_website_collection(self, row: KnowledgeRow) -> bool:
         return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
@@ -4689,7 +4839,16 @@ class Knowledge(RemoteKnowledge):
             if isinstance(self.contents_db, AsyncBaseDb):
                 await self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
             else:
-                self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
+                # An executor write cannot be cancelled once started. Finish it
+                # before reporting cancellation or allowing a retry to race it.
+                write = asyncio.create_task(
+                    self._catalog_io(self.contents_db.upsert_knowledge_content, knowledge_row=content_row)
+                )
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    await asyncio.gather(write, return_exceptions=True)
+                    raise
 
     def _insert_contents_db(self, content: Content, vectors_indexed: Optional[bool] = None):
         """Synchronously add content to contents database."""
