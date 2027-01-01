@@ -161,19 +161,40 @@ def _fit(evidence: PageEvidence, renderer: Callable[[PageEvidence], str], max_ch
         (rest if hit["path"] in seen else first).append(hit)
         seen.add(hit["path"])
 
+    reads = {(p.path, p.revision): p for p in evidence.pages if p.coverage == "full" or p.unavailable}
+
+    def page_size(page: EvidencePage) -> int:
+        return len(_format_context(PageEvidence(result, (page,)).render()) or "")
+
+    def pack(hits: list[Union[CompactHit, ConfidenceHit]]) -> PageEvidence:
+        packed = _group(result, hits)
+        if not reads:
+            return packed
+        for page in packed.pages:
+            read = reads.get((page.path, page.revision))
+            if read is None:
+                continue
+            # Reserve warnings before trimming. Indexed excerpts can repeat titles and
+            # introductions, so the full page may already be the smaller choice.
+            if read.unavailable:
+                page.unavailable = True
+            elif page_size(read) <= page_size(page):
+                page.body, page.coverage = read.body, "full"
+        return packed
+
     selected: list[Union[CompactHit, ConfidenceHit]] = []
     for hit in first + rest:
-        if remaining(_group(result, [*selected, hit]).render()) >= 0:
+        if remaining(pack([*selected, hit]).render()) >= 0:
             selected.append(hit)
             continue
 
         # Reserve the citation and ellipsis. Escaping literal delimiters can take extra space.
         partial = hit.copy()
         partial["content"] = " …"
-        size = min(len(hit["content"]), remaining(_group(result, [*selected, partial]).render()))
+        size = min(len(hit["content"]), remaining(pack([*selected, partial]).render()))
         while size >= 192:  # Keep at least 48 estimated tokens of a shortened section.
             partial["content"] = hit["content"][:size] + " …"
-            space = remaining(_group(result, [*selected, partial]).render())
+            space = remaining(pack([*selected, partial]).render())
             if space >= 0:
                 selected.append(partial)
                 break
@@ -182,19 +203,15 @@ def _fit(evidence: PageEvidence, renderer: Callable[[PageEvidence], str], max_ch
             continue  # A shorter citation on the next page may fit.
         break
 
-    packed = _group(result, selected)
-    # Opt-in reads may replace an excerpt only if the other selected pages still fit.
-    upgrades = {(p.path, p.revision): p for p in evidence.pages if p.coverage == "full" or p.unavailable}
+    packed = pack(selected)
+    # Use any remaining space for larger full pages, in rank order.
     for page in packed.pages:
-        upgrade = upgrades.get((page.path, page.revision))
-        if upgrade:
+        read = reads.get((page.path, page.revision))
+        if read and read.coverage == "full" and page.coverage == "excerpts":
             original = page.body
-            if upgrade.unavailable:
-                page.unavailable = True
-            else:
-                page.body, page.coverage = upgrade.body, "full"
+            page.body, page.coverage = read.body, "full"
             if remaining(packed.render()) < 0:
-                page.body, page.coverage, page.unavailable = original, "excerpts", False
+                page.body, page.coverage = original, "excerpts"
     return packed, packed.render() if packed.pages else ""
 
 

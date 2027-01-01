@@ -439,3 +439,43 @@ def test_wrapped_character_limit_is_exact(docs):
     assert len(_format_context(body)) == 400
     assert docs.context(max_tokens=100, renderer=lambda _: body)(RunInput("q")) == body
     assert docs.context(max_tokens=100, renderer=lambda _: body + "x")(RunInput("q")) == ""
+
+
+@pytest.mark.asyncio
+async def test_budget_uses_shorter_full_page_before_fitting_next_excerpt(docs):
+    # The index repeats the introduction in each chunk.
+    intro = "A short introduction. " * 10
+    a = hit("/a.md", "A").model_copy(update={"content": intro + "\n\n" + intro})
+    raw = SearchResult(results=(a, hit("/b.md", "B")))
+    docs.search_pages.return_value = docs.asearch_pages.return_value = raw
+    docs.read_full_page.side_effect = [intro, "large " * 1000]
+    docs.aread_full_page.side_effect = [intro, "large " * 1000]
+    provider = docs.context(max_tokens=160)
+    text = provider(RunInput("q"))
+    assert text == await provider.__acall__(RunInput("q"))
+    assert 'path="/a" coverage="full"' in text and 'path="/b" coverage="excerpts"' in text
+    assert "body B" in text and len(_format_context(text)) <= 640
+    assert docs.read_full_page.call_count == docs.aread_full_page.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_budget_reserves_failed_read_warning_when_trimming(docs):
+    from agno.knowledge.page.context import _observations
+
+    a = hit("/a.md", "A").model_copy(update={"content": "excerpt " * 200})
+    raw = SearchResult(results=(a,))
+    docs.search_pages.return_value = docs.asearch_pages.return_value = raw
+    docs.read_full_page.side_effect = docs.aread_full_page.side_effect = PageChanged()
+    provider = docs.context(max_tokens=160)
+    scope = {}
+    token = _observations.set(scope)
+    try:
+        text = provider(RunInput("q"), run_context=SimpleNamespace(run_id="sync"))
+        assert text == await provider.__acall__(RunInput("q"), run_context=SimpleNamespace(run_id="async"))
+    finally:
+        _observations.reset(token)
+    assert "Full-page expansion unavailable" in text and text.endswith(" …\n</page>")
+    assert len(_format_context(text)) <= 640
+    for key in ("sync", "async"):
+        assert scope[key].evidence.pages[0].unavailable
+        assert scope[key].revisions == {"/a": {"one"}}
