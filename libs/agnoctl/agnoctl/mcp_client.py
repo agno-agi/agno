@@ -6,6 +6,7 @@ plain httpx so the CLI does not depend on the mcp package.
 """
 
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -40,8 +41,8 @@ class MCPVerifyResult:
         }
 
 
-def _parse_jsonrpc_body(response: httpx.Response) -> Optional[Dict[str, Any]]:
-    """Extract the first JSON-RPC message from a JSON or SSE response body."""
+def _parse_jsonrpc_body(response: httpx.Response, expected_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Skip SSE notifications preceding the response to a specific RPC."""
     content_type = response.headers.get("content-type", "")
     text = response.text
     if "text/event-stream" in content_type:
@@ -54,7 +55,7 @@ def _parse_jsonrpc_body(response: httpx.Response) -> Optional[Dict[str, Any]]:
                         parsed = json.loads(payload)
                     except json.JSONDecodeError:
                         continue
-                    if isinstance(parsed, dict):
+                    if isinstance(parsed, dict) and (expected_id is None or parsed.get("id") == expected_id):
                         return parsed
         return None
     try:
@@ -65,7 +66,12 @@ def _parse_jsonrpc_body(response: httpx.Response) -> Optional[Dict[str, Any]]:
 
 
 def verify_mcp(
-    mcp_url: str, token: Optional[str] = None, timeout: float = 15.0, expect_oauth_challenge: bool = False
+    mcp_url: str,
+    token: Optional[str] = None,
+    timeout: float = 15.0,
+    expect_oauth_challenge: bool = False,
+    *,
+    strict: bool = False,
 ) -> MCPVerifyResult:
     """Handshake with an MCP streamable-HTTP endpoint and list its tools.
 
@@ -76,12 +82,14 @@ def verify_mcp(
     report per-client outcomes.
     """
     try:
-        return _verify_mcp(mcp_url, token, timeout, expect_oauth_challenge)
+        return _verify_mcp(mcp_url, token, timeout, expect_oauth_challenge, strict)
     except Exception as e:  # never-raises contract
-        return MCPVerifyResult(ok=False, error="MCP verification failed: " + str(e))
+        return MCPVerifyResult(ok=False, error="MCP verification failed: " + (type(e).__name__ if strict else str(e)))
 
 
-def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth_challenge: bool) -> MCPVerifyResult:
+def _verify_mcp(
+    mcp_url: str, token: Optional[str], timeout: float, expect_oauth_challenge: bool, strict: bool
+) -> MCPVerifyResult:
     headers = {
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
@@ -90,10 +98,21 @@ def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth
         headers["Authorization"] = "Bearer " + token
 
     try:
+        deadline = time.monotonic() + timeout
+
+        def remaining() -> float:
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise httpx.TimeoutException("MCP handshake timed out")
+            return seconds
+
         with build_client(timeout=timeout) as client:
+            if strict:
+                client.follow_redirects = False
             init_response = client.post(
                 mcp_url,
                 headers=headers,
+                timeout=remaining(),
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -105,9 +124,16 @@ def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth
                     },
                 },
             )
+            remaining()
             if init_response.status_code in (401, 403):
                 if expect_oauth_challenge:
-                    if init_response.headers.get("www-authenticate"):
+                    if init_response.headers.get("www-authenticate") and (
+                        not strict
+                        or (
+                            init_response.status_code == 401
+                            and init_response.headers["www-authenticate"].lower().startswith("bearer ")
+                        )
+                    ):
                         return MCPVerifyResult(ok=True, status_code=init_response.status_code, oauth_challenge=True)
                     return MCPVerifyResult(
                         ok=False,
@@ -128,7 +154,7 @@ def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth
                     status_code=init_response.status_code,
                     error="MCP initialize failed with HTTP " + str(init_response.status_code) + ".",
                 )
-            init_message = _parse_jsonrpc_body(init_response)
+            init_message = _parse_jsonrpc_body(init_response, 1 if strict else None)
             if init_message is None or "result" not in init_message:
                 return MCPVerifyResult(
                     ok=False,
@@ -136,19 +162,42 @@ def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth
                     error="MCP initialize returned an unexpected payload.",
                 )
 
+            if strict and (
+                not init_response.is_success
+                or init_message.get("id") != 1
+                or init_message.get("jsonrpc") != "2.0"
+                or not isinstance(init_message["result"], dict)
+                or "error" in init_message
+                or not isinstance(init_message["result"].get("protocolVersion"), str)
+                or not init_message["result"]["protocolVersion"].strip()
+                or not isinstance(init_message["result"].get("capabilities"), dict)
+                or not isinstance(init_message["result"].get("serverInfo"), dict)
+                or any(
+                    not isinstance(init_message["result"]["serverInfo"].get(k), str)
+                    or not init_message["result"]["serverInfo"][k].strip()
+                    for k in ("name", "version")
+                )
+            ):
+                return MCPVerifyResult(ok=False, error="Invalid MCP initialize response.")
+            if strict:
+                headers["MCP-Protocol-Version"] = init_message["result"]["protocolVersion"]
             session_id = init_response.headers.get(SESSION_HEADER)
             if session_id:
                 headers[SESSION_HEADER] = session_id
 
-            client.post(
+            initialized = client.post(
                 mcp_url,
                 headers=headers,
+                timeout=remaining(),
                 json={"jsonrpc": "2.0", "method": "notifications/initialized"},
             )
 
+            if strict and not initialized.is_success:
+                return MCPVerifyResult(ok=False, error="MCP initialized notification failed.")
             tools_response = client.post(
                 mcp_url,
                 headers=headers,
+                timeout=remaining(),
                 json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             )
             if tools_response.status_code >= 400:
@@ -157,7 +206,7 @@ def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth
                     status_code=tools_response.status_code,
                     error="MCP tools/list failed with HTTP " + str(tools_response.status_code) + ".",
                 )
-            tools_message = _parse_jsonrpc_body(tools_response)
+            tools_message = _parse_jsonrpc_body(tools_response, 2 if strict else None)
             if tools_message is None or "result" not in tools_message:
                 return MCPVerifyResult(
                     ok=False,
@@ -165,10 +214,26 @@ def _verify_mcp(mcp_url: str, token: Optional[str], timeout: float, expect_oauth
                     error="MCP tools/list returned an unexpected payload.",
                 )
             result = tools_message["result"]
+            remaining()
+            if strict and (
+                not tools_response.is_success
+                or "error" in tools_message
+                or tools_message.get("id") != 2
+                or tools_message.get("jsonrpc") != "2.0"
+                or not isinstance(result, dict)
+                or not isinstance(result.get("tools"), list)
+                or any(
+                    not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]
+                    for tool in result["tools"]
+                )
+            ):
+                return MCPVerifyResult(ok=False, error="Invalid MCP tools/list response.")
             raw_tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(raw_tools, list):
                 raw_tools = []
             tools = [tool.get("name", "") for tool in raw_tools if isinstance(tool, dict)]
             return MCPVerifyResult(ok=True, tools=tools, status_code=tools_response.status_code)
     except httpx.HTTPError as e:
-        return MCPVerifyResult(ok=False, error="Could not reach the MCP endpoint: " + str(e))
+        return MCPVerifyResult(
+            ok=False, error="Could not reach the MCP endpoint: " + (type(e).__name__ if strict else str(e))
+        )

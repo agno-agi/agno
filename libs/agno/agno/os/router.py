@@ -499,6 +499,7 @@ def get_info_router(os: "AgentOS") -> APIRouter:
             agent_count=len(public_selection["agents"] if public_selection is not None else os.agents or []),
             team_count=len(public_selection["teams"] if public_selection is not None else os.teams or []),
             workflow_count=len(public_selection["workflows"] if public_selection is not None else os.workflows or []),
+            readyz=policy is not None,
             mcp=McpInfo(
                 enabled=mcp_enabled,
                 path=mcp_path if mcp_enabled else None,

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 import typer
 
 from agnoctl.commands._common import handle_cli_error
+from agnoctl.commands.check import check_platform
 from agnoctl.console import emit_json, print_info, print_success
 from agnoctl.discovery import COMPOSE_FILE_NAMES as COMPOSE_FILE_NAMES
 from agnoctl.discovery import find_compose_file as find_compose_file
@@ -67,6 +68,9 @@ def up(
         payload = _run_compose(compose_file, args, dry_run, json_output)
     except CLIError as e:
         raise handle_cli_error(e, json_output)
+    if not dry_run:
+        check_platform(payload, json_output, compose_file)
+        return
     _finish(payload, "Project is up (" + str(payload["compose_file"]) + ").", json_output)
 
 

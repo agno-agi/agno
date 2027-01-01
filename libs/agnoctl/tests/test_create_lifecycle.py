@@ -952,14 +952,29 @@ def test_infra_down_dry_run_volumes(monkeypatch, tmp_path):
     assert json.loads(result.output)["command"][-2:] == ["down", "--volumes"]
 
 
-def test_infra_up_runs_compose(monkeypatch, tmp_path):
+def test_infra_up_runs_compose(monkeypatch, tmp_path, fake_os):
+    monkeypatch.setenv("OS_SECURITY_KEY", fake_os.security_key)
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     monkeypatch.chdir(tmp_path)
     calls = []
 
     def fake_run(args, **kwargs):
         calls.append((list(args), kwargs.get("cwd")))
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        output = (
+            "127.0.0.1:8100"
+            if "port" in args
+            else json.dumps(
+                {
+                    "services": {
+                        "renamed": {
+                            "environment": {"AGENTOS_URL": "http://127.0.0.1:8000"},
+                            "ports": [{"target": 8000}],
+                        }
+                    }
+                }
+            )
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
 
     monkeypatch.setattr(lifecycle_module.subprocess, "run", fake_run)
     monkeypatch.setattr(lifecycle_module.shutil, "which", lambda name: "/usr/bin/docker")

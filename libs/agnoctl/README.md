@@ -29,6 +29,22 @@ Or set it up manually: add your secrets to `.env`, then run:
 uvx agno up
 ```
 
+### Verify a platform
+
+Run `agno up` to start Compose and check the project's published API and MCP endpoint.
+Repeat the read-only check with `agno check` or `agno check --json`. A failed check
+leaves containers running. Inspect `docker compose logs` and retry. An empty index
+is healthy. Verification initializes MCP and lists tools without running them.
+OAuth servers can answer with a sign-in challenge.
+
+Inside an API container, `agno check` uses the exported `AGENTOS_URL` directly.
+Outside Compose, export that variable to select a deployment. Use HTTPS for remote
+credentials (`AGNO_ADMIN_TOKEN` or `OS_SECURITY_KEY`). Startup always checks the
+project it started, even when a different URL is exported.
+
+With only Docker installed, run `docker compose up -d --build` and then
+`docker compose exec agentos-api agno check`. Use your API service's name.
+
 For automation, pass the project name and optional template explicitly:
 
 ```bash
