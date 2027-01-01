@@ -70,8 +70,10 @@ class PublicSurface:
     Selecting a workflow still requires authentication, even on an open server.
 
     Rate limits use ``namespace``, then an explicitly supplied ``AgentOS.id``, then
-    ``"default"``. Replicas share counters across restarts. Use distinct namespaces
-    for independent applications sharing a PostgreSQL database.
+    ``"default"``. The configured ``namespace`` stays unchanged. After startup,
+    ``limiter.namespace`` holds the resolved value. Replicas share counters across
+    restarts. Use distinct namespaces for independent applications sharing a
+    PostgreSQL database, even if they use separate schemas.
 
     ``enforce_browser_origins=True`` rejects run and workflow-socket requests with
     an Origin outside AgentOS's exact/regex CORS policy. Browsers also send Origin
@@ -96,7 +98,6 @@ class PublicSurface:
     max_active_runs: int = 8
     _limiter: Optional[PublicLimiter] = field(default=None, init=False, repr=False)
     _bound_to: Optional[ReferenceType] = field(default=None, init=False, repr=False, compare=False)
-    _inferred_namespace: Optional[str] = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def limiter(self) -> PublicLimiter:
@@ -114,15 +115,17 @@ class PublicSurface:
             raise ValueError("PublicSurface requires a synchronous PostgreSQL AgentOS db")
         # A second app needs its own database pool and must resolve its own fallback.
         if self._bound_to is not None and self._bound_to() is not agent_os:
-            override = None if self.namespace == self._inferred_namespace else self.namespace
-            return replace(self, namespace=override)._bind(agent_os)
+            return replace(self)._bind(agent_os)
 
         namespace = self.namespace if self.namespace is not None else agent_os._explicit_id
         if namespace is None:
             namespace = "default"
         if not isinstance(namespace, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", namespace):
+            setting = (
+                "PublicSurface.namespace" if self.namespace is not None else "AgentOS.id used for public rate limits"
+            )
             raise ValueError(
-                "PublicSurface namespace must be 1-64 characters, start with a letter or digit, "
+                f"{setting} must be 1-64 characters, start with a letter or digit, "
                 "and contain only ASCII letters, digits, or _ . : -"
             )
         if min(self.max_body_bytes, self.max_run_seconds, self.max_output_bytes, self.max_active_runs) <= 0:
@@ -161,8 +164,6 @@ class PublicSurface:
                 )
         if self._limiter is None:
             self._limiter = PublicLimiter(agent_os.db.db_engine, namespace, self.limits)
-        if self.namespace is None:
-            self._inferred_namespace = self.namespace = namespace
         self._bound_to = ref(agent_os)
         return self
 

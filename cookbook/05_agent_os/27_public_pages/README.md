@@ -52,6 +52,9 @@ agent_os = AgentOS(
 Replicas using the same database and namespace share counters across restarts.
 AgentOS uses `PublicSurface.namespace` first, then an explicitly supplied
 `AgentOS.id`, then `"default"`. Generated IDs never affect rate limits.
+After startup, `agent_os.public.limiter.namespace` shows the resolved value.
+
+Separate `db_schema` settings still share the `public.agno_public_limits` table.
 If independent applications share a database, give each a distinct namespace
 such as `PublicSurface(agents=[agent], namespace="support")` or a distinct AgentOS ID.
 

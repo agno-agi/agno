@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from sqlalchemy import create_engine
 
@@ -18,6 +20,7 @@ def db():
         (None, None, "default"),
         ("stable", None, "stable"),
         ("stable", "custom", "custom"),
+        ("My OS", "custom", "custom"),
         (None, "custom", "custom"),
     ],
 )
@@ -25,27 +28,22 @@ def test_public_rate_limit_namespace(db, os_id, namespace, expected):
     surface = PublicSurface(namespace=namespace)
     agent_os = AgentOS(id=os_id, db=db, public=surface, auto_provision_dbs=False, telemetry=False)
     agent_os.get_app()
-    assert surface.namespace == expected
+    assert surface.namespace == namespace
     assert surface._limiter.namespace == expected
 
 
-@pytest.mark.parametrize(
-    "os_id, namespace",
-    [
-        ("stable", ""),
-        ("stable", " "),
-        ("stable", "bad/name"),
-        ("stable", "-leading"),
-        ("stable", "a" * 65),
-        ("stable", 0),
-        ("", None),
-        ("bad/id", None),
-    ],
-)
-def test_invalid_public_rate_limit_namespace(db, os_id, namespace):
+@pytest.mark.parametrize("namespace", ["", " ", "bad/name", "-leading", "a" * 65, 0])
+def test_invalid_public_rate_limit_namespace(db, namespace):
     surface = PublicSurface(namespace=namespace)
-    agent_os = AgentOS(id=os_id, db=db, public=surface, auto_provision_dbs=False, telemetry=False)
-    with pytest.raises(ValueError, match="namespace"):
+    agent_os = AgentOS(id="stable", db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    with pytest.raises(ValueError, match=r"PublicSurface\.namespace"):
+        agent_os.get_app()
+
+
+@pytest.mark.parametrize("os_id", ["", "My OS", "bad/id"])
+def test_invalid_id_used_as_namespace_identifies_the_setting(db, os_id):
+    agent_os = AgentOS(id=os_id, db=db, public=PublicSurface(), auto_provision_dbs=False, telemetry=False)
+    with pytest.raises(ValueError, match=r"AgentOS\.id"):
         agent_os.get_app()
 
 
@@ -63,6 +61,27 @@ def test_reused_surface_resolves_namespace_per_app(db, namespace):
     assert first_limiter.namespace == (namespace or "default")
     assert second.public._limiter is not first_limiter
     assert second.public._limiter.namespace == (namespace or "second")
+
+
+def test_explicit_namespace_matching_previous_id_wins_on_reuse(db):
+    surface = PublicSurface()
+    first = AgentOS(id="support", db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    first.get_app()
+
+    surface.namespace = "support"
+    second = AgentOS(id="support-mcp", db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    second.get_app()
+    assert second.public._limiter.namespace == "support"
+
+
+def test_copying_a_surface_does_not_copy_an_inferred_namespace(db):
+    surface = PublicSurface()
+    first = AgentOS(db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    first.get_app()
+
+    second = AgentOS(id="second", db=db, public=replace(surface), auto_provision_dbs=False, telemetry=False)
+    second.get_app()
+    assert second.public._limiter.namespace == "second"
 
 
 def test_reused_surface_validates_a_new_override(db):
