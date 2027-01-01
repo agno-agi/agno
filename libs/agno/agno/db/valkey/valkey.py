@@ -4207,16 +4207,7 @@ class ValkeyDb(BaseDb):
         Args:
             span: The Span object to store.
         """
-        try:
-            self._store_record(
-                "spans",
-                span.span_id,
-                span.to_dict(),
-                index_fields=["trace_id", "parent_span_id"],
-            )
-
-        except Exception as e:
-            log_error(f"Error creating span: {str(e)}")
+        self._insert_span_batch([span])
 
     def create_spans(self, spans: List) -> None:
         """Create multiple spans in the database using GLIDE Batch (pipeline) for reduced round trips.
@@ -4224,8 +4215,11 @@ class ValkeyDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
             index_fields = ["trace_id", "parent_span_id"]
@@ -4236,16 +4230,46 @@ class ValkeyDb(BaseDb):
                 data = span.to_dict()
                 key = generate_valkey_key(prefix=self.db_prefix, table_type="spans", key_id=span.span_id)
                 pipeline.set(key, serialize_data(data), expiry=expiry)
+                if not span.parent_span_id:
+                    pipeline.set(
+                        generate_index_key(self.db_prefix, "spans", "root", span.trace_id), span.span_id, expiry=expiry
+                    )
 
                 for field in index_fields:
                     if field in data and data[field] is not None:
                         index_key = generate_index_key(self.db_prefix, "spans", field, str(data[field]))
                         pipeline.sadd(index_key, [span.span_id])
 
-            self._exec_pipeline(pipeline)
+            return bool(self._exec_pipeline(pipeline, raise_on_error=True))
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        if roots:
+            pipeline = self._create_pipeline()
+            for trace_id in ids:
+                pipeline.get(generate_index_key(self.db_prefix, "spans", "root", trace_id))
+            values = self._exec_pipeline(pipeline, raise_on_error=True) or []
+            legacy = [trace_id for trace_id, value in zip(ids, values) if not value]
+            if legacy:
+                pipeline = self._create_pipeline()
+                for trace_id in legacy:
+                    pipeline.smembers(generate_index_key(self.db_prefix, "spans", "trace_id", trace_id))
+                members = self._exec_pipeline(pipeline, raise_on_error=True) or []
+                values.extend(v for group in members for v in group)
+            ids = [v.decode() if isinstance(v, bytes) else v for v in values if v]
+        if not ids:
+            return []
+        pipeline = self._create_pipeline()
+        for span_id in ids:
+            pipeline.get(generate_valkey_key(prefix=self.db_prefix, table_type="spans", key_id=span_id))
+        values = self._exec_pipeline(pipeline, raise_on_error=True) or []
+        rows = [deserialize_data(v.decode() if isinstance(v, bytes) else v) for v in values if v]
+        return [row for row in rows if row and (not roots or not row.get("parent_span_id"))]
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -4256,6 +4280,14 @@ class ValkeyDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             from agno.tracing.schemas import Span as SpanSchema
 
@@ -4287,7 +4319,14 @@ class ValkeyDb(BaseDb):
         try:
             from agno.tracing.schemas import Span as SpanSchema
 
-            all_spans = self._get_all_records("spans")
+            if trace_id or parent_span_id:
+                field = "parent_span_id" if parent_span_id else "trace_id"
+                key = generate_index_key(self.db_prefix, "spans", field, parent_span_id or trace_id or "")
+                members = self.valkey_client.smembers(key)
+                ids = [v.decode() if isinstance(v, bytes) else str(v) for v in members]
+                all_spans = self._span_rows(ids)
+            else:
+                all_spans = self._get_all_records("spans")
 
             # Apply filters
             filtered_spans = []
@@ -4302,7 +4341,9 @@ class ValkeyDb(BaseDb):
             if limit:
                 filtered_spans = filtered_spans[:limit]
 
-            return [SpanSchema.from_dict(s) for s in filtered_spans]
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, [SpanSchema.from_dict(s) for s in filtered_spans])
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

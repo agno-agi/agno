@@ -2949,17 +2949,30 @@ class JsonDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
             existing_spans = self._read_json_file(self.span_table_name, create_table_if_not_found=True)
             for span in spans:
                 existing_spans.append(span.to_dict())
-            self._write_json_file(self.span_table_name, existing_spans)
+            return self._write_json_file(self.span_table_name, existing_spans)
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        rows = self._read_json_file(self.span_table_name, create_table_if_not_found=False)
+        wanted = set(ids)
+        if roots:
+            return [r for r in rows if not r.get("parent_span_id") and r["trace_id"] in wanted]
+        return [r for r in rows if r["span_id"] in wanted]
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -2970,6 +2983,14 @@ class JsonDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             from agno.tracing.schemas import Span
 
@@ -3021,7 +3042,9 @@ class JsonDb(BaseDb):
             if limit:
                 filtered = filtered[:limit]
 
-            return [Span.from_dict(s) for s in filtered]
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, [Span.from_dict(s) for s in filtered])
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

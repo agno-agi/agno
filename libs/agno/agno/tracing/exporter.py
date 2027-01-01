@@ -10,6 +10,7 @@ from opentelemetry.sdk.trace import ReadableSpan  # type: ignore
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult  # type: ignore
 
 from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.span_storage import ToolResultIndex
 from agno.remote.base import RemoteDb
 from agno.tracing.schemas import Span, create_trace_from_spans
 from agno.utils.log import log_debug, log_error, log_warning
@@ -18,15 +19,25 @@ from agno.utils.log import log_debug, log_error, log_warning
 class DatabaseSpanExporter(SpanExporter):
     """Custom OpenTelemetry SpanExporter that writes to Agno database"""
 
-    def __init__(self, db: Union[BaseDb, AsyncBaseDb, RemoteDb]):
+    def __init__(self, db: Union[BaseDb, AsyncBaseDb, RemoteDb], *, compact_tool_results: bool = True):
         """
         Initialize the DatabaseSpanExporter.
 
         Args:
             db: Database instance (sync or async) to store traces
+            compact_tool_results: Deduplicate large tool results within a trace when the store can resolve them.
         """
         self.db = db
         self._shutdown = False
+        self._index = None
+        strategy = getattr(type(db), "_tool_result_storage", None)
+        if (
+            compact_tool_results
+            and strategy in ("transactional", "acknowledged")
+            and getattr(db, "expire", None) is None
+        ):
+            self._index = ToolResultIndex()
+        self._transactional = strategy == "transactional"
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         """
@@ -97,7 +108,12 @@ class DatabaseSpanExporter(SpanExporter):
                     self.db.upsert_trace(trace)  # type: ignore
 
                 # Create span records
-                self.db.create_spans(spans)  # type: ignore
+                if self._index is None:
+                    self.db.create_spans(spans)  # type: ignore
+                elif self._transactional:
+                    self.db.create_spans(spans, _index=self._index)  # type: ignore
+                else:
+                    self._index.write(self.db, spans)
 
         except Exception as e:
             log_error(f"Failed to export sync traces: {str(e)}")
@@ -133,7 +149,13 @@ class DatabaseSpanExporter(SpanExporter):
                         await create_trace_result
 
                 # Create span records
-                create_spans_result = self.db.create_spans(spans)  # type: ignore
+                if self._index is None:
+                    create_spans_result = self.db.create_spans(spans)  # type: ignore
+                elif self._transactional:
+                    create_spans_result = self.db.create_spans(spans, _index=self._index)  # type: ignore
+                else:
+                    await self._index.awrite(self.db, spans)
+                    continue
                 if create_spans_result is not None:
                     await create_spans_result
 

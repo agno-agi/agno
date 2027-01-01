@@ -3908,13 +3908,16 @@ class FirestoreDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
             collection_ref = self._get_collection(table_type="spans", create_collection_if_not_found=True)
             if collection_ref is None:
-                return
+                return False
 
             # Firestore batch has a limit of 500 operations
             batch = self.db_client.batch()
@@ -3963,9 +3966,26 @@ class FirestoreDb(BaseDb):
                         break
                 except Exception as update_error:
                     log_debug(f"Could not update trace span counts: {update_error}")
+            return True
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        collection = self._get_collection(table_type="spans")
+        if collection is None:
+            return []
+        rows: List[Dict[str, Any]] = []
+        for start in range(0, len(ids), 30):
+            field = "trace_id" if roots else "span_id"
+            query = collection.where(filter=FieldFilter(field, "in", ids[start : start + 30]))
+            if roots:
+                query = query.where(filter=FieldFilter("parent_span_id", "==", None))
+            rows.extend(doc.to_dict() for doc in query.select(["trace_id", "span_id", "attributes"]).stream())
+        return rows
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -3976,6 +3996,14 @@ class FirestoreDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             from agno.tracing.schemas import Span
 
@@ -4041,7 +4069,9 @@ class FirestoreDb(BaseDb):
                     span_data["attributes"] = json.loads(span_data["attributes"])
                 spans.append(Span.from_dict(span_data))
 
-            return spans
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, spans)
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

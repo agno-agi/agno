@@ -10,6 +10,7 @@ from packaging import version as packaging_version
 from sqlalchemy import and_, or_
 
 if TYPE_CHECKING:
+    from agno.db.span_storage import ToolResultIndex
     from agno.tracing.schemas import Span, Trace
 
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, SessionType
@@ -134,6 +135,8 @@ except ImportError:
 
 
 class AsyncSqliteDb(AsyncBaseDb):
+    _tool_result_storage = "transactional"
+
     def __init__(
         self,
         db_file: Optional[str] = None,
@@ -5164,7 +5167,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         except Exception as e:
             log_error(f"Error creating span: {str(e)}")
 
-    async def create_spans(self, spans: List) -> None:
+    async def create_spans(self, spans: List, *, _index: Optional["ToolResultIndex"] = None) -> None:
         """Create multiple spans in the database as a batch.
 
         Args:
@@ -5178,13 +5181,28 @@ class AsyncSqliteDb(AsyncBaseDb):
             if table is None:
                 return
 
+            if _index is not None:
+                spans, pending = _index.prepare(spans)
+
             async with self.async_session_factory() as sess, sess.begin():
                 for span in spans:
                     stmt = sqlite.insert(table).values(span.to_dict())
                     await sess.execute(stmt)
 
+            if _index is not None:
+                _index.committed(pending)
+
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+
+    async def _trace_inputs(self, trace_ids: List[str]) -> Dict[str, Any]:
+        from agno.db.sql.span_storage import read_trace_inputs
+
+        table = await self._get_table(table_type="spans")
+        if table is None:
+            return {}
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(read_trace_inputs, table, trace_ids)
 
     async def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -5196,7 +5214,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             Optional[Span]: The span if found, None otherwise.
         """
         try:
-            from agno.tracing.schemas import Span
+            from agno.db.sql.span_storage import read_spans
 
             table = await self._get_table(table_type="spans")
             if table is None:
@@ -5207,7 +5225,7 @@ class AsyncSqliteDb(AsyncBaseDb):
                 result = await sess.execute(stmt)
                 row = result.fetchone()
                 if row:
-                    return Span.from_dict(dict(row._mapping))
+                    return (await sess.run_sync(read_spans, table, [row]))[0]
                 return None
 
         except Exception as e:
@@ -5231,7 +5249,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             List[Span]: List of matching spans.
         """
         try:
-            from agno.tracing.schemas import Span
+            from agno.db.sql.span_storage import read_spans
 
             table = await self._get_table(table_type="spans")
             if table is None:
@@ -5251,7 +5269,7 @@ class AsyncSqliteDb(AsyncBaseDb):
 
                 result = await sess.execute(stmt)
                 results = result.fetchall()
-                return [Span.from_dict(dict(row._mapping)) for row in results]
+                return await sess.run_sync(read_spans, table, results)
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

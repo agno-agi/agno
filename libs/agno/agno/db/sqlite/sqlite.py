@@ -8,6 +8,7 @@ from uuid import uuid4
 from packaging import version as packaging_version
 
 if TYPE_CHECKING:
+    from agno.db.span_storage import ToolResultIndex
     from agno.tracing.schemas import Span, Trace
 
 from agno.db.base import (
@@ -162,6 +163,8 @@ except ImportError:
 
 
 class SqliteDb(BaseDb):
+    _tool_result_storage = "transactional"
+
     def __init__(
         self,
         db_file: Optional[str] = None,
@@ -5319,7 +5322,7 @@ class SqliteDb(BaseDb):
         except Exception as e:
             log_error(f"Error creating span: {str(e)}")
 
-    def create_spans(self, spans: List) -> None:
+    def create_spans(self, spans: List, *, _index: Optional["ToolResultIndex"] = None) -> None:
         """Create multiple spans in the database as a batch.
 
         Args:
@@ -5333,13 +5336,28 @@ class SqliteDb(BaseDb):
             if table is None:
                 return
 
+            if _index is not None:
+                spans, pending = _index.prepare(spans)
+
             with self.Session() as sess, sess.begin():
                 for span in spans:
                     stmt = sqlite.insert(table).values(span.to_dict())
                     sess.execute(stmt)
 
+            if _index is not None:
+                _index.committed(pending)
+
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+
+    def _trace_inputs(self, trace_ids: List[str]) -> Dict[str, Any]:
+        from agno.db.sql.span_storage import read_trace_inputs
+
+        table = self._get_table(table_type="spans")
+        if table is None:
+            return {}
+        with self.Session() as sess:
+            return read_trace_inputs(sess, table, trace_ids)
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -5351,7 +5369,7 @@ class SqliteDb(BaseDb):
             Optional[Span]: The span if found, None otherwise.
         """
         try:
-            from agno.tracing.schemas import Span
+            from agno.db.sql.span_storage import read_spans
 
             table = self._get_table(table_type="spans")
             if table is None:
@@ -5361,7 +5379,7 @@ class SqliteDb(BaseDb):
                 stmt = table.select().where(table.c.span_id == span_id)
                 result = sess.execute(stmt).fetchone()
                 if result:
-                    return Span.from_dict(dict(result._mapping))
+                    return read_spans(sess, table, [result])[0]
                 return None
 
         except Exception as e:
@@ -5383,7 +5401,7 @@ class SqliteDb(BaseDb):
             List[Span]: List of matching spans.
         """
         try:
-            from agno.tracing.schemas import Span
+            from agno.db.sql.span_storage import read_spans
 
             table = self._get_table(table_type="spans")
             if table is None:
@@ -5399,7 +5417,7 @@ class SqliteDb(BaseDb):
                     stmt = stmt.where(table.c.parent_span_id == parent_span_id)
 
                 results = sess.execute(stmt).fetchall()
-                return [Span.from_dict(dict(row._mapping)) for row in results]
+                return read_spans(sess, table, results)
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")
