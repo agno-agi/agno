@@ -7,10 +7,13 @@ distinguishes the auth modes by status code and 401 detail wording.
 """
 
 import ipaddress
+import json
 import os
+import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -401,3 +404,214 @@ MCP_ENABLE_INSTRUCTIONS = """MCP is not enabled on this AgentOS. Enable it and r
         mcp_server=True,  # add this line (spelled mcp= on newer agno)
     )
 """
+
+# Same names and order the legacy CLI recognized.
+COMPOSE_FILE_NAMES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"]
+
+
+def _compose_file(explicit: Optional[str] = None, cwd: Optional[Path] = None) -> Optional[Path]:
+    base = cwd or Path.cwd()
+    if explicit:
+        path = Path(explicit)
+        if not path.is_absolute():
+            path = base / path
+        if not path.exists():
+            raise CLIError("Compose file not found: " + str(path))
+        return path
+    for directory in (base, base / "infra"):
+        for name in COMPOSE_FILE_NAMES:
+            candidate = directory / name
+            if candidate.exists():
+                return candidate
+    return None
+
+
+def find_compose_file(explicit: Optional[str] = None, cwd: Optional[Path] = None) -> Path:
+    base = cwd or Path.cwd()
+    path = _compose_file(explicit, base)
+    if path is not None:
+        return path
+    raise CLIError(
+        "No compose file found in " + str(base) + " or " + str(base / "infra") + ".",
+        hint="Run inside an AgentOS project created with agno create, or pass --file.",
+    )
+
+
+def remaining(deadline: float) -> float:
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise CLIError("Timed out waiting for AgentOS.")
+    return seconds
+
+
+def _compose_output(path: Path, deadline: float, *args: str) -> str:
+    # Both config and stderr can contain interpolated secrets.
+    try:
+        result = subprocess.run(
+            ["docker", "compose", "-f", str(path), *args],
+            cwd=str(path.parent),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=remaining(deadline),
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        raise CLIError("Cannot run docker compose. Check Docker and the Compose plugin.") from None
+    if result.returncode:
+        if args[0] == "port":
+            return ""
+        raise CLIError("Cannot resolve Compose configuration. Check the project with docker compose config -q.")
+    return result.stdout.strip()
+
+
+def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> str:
+    try:
+        services = json.loads(_compose_output(path, deadline, "config", "--format", "json"))["services"]
+    except (ValueError, TypeError, KeyError):
+        raise CLIError("Invalid Compose configuration. Check docker compose config -q.") from None
+    if not isinstance(services, dict):
+        raise CLIError("Invalid Compose services. Check docker compose config -q.")
+    candidates: Dict[Tuple[str, str, str], str] = {}
+    for name, service in services.items():
+        url = (service.get("environment") or {}).get(URL_ENV_VAR)
+        if not isinstance(url, str) or not url:
+            continue
+        try:
+            parts = urlsplit(url)
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            continue
+        if (
+            parts.scheme not in ("http", "https")
+            or not _is_loopback_host(parts.hostname)
+            or parts.username is not None
+            or parts.query
+            or parts.fragment
+        ):
+            continue
+        ports = [
+            p
+            for p in service.get("ports", [])
+            if p.get("protocol", "tcp") == "tcp" and str(p.get("target")) == str(port)
+        ]
+        if not ports:
+            continue
+        binding = _compose_output(path, deadline, "port", name, str(port))
+        if starting and not binding:
+            # A new container can briefly have no published port after Compose returns.
+            for _ in range(3):
+                time.sleep(min(0.5, remaining(deadline)))
+                binding = _compose_output(path, deadline, "port", name, str(port))
+                if binding:
+                    break
+        if not binding:
+            continue
+        if len(ports) > 1:
+            bindings = ", ".join(str(p.get("published", "dynamic")) for p in ports)
+            raise CLIError(f"Multiple bindings for {name}:{port} ({bindings}). Publish a single AgentOS port.")
+        for line in binding.splitlines():
+            host, _, published = line.rpartition(":")
+            host = host.strip("[]")
+            if not _is_loopback_host(host) or not published.isdigit() or not 0 < int(published) <= 65535:
+                raise CLIError(f"Invalid local binding for {name}:{port}. Publish to loopback.")
+            if host in ("0.0.0.0", "::"):
+                host = "127.0.0.1" if host == "0.0.0.0" else "::1"
+            # Compose can print IPv4 and IPv6 for the same wildcard publication.
+            if host == "::1" and (name, "127.0.0.1", published) in candidates:
+                continue
+            if host == "127.0.0.1":
+                candidates.pop((name, "[::1]", published), None)
+            address = f"[{host}]" if ":" in host else host
+            candidates[(name, address, published)] = f"{parts.scheme}://{address}:{published}{parts.path.rstrip('/')}"
+    if not candidates:
+        raise CLIError("No running AgentOS with a published TCP port. Check AGENTOS_URL and docker compose ps.")
+    if len(candidates) > 1:
+        bindings = ", ".join(f"{name} ({host}:{port})" for name, host, port in candidates)
+        raise CLIError("Multiple AgentOS bindings: " + bindings + ". Export AGENTOS_URL for a standalone command.")
+    return next(iter(candidates.values()))
+
+
+def operation_target(deadline: float, *, compose_file: Optional[Path] = None, write: bool = False) -> str:
+    """Startup is pinned to its project. Only deliberate targets can receive a write."""
+    if compose_file is not None:
+        return _compose_target(compose_file, deadline, starting=True)
+    url = os.environ.get(URL_ENV_VAR)
+    if url:
+        try:
+            parts = urlsplit(url)
+            httpx.URL(url)
+            if (
+                parts.hostname
+                and parts.scheme in ("http", "https")
+                and parts.username is None
+                and not parts.query
+                and not parts.fragment
+                and parts.port != 0
+            ):
+                return url.rstrip("/")
+        except (ValueError, httpx.InvalidURL):
+            pass
+        raise CLIError("Set AGENTOS_URL to an HTTP(S) server URL without credentials, query or fragment.")
+    project = _compose_file()
+    if project:
+        return _compose_target(project, deadline)
+    if not write:
+        for candidate in DEFAULT_URLS:
+            with AgentOSAPI(candidate, timeout=min(remaining(deadline), DISCOVERY_TIMEOUT)) as api:
+                if (api.health() or {}).get("status") == "ok" and (api.info() or {}).get("agno_version"):
+                    return candidate
+    raise CLIError("Run in a running Compose project or export AGENTOS_URL to select the server.")
+
+
+def wait_for_api(url: str, deadline: float) -> OSInfo:
+    """Require positive identification and explicit MCP metadata before operating."""
+    path = "/health"
+    with build_client(base_url=url) as client:
+        client.follow_redirects = False
+
+        def read(endpoint: str) -> Dict[str, Any]:
+            nonlocal path
+            path = endpoint
+            response = client.get(path, timeout=min(remaining(deadline), DISCOVERY_TIMEOUT))
+            if response.status_code in (401, 403):
+                raise CLIError(f"AgentOS {path} denied access (HTTP {response.status_code}).")
+            if 300 <= response.status_code < 500:
+                raise CLIError(
+                    f"Unexpected AgentOS {path} response (HTTP {response.status_code}). Check the server URL."
+                )
+            response.raise_for_status()
+            body = response.json()
+            if not isinstance(body, dict):
+                raise ValueError()
+            return body
+
+        while time.monotonic() < deadline:
+            try:
+                if read("/health").get("status") != "ok":
+                    raise ValueError()
+                info = read("/info")
+                mcp = info.get("mcp")
+                if (
+                    not _str_or_none(info.get("agno_version"))
+                    or not isinstance(mcp, dict)
+                    or not isinstance(mcp.get("enabled"), bool)
+                    or not _str_or_none(info.get("auth_mode"))
+                    or not isinstance(info.get("readyz", False), bool)
+                    or (mcp["enabled"] and not _str_or_none(mcp.get("path")))
+                ):
+                    raise CLIError("Invalid AgentOS /info metadata. Check the server version and MCP configuration.")
+                if info.get("readyz") and read("/readyz").get("status") != "ok":
+                    raise ValueError()
+                remaining(deadline)
+                return OSInfo(
+                    url,
+                    info["agno_version"],
+                    mcp["enabled"],
+                    mcp.get("path"),
+                    info["auth_mode"],
+                    "info",
+                    oauth=_parse_mcp_oauth(mcp),
+                )
+            except (httpx.HTTPError, ValueError):
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    raise CLIError(f"Timed out waiting for AgentOS {path}. Check the server logs.")
