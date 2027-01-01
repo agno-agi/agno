@@ -172,13 +172,16 @@ class _UnknownContent(ValueError):
 
 
 _LEGACY_SITE = (
-    "This URL was imported by an earlier reader. Refresh it with the original reader, "
-    "or ingest into a new collection and verify it before retiring the old site."
+    "Refresh earlier imports with the original reader or ingest into a new collection. "
+    "For an in-place migration in chat, use list_content to identify the site or standalone row. "
+    "Only with explicit confirmation, use remove_content on that row, then ingest_url. "
+    "Removing a site deletes all its pages before the replacement is available."
 )
 
 
 def _legacy_sites(contents: list[Content]) -> dict[str, str]:
     """Map earlier site and page IDs to their URLs. Never detach a child from its original site."""
+    from agno.knowledge.page._source import is_non_page_file
     from agno.knowledge.reader.utils.urls import canonical_page_url
     from agno.knowledge.utils import get_agno_metadata
 
@@ -198,6 +201,11 @@ def _legacy_sites(contents: list[Content]) -> dict[str, str]:
         url = get_agno_metadata(row.metadata, "source_url")
         if not row.id or not isinstance(url, str):
             continue
+        if row.id in roots and get_agno_metadata(row.metadata, "children") is None:
+            if is_non_page_file(url) or urlsplit(url).path.lower().endswith(
+                (".txt", ".docx", ".pptx", ".xlsx", ".xls")
+            ):
+                continue
         if source in ("sitemap", "page") or row.id in roots or get_agno_metadata(row.metadata, "parent_id") in roots:
             sites[row.id] = canonical_page_url(url)
     return sites
@@ -208,6 +216,10 @@ def _legacy_match(url: str, legacy_urls: set[str]) -> bool:
     from agno.knowledge.reader.utils.urls import canonical_page_url
 
     return bool(legacy_urls) and (canonical_page_url(url) in legacy_urls or _rendered_url(url) in legacy_urls)
+
+
+def _legacy_page(page: Candidate, legacy_urls: set[str]) -> bool:
+    return _legacy_match(page.url, legacy_urls) or bool(page.fetch_url and _legacy_match(page.fetch_url, legacy_urls))
 
 
 async def _ingest(
@@ -307,7 +319,16 @@ async def _ingest(
                 # where a selector intentionally chose zero relevant pages.
                 report.failed[url] = next(iter(discovery.warnings), "No eligible pages found")
             progress(f"Found {report.discovered:,} pages")
-            ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
+            pages = discovery.pages
+            if legacy_urls:
+                # Existing pages should not consume selection slots on a site crawl.
+                pages = []
+                for candidate in discovery.pages:
+                    if _legacy_page(candidate, legacy_urls):
+                        report.skipped.append(candidate.url)
+                    else:
+                        pages.append(candidate)
+            ranked = await asyncio.to_thread(_rank, pages, instructions or "", canonical_page_url(url))
             selected = ranked[:max_pages]
             if max_pages == 1:
                 report.selection = "single"
@@ -316,7 +337,7 @@ async def _ingest(
         # Two index entries may resolve to the same previously paired page.
         unique: dict[str, Candidate] = {}
         for page in selected:
-            if _legacy_match(page.url, legacy_urls) or (page.fetch_url and _legacy_match(page.fetch_url, legacy_urls)):
+            if urls is not None and _legacy_page(page, legacy_urls):
                 report.failed[page.url] = _LEGACY_SITE
                 continue
             try:
@@ -431,7 +452,7 @@ async def _discover_pages(
             if len(recent) >= 1000:
                 recent.pop(next(iter(recent)), None)
             recent[key] = copy(page)
-        indexed = _legacy_match(page.url, legacy_urls) or _legacy_match(target, legacy_urls)
+        indexed = _legacy_page(page, legacy_urls)
         if not indexed and knowledge.db is not None:
             await resolve_page(knowledge, page, user_id)
             row = await knowledge.aget_content_by_id(page_id(knowledge, page.url, user_id), user_id=user_id)
@@ -474,9 +495,12 @@ async def _refresh(
         raise _UnknownContent("Unknown or non-website content ID. Use list_content to select indexed website pages.")
     report = IngestionReport(selection="explicit")
     legacy_urls = set(legacy.values())
+    if content_ids is None and legacy:
+        report.warnings.append(f"Skipped {len(legacy)} earlier URL records. {_LEGACY_SITE}")
     urls = []
     for ident in ids:
         if ident in legacy:
+            report.failed[legacy[ident]] = _LEGACY_SITE
             continue
         row = rows[ident]
         try:
@@ -512,8 +536,4 @@ async def _refresh(
         if part._provider_error:
             report.failed.update(dict.fromkeys(urls[start + 100 :], part._provider_error))
             break
-    # The tool samples failures in order. Show failed refreshes before migration notices.
-    notices = legacy.values() if content_ids is None else (legacy[i] for i in ids if i in legacy)
-    for url in notices:
-        report.failed.setdefault(url, _LEGACY_SITE)
     return report

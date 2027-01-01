@@ -376,5 +376,41 @@ async def test_management_search_isolates_identical_pages_before_deduplication(b
             assert {doc["content_id"] for doc in json.loads(result)["results"]} == expected
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [None, "alice"])
+async def test_python_updates_toolkit_text_and_folder_without_stale_vectors(tmp_path, owner):
+    pytest.importorskip("lancedb")
+    from agno.db.sqlite import SqliteDb
+    from agno.run import RunContext
+    from agno.vectordb.lancedb import LanceDb
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    vector = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=LocalEmbedder(dimensions=3))
+    kb = Knowledge(name="Docs", db=db, vector_db=vector)
+    ctx = RunContext(run_id="r", session_id="s", user_id=owner)
+    tools = KnowledgeManagementTools(kb, ingest_text=True, ingest_path=True, scope="user" if owner else "shared")
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    path = folder / "guide.txt"
+    path.write_text("obsolete guide")
+    assert json.loads(tools.ingest_text(ctx, "intro", "obsolete introduction", metadata={"topic": "agents"}))["ok"]
+    assert json.loads(tools.ingest_path(ctx, str(folder)))["ok"]
+    initial = {row.id for row in await kb._owned_contents(owner)}
+    assert len(initial) == 3
+
+    # A new instance must resolve the same records after a restart.
+    kb = Knowledge(name="Docs", db=db, vector_db=vector)
+    path.write_text("current guide")
+    if owner:
+        await kb.ainsert(name="intro", text_content="current introduction", metadata={"topic": "agents"}, user_id=owner)
+        await kb.ainsert(path=str(folder), user_id=owner)
+    else:
+        kb.insert(name="intro", text_content="current introduction", metadata={"topic": "agents"})
+        kb.insert(path=str(folder))
+    hits = kb.search("guide", max_results=10, user_id=owner)
+    assert {d.content.strip() for d in hits} == {"current introduction", "current guide"}
+    assert {row.id for row in await kb._owned_contents(owner)} == initial
+
+
 if __name__ == "__main__":
     _run(*sys.argv[1:])

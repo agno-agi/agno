@@ -350,6 +350,10 @@ def test_text_and_folder_ids_are_scoped_to_the_collection():
     left, right = [{row.id for row in base.get_content()[0]} for base in (kb, other)]
     assert len(left) == len(right) == 4
     assert left.isdisjoint(right)
+    kb.insert(name="same", text_content="updated")
+    other.insert(path=folder)
+    assert {row.id for row in kb.get_content()[0]} == left
+    assert {row.id for row in other.get_content()[0]} == right
 
 
 def test_removal_refuses_foreign_children_before_mutation():
@@ -1004,7 +1008,9 @@ def test_list_content_groups_folder_like_site():
     listing = json.loads(toolkit.list_content(_ctx()))
 
     assert listing["total_rows"] == 3
-    assert report["site_id"] in {item["id"] for item in listing["content"]}
+    parent = next(item for item in listing["content"] if item["kind"] == "folder")
+    assert parent["id"] == report["site_id"] and parent["child_count"] == 2
+    assert [item["parent_id"] for item in listing["content"] if item["kind"] == "file"] == [parent["id"]] * 2
 
 
 class TestRefreshByPathRoute:
@@ -1233,3 +1239,18 @@ async def test_parallel_url_calls_share_remaining_budget():
     assert all(json.loads(result)["ok"] for result in results)
     assert limits == [2, 1]
     assert "budget" in await tools.aingest_url(ctx, SITE_URL)
+
+
+def test_inventory_shows_each_collections_remaining_page_budget():
+    from agno.knowledge import IngestionReport
+
+    first, _ = _make_kb()
+    second, _ = _make_kb()
+    tools = KnowledgeManagementTools([first, second], max_pages=5)
+    ctx = _ctx()
+    bases = json.loads(tools.list_knowledge_bases(ctx))["knowledge_bases"]
+    assert all(b["max_pages"] == b["remaining_pages"] == 5 for b in bases)
+    first.ingest = MagicMock(return_value=IngestionReport(selected=[PAGE_A], indexed=[PAGE_A]))
+    assert json.loads(tools.ingest_pages(ctx, [PAGE_A], bases[0]["id"]))["ok"]
+    bases = json.loads(tools.list_knowledge_bases(ctx))["knowledge_bases"]
+    assert [b["remaining_pages"] for b in bases] == [4, 5]

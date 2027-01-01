@@ -70,7 +70,8 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 - With a model, Agno asks for a selection when the site exceeds the budget or you supply a goal. The model sees instructions and metadata for up to 160 candidates. A focused selection can return fewer pages than the budget. If the model finds no matches, you get a warning and no pages are embedded. Check `warnings` for invalid selections and ranking fallbacks.
 - The default OpenAI client retries a transient error once. If you set `max_embedding_retries` on Knowledge, that policy handles retries instead. An exhausted rate limit or authentication failure stops further embedding. The report includes remaining pages without creating failed catalog entries for pages that never reached the embedder.
 - The configured embedder receives selected new or changed chunks. The default uses OpenAI. A page can produce multiple chunks. Pages over 64,000 characters or 32 chunks fail individually.
-- `KnowledgeManagementTools(knowledge=knowledge, intelligent=True)` enables local selection. Passing `model` opts into model selection. In either case the toolkit's `max_pages` caps each request. Without either option the existing sitemap tool keeps its original behavior and can reconcile removed pages.
+- `KnowledgeManagementTools(knowledge=knowledge)` uses local selection by default. Pass `model` to enable model selection. The toolkit shares `max_pages` across ingestion calls for each collection in a run. Check `remaining_pages` with `list_knowledge_bases`.
+- To refresh a site imported with `SitemapReader`, use the original reader. To migrate, ingest into a new collection and verify coverage before retiring the old one. Ingestion does not prune pages.
 
 ### Using an OpenAI-compatible gateway
 
