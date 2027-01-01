@@ -137,6 +137,10 @@ def page_id(knowledge: "Knowledge", url: str, user_id: Optional[str]) -> str:
 
 
 def _check_direct_refresh(page: Content) -> None:
+    # Collection defaults may change between runs. Only a per-call override
+    # requires the caller to supply its fetcher again.
+    if get_agno_metadata(page.metadata, "collection_fetcher"):
+        return
     # Older rows recorded only the extractor. A custom provider can also
     # return the default extractor label, so record the caller's choice.
     custom = get_agno_metadata(page.metadata, "custom_fetcher")
@@ -231,6 +235,7 @@ async def _page_row(
             or get_agno_metadata(previous.metadata, "source_url") != url
         ):
             raise PageStorageError("Conflicting website content row")
+        page.metadata = set_agno_metadata(page.metadata, "last_refreshed_at", int(time.time()))
         page.name = previous.name or page.name
         page.created_at = previous.created_at
         page.description = previous.description
@@ -242,7 +247,8 @@ def _set_page_source(
     page: Content,
     previous: Optional[Content],
     source: "Candidate",
-    custom_fetcher: bool,
+    fetcher_override: bool,
+    collection_fetcher: bool,
 ) -> str:
     """Keep the exact source and rendered link even when the first download fails."""
     fetch_url = source.fetch_url or source.url
@@ -254,8 +260,10 @@ def _set_page_source(
             citation_url = get_agno_metadata(previous.metadata, "citation_url") or source.url
     if alternate_url:
         page.metadata = set_agno_metadata(page.metadata, "alternate_url", alternate_url)
-    if custom_fetcher or (previous and get_agno_metadata(previous.metadata, "custom_fetcher")):
+    if fetcher_override:
         page.metadata = set_agno_metadata(page.metadata, "custom_fetcher", True)
+    elif collection_fetcher:
+        page.metadata = set_agno_metadata(page.metadata, "collection_fetcher", True)
     citation_url = citation_url or fetch_url
     page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url)
     page.metadata = set_agno_metadata(page.metadata, "citation_url", citation_url)
@@ -268,15 +276,18 @@ async def record_failure(
     source: "Candidate",
     error: str,
     user_id: Optional[str] = None,
-    custom_fetcher: bool = False,
+    fetcher_override: bool = False,
 ) -> None:
     """Keep the last searchable revision and its digest after an unsuccessful refresh."""
     page, previous = await _page_row(knowledge, Document(content="", meta_data={"url": source.url}), user_id)
-    if previous and previous.status == ContentStatus.COMPLETED:
+    if previous:
+        # A failed retry must not change the recorded source or fetcher.
         page = previous
         page.updated_at = int(time.time())
+        page.metadata = set_agno_metadata(page.metadata, "last_refreshed_at", page.updated_at)
     else:
-        _set_page_source(page, previous, source, custom_fetcher)
+        _set_page_source(page, previous, source, fetcher_override, knowledge.fetcher is not None)
+    if page.status != ContentStatus.COMPLETED:
         page.status = ContentStatus.FAILED
         page.status_message = error
     page.metadata = set_agno_metadata(page.metadata, "last_error", error)
@@ -291,7 +302,7 @@ async def store_page(
     text: str,
     extractor: str,
     user_id: Optional[str] = None,
-    custom_fetcher: bool = False,
+    fetcher_override: bool = False,
     embeddings: _PageEmbedder,
 ) -> Literal["indexed", "updated", "skipped"]:
     """Publish one complete page. Failed writes never earn a new catalog digest."""
@@ -305,9 +316,9 @@ async def store_page(
         meta_data={"url": url, "title": title, "path": parts.path, "host": parts.hostname, "extractor": extractor},
     )
     page, previous = await _page_row(knowledge, doc, user_id)
-    if previous and not custom_fetcher:
+    if previous and not fetcher_override:
         _check_direct_refresh(previous)
-    citation_url = _set_page_source(page, previous, source, custom_fetcher)
+    citation_url = _set_page_source(page, previous, source, fetcher_override, knowledge.fetcher is not None)
     if not title:
         # A single-page refresh has no index or navigation link to supply a title.
         title = (get_agno_metadata(previous.metadata, "title") if previous else None) or url
