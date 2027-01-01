@@ -157,6 +157,27 @@ def test_check_exported_without_docker(monkeypatch, tmp_path, mode):
         assert data["checks"]["mcp"]["tools"] == 0
 
 
+@pytest.mark.parametrize(
+    "path", [None, "/internal/ready", True, "", "https://other.invalid/ready", "//other/ready", "/../ready"]
+)
+def test_check_readiness_path(monkeypatch, path):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost:9100")
+
+    def mutate(req, res, calls):
+        if req.url.path == "/info":
+            return httpx.Response(200, json=dict(res.json(), readiness_path=path))
+        if req.url.path == "/internal/ready":
+            return httpx.Response(200, json={"status": "ok"})
+        return res
+
+    calls = install(monkeypatch, FakeAgentOS(auth_mode="none", mcp_enabled=False), mutate)
+    valid = path in (None, "/internal/ready")
+    result = invoke("check", ok=valid)
+    if not valid:
+        assert "readiness_path" in result["error"]
+    assert calls == ["/health", "/info"] + (["/internal/ready"] if path == "/internal/ready" else [])
+
+
 def test_cold_and_ready_timeout(monkeypatch):
     monkeypatch.setenv("AGENTOS_URL", "http://localhost:9100")
     monkeypatch.setattr(check, "CHECK_TIMEOUT", 0.8)
@@ -165,7 +186,7 @@ def test_cold_and_ready_timeout(monkeypatch):
         if len(calls) == 1:
             return httpx.Response(503)
         if req.url.path == "/info":
-            return httpx.Response(200, json=dict(res.json(), readyz=True))
+            return httpx.Response(200, json=dict(res.json(), readiness_path="/readyz"))
         if req.url.path == "/readyz":
             return httpx.Response(503)
         return res

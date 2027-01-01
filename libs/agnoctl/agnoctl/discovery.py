@@ -9,6 +9,7 @@ distinguishes the auth modes by status code and 401 detail wording.
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -624,12 +625,20 @@ def wait_for_api(url: str, deadline: float, *, allow_public: bool = False) -> OS
                     or not isinstance(mcp, dict)
                     or not isinstance(mcp.get("enabled"), bool)
                     or not _str_or_none(info.get("auth_mode"))
-                    or not isinstance(info.get("readyz", False), bool)
                     or (mcp["enabled"] and not _str_or_none(mcp.get("path")))
                 ):
                     raise CLIError(f"Invalid AgentOS {path} metadata. Check the server version and MCP configuration.")
-                if info.get("readyz") and (read("/readyz") or {}).get("status") != "ok":
-                    raise ValueError()
+                readiness_path = info.get("readiness_path")
+                if readiness_path is not None:
+                    # Keep the probe under the selected AgentOS base URL.
+                    if (
+                        not isinstance(readiness_path, str)
+                        or not re.fullmatch(r"/[\w.~-]+(?:/[\w.~-]+)*/?", readiness_path)
+                        or ".." in readiness_path.split("/")
+                    ):
+                        raise CLIError("Invalid AgentOS /info readiness_path. Expected a local path starting with /.")
+                    if (read(readiness_path) or {}).get("status") != "ok":
+                        raise ValueError()
                 remaining(deadline)
                 return OSInfo(
                     url,

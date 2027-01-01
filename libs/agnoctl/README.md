@@ -55,6 +55,8 @@ export `AGENTOS_URL` with the exact URL printed by the check and set
 Both commands require the flag because different projects can reuse the same
 local port. Remote credentials require HTTPS.
 
+The CLI checks the path advertised in `/info` as `readiness_path` (currently
+`/readyz`). It skips readiness when the field is missing or null.
 Public-only deployments keep `/info` closed and advertise MCP through `/readyz`.
 If `/readyz` lacks `agentos_mcp`, upgrade agno in the API image and rebuild it.
 

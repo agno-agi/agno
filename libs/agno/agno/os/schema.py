@@ -487,7 +487,7 @@ class InfoResponse(BaseModel):
     agent_count: int = Field(0, description="Number of agents registered in the OS")
     team_count: int = Field(0, description="Number of teams registered in the OS")
     workflow_count: int = Field(0, description="Number of workflows registered in the OS")
-    readyz: bool = Field(False, description="Whether GET /readyz checks deployment readiness")
+    readiness_path: Optional[str] = Field(None, description="Path to the deployment readiness endpoint, if available")
     mcp: McpInfo = Field(default_factory=McpInfo, description="MCP server availability for this OS instance")
     auth_mode: Literal["none", "security_key", "jwt"] = Field(
         "none",

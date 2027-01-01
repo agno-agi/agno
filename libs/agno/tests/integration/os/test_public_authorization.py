@@ -368,6 +368,7 @@ def test_public_info_counts_only_selected_components_and_preserves_discovery_sch
     public_info = anonymous.json()
     native_info = authenticated.json()
     assert public_info.keys() == native_info.keys()
+    assert public_info["readiness_path"] == native_info["readiness_path"] == "/readyz"
     for kind in ("agent", "team", "workflow"):
         assert public_info[kind + "_count"] == 1
         assert native_info[kind + "_count"] == 2
