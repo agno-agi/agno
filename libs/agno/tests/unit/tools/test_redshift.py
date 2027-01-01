@@ -122,20 +122,22 @@ class TestRedshiftTools:
         assert lines[0] == "count"
         assert lines[1] == "3"
 
-    def test_export_table_to_path_success(self, redshift_tools, mock_connection, mock_cursor):
+    def test_export_table_to_path_success(self, redshift_tools, mock_connection, mock_cursor, tmp_path, monkeypatch):
         """Test export_table_to_path creates CSV file safely."""
+        monkeypatch.chdir(tmp_path)
         mock_cursor.description = [("id",), ("name",), ("salary",), ("department_id",)]
         mock_cursor.__iter__ = Mock(return_value=iter(MOCK_EXPORT_DATA))
 
         mock_file = mock_open()
-        export_path = "/tmp/test_export.csv"
+        export_path = "test_export.csv"
+        expected_path = (tmp_path / export_path).resolve()
 
         with patch("builtins.open", mock_file):
             result = redshift_tools.export_table_to_path("employees", export_path)
 
         mock_cursor.execute.assert_called_once()
-        mock_file.assert_called_once_with(export_path, "w", newline="", encoding="utf-8")
-        assert "Successfully exported table 'employees' to '/tmp/test_export.csv'" in result
+        mock_file.assert_called_once_with(expected_path, "w", newline="", encoding="utf-8")
+        assert f"Successfully exported table 'employees' to '{expected_path}'" in result
 
     def test_inspect_query_success(self, redshift_tools, mock_connection, mock_cursor):
         """Test inspect_query returns execution plan."""
@@ -157,12 +159,13 @@ class TestRedshiftTools:
 
         assert "Error executing query:" in result
 
-    def test_export_file_error_handling(self, redshift_tools, mock_connection, mock_cursor):
+    def test_export_file_error_handling(self, redshift_tools, mock_connection, mock_cursor, tmp_path, monkeypatch):
         """Test error handling when file operations fail."""
+        monkeypatch.chdir(tmp_path)
         mock_cursor.description = [("id",), ("name",)]
 
         with patch("builtins.open", side_effect=IOError("Permission denied")):
-            result = redshift_tools.export_table_to_path("employees", "/invalid/path/file.csv")
+            result = redshift_tools.export_table_to_path("employees", "nested/file.csv")
 
         assert "Error exporting table: Permission denied" in result
 

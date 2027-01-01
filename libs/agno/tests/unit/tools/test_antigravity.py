@@ -287,10 +287,7 @@ def test_create_with_base_env_id_uses_env_id_form():
     assert body["base_environment"] == {"env_id": "env-42"}
 
 
-def test_download_environment_snapshot_writes_file_and_returns_status():
-    import os
-    import tempfile
-
+def test_download_environment_snapshot_writes_file_and_returns_status(tmp_path, monkeypatch):
     snapshot_body = b"FAKE_TAR_" + b"y" * 50
 
     captured: List[httpx.Request] = []
@@ -300,27 +297,20 @@ def test_download_environment_snapshot_writes_file_and_returns_status():
         return httpx.Response(200, content=snapshot_body)
 
     tools = AntigravityTools(api_key="dummy")
-    with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as f:
-        out_path = f.name
-    try:
-        with _patch_sync_client(httpx.MockTransport(handler)):
-            result = tools.download_antigravity_environment_snapshot("env-77", out_path)
+    monkeypatch.chdir(tmp_path)
+    out_path = "snapshot.tar"
+    with _patch_sync_client(httpx.MockTransport(handler)):
+        result = tools.download_antigravity_environment_snapshot("env-77", out_path)
 
-        parsed = json.loads(result)
-        assert parsed["status"] == "ok"
-        assert parsed["bytes"] == len(snapshot_body)
-        assert parsed["environment_id"] == "env-77"
-        assert "/files/environment-env-77:download" in str(captured[0].url)
-        with open(out_path, "rb") as fh:
-            assert fh.read() == snapshot_body
-    finally:
-        os.unlink(out_path)
+    parsed = json.loads(result)
+    assert parsed["status"] == "ok"
+    assert parsed["bytes"] == len(snapshot_body)
+    assert parsed["environment_id"] == "env-77"
+    assert "/files/environment-env-77:download" in str(captured[0].url)
+    assert (tmp_path / out_path).read_bytes() == snapshot_body
 
 
-def test_download_environment_snapshot_current_resolves_from_session_state():
-    import os
-    import tempfile
-
+def test_download_environment_snapshot_current_resolves_from_session_state(tmp_path, monkeypatch):
     captured: List[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -331,36 +321,27 @@ def test_download_environment_snapshot_current_resolves_from_session_state():
     fake_agent = MagicMock()
     fake_agent.session_state = {"antigravity_env_id": "env-cached"}
 
-    with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as f:
-        out_path = f.name
-    try:
-        with _patch_sync_client(httpx.MockTransport(handler)):
-            result = tools.download_antigravity_environment_snapshot("current", out_path, agent=fake_agent)
-        parsed = json.loads(result)
-        assert parsed["status"] == "ok"
-        assert parsed["environment_id"] == "env-cached"
-        assert "/files/environment-env-cached:download" in str(captured[0].url)
-    finally:
-        os.unlink(out_path)
+    monkeypatch.chdir(tmp_path)
+    out_path = "snapshot.tar"
+    with _patch_sync_client(httpx.MockTransport(handler)):
+        result = tools.download_antigravity_environment_snapshot("current", out_path, agent=fake_agent)
+    parsed = json.loads(result)
+    assert parsed["status"] == "ok"
+    assert parsed["environment_id"] == "env-cached"
+    assert "/files/environment-env-cached:download" in str(captured[0].url)
 
 
-def test_download_environment_snapshot_current_without_cached_env_returns_error():
-    import os
-    import tempfile
-
+def test_download_environment_snapshot_current_without_cached_env_returns_error(tmp_path, monkeypatch):
     tools = AntigravityTools(api_key="dummy")
     fake_agent = MagicMock()
     fake_agent.session_state = {}
 
-    with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as f:
-        out_path = f.name
-    try:
-        result = tools.download_antigravity_environment_snapshot("current", out_path, agent=fake_agent)
-        parsed = json.loads(result)
-        assert parsed["status"] == "error"
-        assert "no cached env id" in parsed["message"]
-    finally:
-        os.unlink(out_path)
+    monkeypatch.chdir(tmp_path)
+    out_path = "snapshot.tar"
+    result = tools.download_antigravity_environment_snapshot("current", out_path, agent=fake_agent)
+    parsed = json.loads(result)
+    assert parsed["status"] == "error"
+    assert "no cached env id" in parsed["message"]
 
 
 # ---------------------------------------------------------------------------

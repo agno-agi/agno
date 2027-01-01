@@ -138,8 +138,9 @@ def test_run_query_success(postgres_tools, mock_connection, mock_cursor):
     assert lines[1] == "3"  # Data
 
 
-def test_export_table_to_path_success(postgres_tools, mock_connection, mock_cursor):
+def test_export_table_to_path_success(postgres_tools, mock_connection, mock_cursor, tmp_path, monkeypatch):
     """Test export_table_to_path creates CSV file safely."""
+    monkeypatch.chdir(tmp_path)
     # Setup mock responses
     mock_cursor.description = [("id",), ("name",), ("salary",), ("department_id",)]
     # Override the __iter__ method to return our mock data
@@ -147,7 +148,8 @@ def test_export_table_to_path_success(postgres_tools, mock_connection, mock_curs
 
     # Mock file operations
     mock_file = mock_open()
-    export_path = "/tmp/test_export.csv"
+    export_path = "test_export.csv"
+    expected_path = (tmp_path / export_path).resolve()
 
     with patch("builtins.open", mock_file):
         result = postgres_tools.export_table_to_path("employees", export_path)
@@ -156,10 +158,10 @@ def test_export_table_to_path_success(postgres_tools, mock_connection, mock_curs
     mock_cursor.execute.assert_called_once()
 
     # Verify file was opened for writing
-    mock_file.assert_called_once_with(export_path, "w", newline="", encoding="utf-8")
+    mock_file.assert_called_once_with(expected_path, "w", newline="", encoding="utf-8")
 
     # Verify success message
-    assert "Successfully exported table 'employees' to '/tmp/test_export.csv'" in result
+    assert f"Successfully exported table 'employees' to '{expected_path}'" in result
 
 
 def test_inspect_query_success(postgres_tools, mock_connection, mock_cursor):
@@ -192,14 +194,15 @@ def test_database_error_handling(postgres_tools, mock_connection, mock_cursor):
     mock_connection.rollback.assert_called_once()
 
 
-def test_export_file_error_handling(postgres_tools, mock_connection, mock_cursor):
+def test_export_file_error_handling(postgres_tools, mock_connection, mock_cursor, tmp_path, monkeypatch):
     """Test error handling when file operations fail."""
+    monkeypatch.chdir(tmp_path)
     # Setup mock responses
     mock_cursor.description = [("id",), ("name",)]
 
     # Mock file operations to raise IOError
     with patch("builtins.open", side_effect=IOError("Permission denied")):
-        result = postgres_tools.export_table_to_path("employees", "/invalid/path/file.csv")
+        result = postgres_tools.export_table_to_path("employees", "nested/file.csv")
 
     # Verify error is caught and returned
     assert "Error exporting table: Permission denied" in result
