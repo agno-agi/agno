@@ -374,6 +374,7 @@ def test_public_info_counts_only_selected_components_and_preserves_discovery_sch
     for field in ("os_id", "name", "os_version", "agno_version", "auth_mode", "mcp"):
         assert public_info[field] == native_info[field]
     assert public_info["auth_mode"] == "jwt"
+    assert public_info["mcp"]["enabled"] is True
     assert "Authorization" in anonymous.headers["vary"]
     assert authenticated.headers["cache-control"] == "private, no-store"
 
@@ -485,6 +486,17 @@ def test_unverified_development_middleware_cannot_open_the_public_api(runtime):
     app.add_middleware(AuthMiddleware, validate=False, authorization=True)
     response = TestClient(app).get("/config", headers=auth(token(key="untrusted-signature-key-at-least-32-bytes")))
     assert response.status_code == 404
+
+
+def test_mixed_api_does_not_advertise_a_blocked_mcp_transport(runtime):
+    runtime.surface.mcp = False
+    client = TestClient(runtime.os.get_app())
+    assert runtime.os.mcp
+    for headers in ({}, auth()):
+        response = client.get("/info", headers=headers)
+        assert response.status_code == 200
+        assert response.json()["mcp"] == {"enabled": False, "path": None, "oauth": None, "tool_run_endpoint": False}
+    assert client.post("/mcp", headers=auth(), json={}).status_code == 404
 
 
 @pytest.mark.parametrize("enabled", [True, False])

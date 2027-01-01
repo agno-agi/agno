@@ -1,6 +1,7 @@
 import json
 import shlex
 import subprocess
+from pathlib import PureWindowsPath
 
 import httpx
 import pytest
@@ -199,9 +200,15 @@ def test_failed_up_retries_same_project_without_foreign_credentials(monkeypatch,
     assert invoke(*retry, ok=False)["target"] == data["target"]
     assert commands == ["up", "config", "port", "config", "port"]
 
+    mismatch = invoke(*retry, "--use-env-credentials", ok=False)
+    assert mismatch["checks"]["mcp"]["status_code"] == 401
+    assert "--use-env-credentials" in mismatch["hint"]
+    # A different project previously used the same local port.
     monkeypatch.setenv("AGENTOS_URL", data["target"])
+    assert "--use-env-credentials" in invoke("up", "-f", project.name, ok=False)["hint"]
+    assert invoke(*retry, ok=False)["checks"]["mcp"]["status_code"] == 401
     install(monkeypatch, FakeAgentOS(auth_mode="security_key"))
-    assert invoke("check", "-f", str(project))["checks"]["mcp"]["ok"]
+    assert invoke(*retry, "--use-env-credentials")["checks"]["mcp"]["ok"]
     project.unlink()
     assert "Compose file not found" in invoke(*retry, ok=False)["error"]
 
@@ -223,7 +230,9 @@ def test_compose_ignores_remote_metadata_and_udp(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config))
 
     monkeypatch.setattr(subprocess, "run", docker)
-    assert "private.invalid" not in str(invoke("check", ok=False))
+    result = invoke("check", ok=False)
+    assert "private.invalid" not in str(result)
+    assert "loopback" in result["error"] and "container port" in result["error"]
 
 
 @pytest.mark.parametrize("invalid", [False, True])
@@ -327,7 +336,7 @@ def test_public_only_checks_require_mcp_metadata(monkeypatch, enabled):
     result = invoke("check", ok=enabled is not None)
     assert calls[:3] == ["/health", "/info", "/readyz"]
     if enabled is None:
-        assert "Invalid AgentOS /readyz metadata" in result["error"]
+        assert "agentos_mcp" in result["error"] and "Upgrade" in result["error"]
     else:
         assert result["checks"]["mcp"]["enabled"] is enabled
         assert ("tools/list" in calls) is enabled
@@ -347,3 +356,12 @@ def test_check_open_localhost_does_not_send_credentials(monkeypatch):
     assert result.exit_code == 0
     assert "AgentOS API" in result.output and "MCP server" in result.output
     assert result.output.isascii()
+
+
+def test_windows_retry_uses_double_quotes(monkeypatch):
+    project = PureWindowsPath(r"C:\My Projects\agentos\compose.yaml")
+    monkeypatch.setattr(check, "find_compose_file", lambda path: project)
+    monkeypatch.setattr(check, "operation_target", lambda *args, **kwargs: "http://localhost:8000")
+    install(monkeypatch, FakeAgentOS(auth_mode="security_key"))
+    result = invoke("check", "--file", str(project), ok=False)
+    assert f'agno check --file "{project}"' in result["hint"]

@@ -98,7 +98,7 @@ def test_verify_401_without_expectation_still_fails(monkeypatch):
     assert result.ok is False
 
 
-@pytest.mark.parametrize("session, failure", [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize("session, failure", [(True, None), (True, "http"), (True, "timeout"), (False, None)])
 def test_verify_releases_only_issued_sessions(monkeypatch, session, failure):
     import json
 
@@ -106,6 +106,8 @@ def test_verify_releases_only_issued_sessions(monkeypatch, session, failure):
 
     import agnoctl.http
 
+    now = [0.0]
+    monkeypatch.setattr("agnoctl.mcp_client.time.monotonic", lambda: now[0])
     fake = FakeAgentOS()
     deleted = []
 
@@ -117,12 +119,15 @@ def test_verify_releases_only_issued_sessions(monkeypatch, session, failure):
         if not session:
             response.headers.pop("mcp-session-id", None)
         if failure and json.loads(request.content)["method"] == "tools/list":
+            if failure == "timeout":
+                now[0] = 15.0
+                raise httpx.ReadTimeout("Verification deadline reached")
             return httpx.Response(503)
         return response
 
     monkeypatch.setattr(agnoctl.http, "_transport_override", httpx.MockTransport(handler))
     result = verify_mcp(MCP_URL, fake.security_key, strict=True)
-    assert result.ok is not failure
+    assert result.ok is (failure is None)
     assert len(deleted) == int(session)
     if session:
         assert str(deleted[0].url) == MCP_URL

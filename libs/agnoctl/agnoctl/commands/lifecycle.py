@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 import typer
 
 from agnoctl.commands._common import handle_cli_error
-from agnoctl.commands.check import check_platform
+from agnoctl.commands.check import CredentialsOption, check_platform
 from agnoctl.console import emit_json, print_info, print_success
 from agnoctl.discovery import COMPOSE_FILE_NAMES as COMPOSE_FILE_NAMES
 from agnoctl.discovery import find_compose_file as find_compose_file
@@ -58,6 +58,7 @@ def up(
     pull: bool = typer.Option(False, "--pull", "-p", help="Always pull newer images."),
     dry_run: bool = DryRunOption,
     json_output: bool = JsonOption,
+    use_env_credentials: bool = CredentialsOption,
 ) -> None:
     """Start the project: docker compose up -d --build."""
     try:
@@ -69,7 +70,7 @@ def up(
     except CLIError as e:
         raise handle_cli_error(e, json_output)
     if not dry_run:
-        check_platform(payload, json_output, compose_file)
+        check_platform(payload, json_output, compose_file, use_env_credentials=use_env_credentials)
         return
     _finish(payload, "Project is up (" + str(payload["compose_file"]) + ").", json_output)
 

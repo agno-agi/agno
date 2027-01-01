@@ -120,11 +120,9 @@ def _verify_mcp(
                 client.follow_redirects = False
 
             def close_session() -> None:
-                # Some servers do not support DELETE. Cleanup must not change the verification result.
+                # A timed-out handshake can still own a session. Give cleanup its own short timeout.
                 with suppress(httpx.HTTPError):
-                    with client.stream(
-                        "DELETE", mcp_url, headers=headers, timeout=min(2.0, remaining()), follow_redirects=False
-                    ):
+                    with client.stream("DELETE", mcp_url, headers=headers, timeout=2.0, follow_redirects=False):
                         pass
 
             def post(message: Dict[str, Any]) -> Tuple[httpx.Response, Optional[Dict[str, Any]]]:

@@ -455,7 +455,7 @@ def _collect_unique_models(os: "AgentOS") -> List[Model]:
 
 def _mcp_info(os: "AgentOS", *, public_only: bool = False) -> McpInfo:
     """Describe the MCP transport available to the caller."""
-    if not os.mcp or (public_only and not (os.public and os.public.mcp)):
+    if not os.mcp or (os.public is not None and not os.public.mcp):
         return McpInfo()
 
     oauth = None

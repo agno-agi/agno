@@ -524,7 +524,10 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
             address = f"[{host}]" if ":" in host else host
             candidates[(name, address, published)] = f"{parts.scheme}://{address}:{published}{parts.path.rstrip('/')}"
     if not candidates:
-        raise CLIError("No running AgentOS with a published TCP port. Check AGENTOS_URL and docker compose ps.")
+        raise CLIError(
+            "No running AgentOS matched the Compose configuration. The service's AGENTOS_URL must use loopback "
+            "and the container port (8000 for 8100:8000). Check the TCP binding with docker compose ps."
+        )
     if len(candidates) > 1:
         bindings = ", ".join(f"{name} ({host}:{port})" for name, host, port in candidates)
         raise CLIError("Multiple AgentOS bindings: " + bindings + ". Export AGENTOS_URL for a standalone command.")
@@ -602,7 +605,11 @@ def wait_for_api(url: str, deadline: float, *, allow_public: bool = False) -> OS
                     ready = read("/readyz") or {}
                     if ready.get("status") != "ok":
                         raise ValueError()
-                    info = {"mcp": ready.get("agentos_mcp"), "auth_mode": "none"}
+                    if "agentos_mcp" not in ready:
+                        raise CLIError(
+                            "AgentOS /readyz is missing agentos_mcp. Upgrade agno on the server and rebuild the API image."
+                        )
+                    info = {"mcp": ready["agentos_mcp"], "auth_mode": "none"}
                 source = path
                 mcp = info.get("mcp")
                 if (

@@ -979,7 +979,7 @@ def test_infra_up_runs_compose(monkeypatch, tmp_path, fake_os):
 
     monkeypatch.setattr(lifecycle_module.subprocess, "run", fake_run)
     monkeypatch.setattr(lifecycle_module.shutil, "which", lambda name: "/usr/bin/docker")
-    result = runner.invoke(app, ["up", "--json"])
+    result = runner.invoke(app, ["up", "--use-env-credentials", "--json"])
     assert result.exit_code == 0, result.output
     args, cwd = calls[0]
     assert args[:4] == ["docker", "compose", "-f", str(tmp_path / "docker-compose.yml")]
