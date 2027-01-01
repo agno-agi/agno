@@ -39,6 +39,9 @@ def test_ambient_urls_cannot_receive_a_write(monkeypatch, tmp_path):
         "choice",
         "mismatch",
         "inconsistent",
+        "missing_counts",
+        "reconnect",
+        "unavailable",
     ],
 )
 def test_refresh(monkeypatch, tmp_path, end):
@@ -77,21 +80,30 @@ def test_refresh(monkeypatch, tmp_path, end):
                 200,
                 json=dict(data, status="RUNNING", progress={"stage": "publishing", "processed": 1, "discovered": 2}),
             )
+        if end == "reconnect" and len(calls) == 3:
+            raise httpx.ReadError("Disconnected")
+        if end == "unavailable" or (end == "reconnect" and len(calls) == 4):
+            return httpx.Response(503)
+        if end == "missing_counts":
+            return httpx.Response(200, json=dict(data, status="COMPLETED", report={"status": "completed"}))
         if end == "inconsistent":
             return httpx.Response(200, json=dict(data, status="COMPLETED", report={"status": "completed", "failed": 1}))
-        return httpx.Response(
-            200, json=dict(data, status=end if end.isupper() else "COMPLETED", report={"status": end})
-        )
+        report = {"status": "unchanged" if end == "reconnect" else end, "failed": 0, "uncertain": 0}
+        return httpx.Response(200, json=dict(data, status=end if end.isupper() else "COMPLETED", report=report))
 
     monkeypatch.setattr(agnoctl.http, "_transport_override", httpx.MockTransport(handle))
     args = ["knowledge", "refresh", "--force", "--reindex", "--json"]
     if end != "choice":
         args.append("x")
     result = runner.invoke(app, args)
-    assert result.exit_code == int(end not in ("completed", "unchanged")), result.exception
+    assert result.exit_code == int(end not in ("completed", "unchanged", "reconnect")), result.exception
     body = json.loads(result.stdout)
     assert "cost" in result.stderr and calls.count("POST") == 1
     if end not in ("choice", "denied"):
         assert body["run_id"] == "r"
     if end == "choice":
         assert "Docs (x)" in body["error"]
+    if end == "unavailable":
+        assert calls.count("GET") == 5
+    if end == "reconnect":
+        assert body["report"]["status"] == "unchanged"

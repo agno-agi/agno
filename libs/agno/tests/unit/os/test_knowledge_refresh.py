@@ -336,3 +336,44 @@ async def test_cancel_without_refresh_permission_is_discoverable(db, monkeypatch
         cancel = await reviewer.post("/knowledge/refresh/" + receipt.json()["run_id"] + "/cancel")
         assert cancel.json()["status"] == "CANCELLED"
         kb.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_in_memory_run_store_poll_history_and_retry():
+    from agno.db.in_memory import InMemoryDb
+
+    kb = collection()
+    app = AgentOS(db=InMemoryDb(), knowledge=[kb], telemetry=False).get_app()
+    async with client(app) as api:
+        headers = {"Idempotency-Key": "publish-docs"}
+        receipt = await api.post("/knowledge/refresh", headers=headers)
+        assert receipt.status_code == 202, receipt.text
+        run = await wait(api, "/knowledge/refresh/" + receipt.json()["run_id"])
+        assert run["status"] == "COMPLETED"
+        assert (await api.post("/knowledge/refresh", headers=headers)).json() == receipt.json()
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["last_success"]["run_id"] == run["run_id"]
+        kb.arefresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_retry_after_adding_another_eligible_collection(db):
+    docs = collection()
+    site = collection("Site", WebsiteKnowledge)
+    app = AgentOS(db=db, knowledge=[docs], telemetry=False).get_app()
+    headers = {"Idempotency-Key": "deploy-1"}
+    async with client(app) as api:
+        original = await api.post("/knowledge/refresh", headers=headers)
+        assert original.status_code == 202
+        await wait(api, "/knowledge/refresh/" + original.json()["run_id"])
+    updated = AgentOS(db=db, knowledge=[docs, site], telemetry=False).get_app()
+    async with client(updated) as api:
+        assert (await api.post("/knowledge/refresh")).status_code == 400
+        retry = await api.post("/knowledge/refresh", headers=headers)
+        assert retry.status_code == 202 and retry.json() == original.json()
+        different = await api.post("/knowledge/refresh", headers=headers, params={"knowledge_id": _knowledge_id(site)})
+        assert different.status_code == 409
+        docs.public_url = "https://replacement.example.org"
+        assert (await api.post("/knowledge/refresh", headers=headers)).status_code == 409
+        docs.arefresh.assert_awaited_once()
+        site.arefresh.assert_not_called()

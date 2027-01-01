@@ -16,6 +16,7 @@ from agnoctl.http import _error_detail, build_client
 knowledge_app = typer.Typer(help="Manage registered knowledge collections.", no_args_is_help=True)
 WAIT_SECONDS = 2400.0
 POLL_SECONDS = 2.0
+MAX_POLL_RETRIES = 3
 
 
 def _response(response: httpx.Response, expected: int) -> Dict[str, Any]:
@@ -37,14 +38,24 @@ def _response(response: httpx.Response, expected: int) -> Dict[str, Any]:
 def _wait(client: httpx.Client, receipt: Dict[str, Any], json_mode: bool) -> Dict[str, Any]:
     deadline = time.monotonic() + WAIT_SECONDS
     previous = ""
+    retries = 0
     while time.monotonic() < deadline:
-        run = _response(
-            client.get(
+        # Only retry observation. A second POST could start another billable refresh.
+        try:
+            response = client.get(
                 "/knowledge/refresh/" + quote(receipt["run_id"], safe=""),
                 timeout=min(10, max(0.01, deadline - time.monotonic())),
-            ),
-            200,
-        )
+            )
+        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError):
+            if retries >= MAX_POLL_RETRIES:
+                raise
+            response = None
+        if response is None or (response.status_code in (408, 502, 503, 504) and retries < MAX_POLL_RETRIES):
+            retries += 1
+            time.sleep(min(POLL_SECONDS, max(0, deadline - time.monotonic())))
+            continue
+        retries = 0
+        run = _response(response, 200)
         if run["run_id"] != receipt["run_id"] or run["knowledge_id"] != receipt["knowledge_id"]:
             raise CLIError("AgentOS returned a different refresh run.")
         status = run["status"]
@@ -120,8 +131,8 @@ def refresh(
                 result["status"] != "COMPLETED"
                 or not isinstance(report, dict)
                 or report.get("status") not in ("unchanged", "completed")
-                or report.get("failed")
-                or report.get("uncertain")
+                or report.get("failed") != 0
+                or report.get("uncertain") != 0
             ):
                 detail = (
                     "Missing or incomplete refresh report."

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import time
-from contextlib import aclosing
 from dataclasses import replace
 from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from uuid import uuid4
@@ -185,34 +184,34 @@ def _refresh_workflow(os: Any, app: Any, workflow_id: str) -> Workflow:
         kb = await _authorize_execution(os, app, job)
         request = _Request(knowledge_id=job.knowledge_id, operation="refresh_knowledge")
         started = time.monotonic()
+        stream = _run_operation(kb, request, run_context, db, force=job.options.force, reindex=job.options.reindex)
         try:
-            async with aclosing(
-                _run_operation(kb, request, run_context, db, force=job.options.force, reindex=job.options.reindex)
-            ) as stream:
-                async for item in stream:
-                    if isinstance(item, StepProgress):
-                        yield item
-                        continue
-                    assert isinstance(item, SyncReport)
-                    report = RefreshReport(
-                        status=item.status,
-                        discovered=item.discovered,
-                        new=item.indexed,
-                        changed=item.changed,
-                        updated=item.updated,
-                        removed=item.deleted,
-                        skipped=item.skipped,
-                        failed=item.failed,
-                        uncertain=item.unknown,
-                        elapsed_seconds=time.monotonic() - started,
-                        errors=[e[:256] for e in item.errors[:20]],
-                        failed_paths=[p[:256] for p in item.failed_paths[:20]],
-                    )
-                    if item.status == "partial":
-                        raise NonRetryableJobError(report.model_dump_json())
-                    yield StepOutput(content=report.model_dump_json())
+            async for item in stream:
+                if isinstance(item, StepProgress):
+                    yield item
+                    continue
+                assert isinstance(item, SyncReport)
+                report = RefreshReport(
+                    status=item.status,
+                    discovered=item.discovered,
+                    new=item.indexed,
+                    changed=item.changed,
+                    updated=item.updated,
+                    removed=item.deleted,
+                    skipped=item.skipped,
+                    failed=item.failed,
+                    uncertain=item.unknown,
+                    elapsed_seconds=time.monotonic() - started,
+                    errors=[e[:256] for e in item.errors[:20]],
+                    failed_paths=[p[:256] for p in item.failed_paths[:20]],
+                )
+                if item.status == "partial":
+                    raise NonRetryableJobError(report.model_dump_json())
+                yield StepOutput(content=report.model_dump_json())
         except _ToolInputError as exc:
             raise NonRetryableJobError(str(exc)) from None
+        finally:
+            await stream.aclose()
 
     return Workflow(
         id=workflow_id,
@@ -224,9 +223,14 @@ def _refresh_workflow(os: Any, app: Any, workflow_id: str) -> Workflow:
     )
 
 
+def _run_data(row: Dict[str, Any]) -> Dict[str, Any]:
+    # SQL adapters wrap the persisted payload. In-memory sessions store it inline.
+    return row.get("run_data", row)
+
+
 def _job(row: Dict[str, Any]) -> _Job:
     try:
-        job = _Job.model_validate(row["run_data"]["input"])
+        job = _Job.model_validate(_run_data(row)["input"])
         if row["workflow_id"] == _workflow_id(job.knowledge_id, job.target) and row["user_id"] == job.caller:
             return job
     except (KeyError, TypeError, ValidationError):
@@ -235,7 +239,7 @@ def _job(row: Dict[str, Any]) -> _Job:
 
 
 def _result(row: Dict[str, Any]) -> RefreshRun:
-    data = row["run_data"]
+    data = _run_data(row)
     run = RefreshRun(
         run_id=row["run_id"],
         knowledge_id=_job(row).knowledge_id,
@@ -334,37 +338,27 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         if set(request.query_params) - {"knowledge_id"} or len(request.query_params.getlist("knowledge_id")) > 1:
             raise HTTPException(422, "Only knowledge_id is accepted as a query parameter.")
         options = body or RefreshRequest()
-        kb = await _resolve(os, knowledge_id, options)
-        key = _knowledge_id(kb)
         caller = _caller()
-        work = _Job(
-            knowledge_id=key,
-            target=_target(kb),
-            caller=caller,
-            account_id=getattr(request.state, "_agno_account_id", None),
-            options=options,
-            submitted=time.time(),
-        )
-        workflow_id = _workflow_id(key, work.target)
-        workflow = _refresh_workflow(os, request.app, workflow_id)
         token = normalize_idempotency_key(idempotency_key)
         session_id = generate_id(json.dumps(["knowledge_refresh", caller, token])) if token else str(uuid4())
-        worker = getattr(request.app.state, "queue_worker", None)
-        payload = work.model_dump(mode="json")
-
-        def replay(previous: _Job, run_id: str) -> RefreshReceipt:
-            if (previous.knowledge_id, previous.target, previous.caller, previous.options) != (
-                key,
-                work.target,
-                caller,
-                options,
-            ):
-                raise HTTPException(409, "Idempotency-Key was used for another refresh request.")
-            return RefreshReceipt(run_id=run_id, knowledge_id=key, status=RunStatus.pending)
 
         async def prior_receipt() -> Optional[RefreshReceipt]:
-            rows, _ = await _read(workflow.db, "get_runs", session_id=session_id, limit=1, deserialize=False)
-            return replay(_job(rows[0]), rows[0]["run_id"]) if rows else None
+            db = _history_db(os)
+            if db is None:
+                return None
+            rows, _ = await _read(db, "get_runs", session_id=session_id, limit=1, deserialize=False)
+            if not rows:
+                return None
+            previous = _job(rows[0])
+            # A retry without an ID stays bound to the original collection, even
+            # after registering another site. Check its current grants and source.
+            key = previous.knowledge_id
+            if previous.caller != caller or knowledge_id not in (None, key) or previous.options != options:
+                raise HTTPException(409, "Idempotency-Key was used for another refresh request.")
+            kb = await _resolve(os, key, options)
+            if previous.target != _target(kb):
+                raise HTTPException(409, "The knowledge source changed since the original refresh.")
+            return RefreshReceipt(run_id=rows[0]["run_id"], knowledge_id=key, status=RunStatus.pending)
 
         async def wait_for_receipt() -> RefreshReceipt:
             # Another replica can reserve the session or queue ticket before its
@@ -383,6 +377,21 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                 previous = await prior_receipt()
                 if previous:
                     return previous
+            kb = await _resolve(os, knowledge_id, options)
+            key = _knowledge_id(kb)
+            work = _Job(
+                knowledge_id=key,
+                target=_target(kb),
+                caller=caller,
+                account_id=getattr(request.state, "_agno_account_id", None),
+                options=options,
+                submitted=time.time(),
+            )
+            workflow_id = _workflow_id(key, work.target)
+            workflow = _refresh_workflow(os, request.app, workflow_id)
+            worker = getattr(request.app.state, "queue_worker", None)
+            payload = work.model_dump(mode="json")
+
             if worker is not None:
                 run_id = str(uuid4())
                 accepted = await aaccept_queued_run(
