@@ -1405,6 +1405,231 @@ class TestMemberPinFailures:
         assert lenient.members[0].description == "v2"
 
 
+class TestDuplicateMemberVersionPins:
+    """Member pins must bind by (position, type, id) rather than collapsing by id."""
+
+    def test_duplicate_member_agent_preserves_distinct_pinned_versions(self, tmp_path):
+        """A team saving the same member agent id twice at different versions
+        must hydrate each slot at its own pinned version across Team.load,
+        get_team_by_id, and Team.from_dict."""
+        db = SqliteDb(db_file=str(tmp_path / "dup_agent_pins.db"))
+        agent_v1 = Agent(id="dup-agent", name="Dup Agent V1", description="v1 desc", instructions="do v1")
+        agent_v2 = Agent(id="dup-agent", name="Dup Agent V2", description="v2 desc", instructions="do v2")
+
+        team = Team(id="dup-team", name="Dup Team", members=[agent_v1, agent_v2])
+        team.save(db=db)
+
+        links = db.get_links(component_id="dup-team", version=1)
+        assert [(link["position"], link["child_component_id"], link["child_version"]) for link in links] == [
+            (0, "dup-agent", 1),
+            (1, "dup-agent", 2),
+        ]
+        stored_config = db.get_config(component_id="dup-team", version=1)["config"]
+
+        with patch("agno.team._storage.log_warning") as mock_warn:
+            graph_loaded = Team.load(id="dup-team", db=db, strict=True)
+            by_id_loaded = get_team_by_id(db=db, id="dup-team", strict=True)
+            from_dict_loaded = Team.from_dict(stored_config, db=db, links=links, strict=True)
+
+        assert not mock_warn.called
+        for loaded in (graph_loaded, by_id_loaded, from_dict_loaded):
+            assert loaded is not None
+            assert len(loaded.members) == 2
+            assert loaded.members[0] is not loaded.members[1]
+            assert loaded.members[0].description == "v1 desc"
+            assert loaded.members[1].description == "v2 desc"
+            assert loaded.members[0].instructions == "do v1"
+            assert loaded.members[1].instructions == "do v2"
+
+    def test_duplicate_nested_team_preserves_distinct_pinned_versions(self, tmp_path):
+        """Nested teams sharing a component id must preserve each slot's pinned
+        version across Team.load, get_team_by_id, and Team.from_dict."""
+        db = SqliteDb(db_file=str(tmp_path / "dup_team_pins.db"))
+        sub_v1 = Team(id="dup-sub", name="Sub V1", description="sub v1", members=[])
+        sub_v2 = Team(id="dup-sub", name="Sub V2", description="sub v2", members=[])
+
+        Team(id="parent-team", name="Parent", members=[sub_v1, sub_v2]).save(db=db)
+        links = db.get_links(component_id="parent-team", version=1)
+        stored_config = db.get_config(component_id="parent-team", version=1)["config"]
+
+        graph_loaded = Team.load(id="parent-team", db=db, strict=True)
+        by_id_loaded = get_team_by_id(db=db, id="parent-team", strict=True)
+        from_dict_loaded = Team.from_dict(stored_config, db=db, links=links, strict=True)
+
+        for loaded in (graph_loaded, by_id_loaded, from_dict_loaded):
+            assert loaded is not None
+            assert len(loaded.members) == 2
+            assert loaded.members[0] is not loaded.members[1]
+            assert loaded.members[0].description == "sub v1"
+            assert loaded.members[1].description == "sub v2"
+
+    def test_same_id_shared_between_agent_and_nested_team_respects_type(self, mock_db):
+        """A member agent and a member team sharing an id must not collide on
+        each other's version pins when links carry meta.type."""
+        config = {
+            "id": "cross-type-team",
+            "name": "Cross Type",
+            "members": [
+                {"type": "agent", "agent_id": "shared"},
+                {"type": "team", "team_id": "shared"},
+            ],
+        }
+        links = [
+            {
+                "link_kind": "member",
+                "link_key": "member_0",
+                "child_component_id": "shared",
+                "child_version": 1,
+                "position": 0,
+                "meta": {"type": "agent"},
+            },
+            {
+                "link_kind": "member",
+                "link_key": "member_1",
+                "child_component_id": "shared",
+                "child_version": 2,
+                "position": 1,
+                "meta": {"type": "team"},
+            },
+        ]
+        seen_agent_versions = []
+        seen_team_versions = []
+
+        def fake_get_agent(id, db, version=None, registry=None, user_id=None, strict=True):  # noqa: A002
+            seen_agent_versions.append(version)
+            return Agent(id=id, name=f"Agent v{version}")
+
+        def fake_get_team(id, db, version=None, registry=None, user_id=None, strict=True):  # noqa: A002
+            seen_team_versions.append(version)
+            return Team(id=id, name=f"Team v{version}", members=[])
+
+        with (
+            patch("agno.agent.get_agent_by_id", side_effect=fake_get_agent),
+            patch("agno.team.get_team_by_id", side_effect=fake_get_team),
+        ):
+            loaded = Team.from_dict(config, db=mock_db, links=links, strict=True)
+
+        assert seen_agent_versions == [1]
+        assert seen_team_versions == [2]
+        assert loaded.members[0].name == "Agent v1"
+        assert loaded.members[1].name == "Team v2"
+
+    def test_link_key_fallback_and_legacy_unpositioned_links(self, tmp_path):
+        """Links that carry only link_key='member_{pos}' (omitting position)
+        resolve per slot, and a single legacy link without position or link_key
+        still pins the member."""
+        db = SqliteDb(db_file=str(tmp_path / "link_key_fallback.db"))
+        agent = Agent(id="lk-agent", name="LK", description="v1")
+        agent.save(db=db)
+        agent.description = "v2"
+        agent.save(db=db)
+
+        config_two = {
+            "id": "lk-team",
+            "name": "LK Team",
+            "members": [
+                {"type": "agent", "agent_id": "lk-agent"},
+                {"type": "agent", "agent_id": "lk-agent"},
+            ],
+        }
+        key_only_links = [
+            {"link_kind": "member", "link_key": "member_0", "child_component_id": "lk-agent", "child_version": 1},
+            {"link_kind": "member", "link_key": "member_1", "child_component_id": "lk-agent", "child_version": 2},
+        ]
+        loaded_two = Team.from_dict(config_two, db=db, links=key_only_links, strict=True)
+        assert [m.description for m in loaded_two.members] == ["v1", "v2"]
+
+        config_one = {
+            "id": "legacy-team",
+            "name": "Legacy Team",
+            "members": [{"type": "agent", "agent_id": "lk-agent"}],
+        }
+        legacy_link = [{"link_kind": "member", "child_component_id": "lk-agent", "child_version": 1}]
+        loaded_one = Team.from_dict(config_one, db=db, links=legacy_link, strict=True)
+        assert len(loaded_one.members) == 1
+        assert loaded_one.members[0].description == "v1"
+
+    def test_conflicting_unpositioned_links_refuse_strict_and_warn_lenient(self, tmp_path):
+        """Conflicting pins for the same member without a matching position or
+        member_{pos} key must refuse under strict and warn + load current under
+        lenient instead of silently picking the last link."""
+        from agno.exceptions import ComponentPinError
+
+        db = SqliteDb(db_file=str(tmp_path / "ambiguous_links.db"))
+        agent = Agent(id="amb-agent", name="Amb", description="v1")
+        agent.save(db=db)
+        agent.description = "v2"
+        agent.save(db=db)
+
+        config = {
+            "id": "amb-team",
+            "name": "Amb Team",
+            "members": [{"type": "agent", "agent_id": "amb-agent"}],
+        }
+        conflicting_links = [
+            {"link_kind": "member", "link_key": "custom_a", "child_component_id": "amb-agent", "child_version": 1},
+            {"link_kind": "member", "link_key": "custom_b", "child_component_id": "amb-agent", "child_version": 2},
+        ]
+
+        with pytest.raises(ComponentPinError, match="amb-agent"):
+            Team.from_dict(config, db=db, links=conflicting_links, strict=True)
+
+        with patch("agno.team._storage.log_warning") as mock_warn:
+            lenient = Team.from_dict(config, db=db, links=conflicting_links, strict=False)
+        assert mock_warn.called
+        assert len(lenient.members) == 1
+        assert lenient.members[0].description == "v2"
+
+    def test_hydrate_from_graph_lenient_keeps_slot_alignment_when_middle_member_missing(self, tmp_path):
+        """Under strict=False, dropping an unresolvable middle member must not
+        shift the third member's graph child onto the dropped slot."""
+        db = SqliteDb(db_file=str(tmp_path / "hydrate_alignment.db"))
+        a = Agent(id="slot-agent", name="Slot V1", description="v1")
+        a.save(db=db)
+        a.name = "Slot V2"
+        a.description = "v2"
+        a.save(db=db)
+
+        db.create_component_with_config(
+            component_id="align-team",
+            component_type=ComponentType.TEAM,
+            name="Align Team",
+            config={
+                "id": "align-team",
+                "name": "Align Team",
+                "members": [
+                    {"type": "agent", "agent_id": "slot-agent"},
+                    {"type": "agent", "agent_id": "missing-agent"},
+                    {"type": "agent", "agent_id": "slot-agent"},
+                ],
+            },
+            links=[
+                {
+                    "link_kind": "member",
+                    "link_key": "member_0",
+                    "child_component_id": "slot-agent",
+                    "child_version": 1,
+                    "position": 0,
+                    "meta": {"type": "agent"},
+                },
+                {
+                    "link_kind": "member",
+                    "link_key": "member_2",
+                    "child_component_id": "slot-agent",
+                    "child_version": 2,
+                    "position": 2,
+                    "meta": {"type": "agent"},
+                },
+            ],
+            stage="published",
+        )
+
+        loaded = Team.load(id="align-team", db=db, strict=False)
+
+        assert loaded is not None
+        assert [m.description for m in loaded.members] == ["v1", "v2"]
+
+
 def test_from_dict_without_registry_loads_registry_free_tools_under_strict():
     """Provider-native dicts and external-execution tools need no registry, so
     a strict team load without one accepts them."""
