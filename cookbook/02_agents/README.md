@@ -14,7 +14,7 @@ Practical examples for building agents with Agno, organized by feature area.
 | 06 | [06_memory_and_learning](./06_memory_and_learning/) | Memory manager, learning machine | 2 |
 | 07 | [07_knowledge](./07_knowledge/) | RAG, custom retrievers, knowledge filters | 8 |
 | 08 | [08_guardrails](./08_guardrails/) | PII detection, prompt injection, custom guardrails | 6 |
-| 09 | [09_hooks](./09_hooks/) | Pre/post hooks, tool hooks, stream hooks | 5 |
+| 09 | [09_hooks](./09_hooks/) | Pre/post hooks, tool hooks, stream hooks, run notifications | 7 |
 | 10 | [10_human_in_the_loop](./10_human_in_the_loop/) | Confirmation flows, user input, external execution | 7 |
 | 11 | [11_approvals](./11_approvals/) | Approval workflows, audit trails | 11 |
 | 12 | [12_multimodal](./12_multimodal/) | Image, audio, video processing | 10 |
