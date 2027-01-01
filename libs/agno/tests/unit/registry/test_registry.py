@@ -2389,3 +2389,71 @@ def test_exclusion_only_replaces_lists_that_contain_excluded_components(componen
     filtered = getattr(registry, name)
     registry.exclude_components([])
     assert getattr(registry, name) is filtered
+
+
+class TestToolDictTaxonomy:
+    """Explicit taxonomy for plain dicts found in component ``tools`` lists."""
+
+    def test_classifies_provider_builtins(self):
+        from agno.registry.registry import ToolDictKind, classify_tool_dict
+
+        for builtin in (
+            {"type": "web_search"},
+            {"type": "file_search", "vector_store_ids": ["vs_1"]},
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 3},
+            {"google_search": {}},
+            {"type": "google_search"},
+            {"vendor_builtin": {"mode": "fast"}},
+        ):
+            assert classify_tool_dict(builtin) is ToolDictKind.PROVIDER_BUILTIN
+
+    def test_classifies_client_function_schemas(self):
+        from agno.registry.registry import ToolDictKind, classify_tool_dict, tool_dict_display_name
+
+        bedrock_or_chat = {"function": {"name": "get_weather", "parameters": {"type": "object"}}}
+        openai_chat = {"type": "function", "function": {"name": "get_weather"}}
+        openai_responses = {"type": "function", "name": "get_news", "parameters": {"type": "object"}}
+        anthropic_custom = {"name": "get_weather", "description": "Weather", "input_schema": {"type": "object"}}
+        marked_and_parametered = {"name": "get_time", "parameters": {}, "input_schema": {"type": "object"}}
+        bedrock_converse = {"toolSpec": {"name": "get_weather", "inputSchema": {"json": {"type": "object"}}}}
+        gemini_snake = {"function_declarations": [{"name": "get_weather"}]}
+        gemini_camel = {"functionDeclarations": [{"name": "alpha"}, {"name": "beta"}]}
+
+        for entry in (
+            bedrock_or_chat,
+            openai_chat,
+            openai_responses,
+            anthropic_custom,
+            marked_and_parametered,
+            bedrock_converse,
+            gemini_snake,
+            gemini_camel,
+        ):
+            assert classify_tool_dict(entry) is ToolDictKind.CLIENT_FUNCTION_SCHEMA
+
+        assert tool_dict_display_name(bedrock_or_chat) == "get_weather"
+        assert tool_dict_display_name(openai_chat) == "get_weather"
+        assert tool_dict_display_name(openai_responses) == "get_news"
+        assert tool_dict_display_name(anthropic_custom) == "get_weather"
+        assert tool_dict_display_name(bedrock_converse) == "get_weather"
+        assert tool_dict_display_name(gemini_snake) == "get_weather"
+        assert tool_dict_display_name(gemini_camel) == "alpha"
+
+    def test_classifies_serialized_functions_and_partial_references(self):
+        from agno.registry.registry import ToolDictKind, classify_tool_dict
+
+        assert classify_tool_dict({"name": "read_file", "parameters": {}}) is ToolDictKind.FUNCTION
+        assert (
+            classify_tool_dict({"name": "read_file", "parameters": {}, "toolkit": "files", "strict": True})
+            is ToolDictKind.FUNCTION
+        )
+
+        for partial in (
+            {"name": "search"},
+            {"name": "search", "description": "S", "toolkit": "web"},
+            {"name": "search", "strict": True},
+            {"name": "search", "requires_confirmation": True},
+            {"name": "search", "external_execution": True},
+            {"name": "search", "approval_type": "required"},
+        ):
+            assert classify_tool_dict(partial) is ToolDictKind.PARTIAL_FUNCTION_REFERENCE
