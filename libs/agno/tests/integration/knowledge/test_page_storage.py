@@ -4916,6 +4916,7 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
         for force in (False, True):
             blocked = await finish(await api.post("/knowledge/refresh", json={"force": force}))
             assert blocked["status"] == "ERROR" and "no pages" in blocked["error"], blocked
+            assert "redirect" in blocked["error"]
             assert len(kb.list_pages().pages) == 4
         redirects.remove(index[0])
         blocked = await finish(await api.post("/knowledge/refresh"))
@@ -4951,7 +4952,7 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", [None, "dispatch", "write"])
+@pytest.mark.parametrize("failure_stage", [None, "dispatch", "write", "read"])
 async def test_concurrent_refresh_idempotency_across_app_instances(engine, monkeypatch, failure_stage):
     import asyncio
     from unittest.mock import AsyncMock, Mock
@@ -4972,9 +4973,10 @@ async def test_concurrent_refresh_idempotency_across_app_instances(engine, monke
 
     async with replica() as first, replica() as second:
         headers = {"Idempotency-Key": str(uuid4())}
-        if failure_stage == "write":
+        if failure_stage in ("write", "read"):
+            method = "upsert_run" if failure_stage == "write" else "get_run"
             with monkeypatch.context() as failure:
-                failure.setattr(db, "upsert_run", Mock(side_effect=RuntimeError("write failed")))
+                failure.setattr(db, method, Mock(side_effect=RuntimeError(f"{failure_stage} failed")))
                 rejected = await first.post("/knowledge/refresh", headers=headers)
                 assert rejected.status_code == 503, rejected.text
                 kb.arefresh.assert_not_called()

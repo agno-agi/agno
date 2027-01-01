@@ -178,7 +178,16 @@ class _RefreshWorkflow(Workflow):
         await super()._apersist_session_and_run(session, run)
         # Workflow writes are best effort. Require a pollable receipt before starting in-process work.
         if run.status == RunStatus.pending and run.queue_attempt is None and run.run_id:
-            if not await _db_call(self.db, "get_run", run_id=run.run_id, deserialize=False):
+            try:
+                saved = await _db_call(self.db, "get_run", run_id=run.run_id, deserialize=False)
+            except (Exception, asyncio.CancelledError) as exc:
+                # Dispatch hasn't started. Remove only this run so a retry cannot reuse a dead receipt.
+                await acleanup_run(run.run_id)
+                await _db_call(self.db, "delete_run", run_id=run.run_id)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise HTTPException(503, "Could not verify the pending refresh.") from exc
+            if not saved:
                 await acleanup_run(run.run_id)
                 raise HTTPException(503, "Could not persist the pending refresh.")
 
@@ -267,6 +276,7 @@ def _result(row: Dict[str, Any]) -> RefreshRun:
             run.status = RunStatus.error
             run.error = "Refresh failed. Check the server logs."
             for marker in (
+                "Refresh would keep ",
                 "Discovery returned ",
                 "Knowledge source changed",
                 "Refresh credential",

@@ -64,10 +64,14 @@ def _target(kb: Knowledge) -> str:
 
 def _validate_discovery(discovered: int, published: int, *, force: bool = False) -> None:
     if not discovered:
-        raise _ToolInputError(f"Discovery returned no pages (previously {published}).")
-    if not force and published and discovered * 2 < published:
         raise _ToolInputError(
-            f"Discovery returned {discovered} pages, less than half of {published} published pages. Review the source before synchronizing."
+            f"Refresh would keep no pages (previously {published}). Check the index and redirects to sign-in pages."
+        )
+    if not force and published and discovered * 2 < published:
+        unit = "page" if discovered == 1 else "pages"
+        raise _ToolInputError(
+            f"Refresh would keep {discovered} {unit}, less than half of {published} published pages. "
+            "Check the index and page redirects."
         )
 
 

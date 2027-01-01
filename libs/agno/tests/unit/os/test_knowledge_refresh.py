@@ -89,6 +89,30 @@ async def test_native_refresh(db, partial):
         assert set(info["actions"]) == {"refresh", "force", "reindex", "cancel"}
 
 
+@pytest.mark.asyncio
+async def test_failed_receipt_read_releases_refresh_key(db, monkeypatch):
+    from agno.run.cancel import get_cancellation_manager
+
+    kb = collection()
+    app = AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+    headers = {"Idempotency-Key": "release"}
+    async with client(app) as api:
+        read = MagicMock(side_effect=RuntimeError("read failed"))
+        with monkeypatch.context() as failure:
+            failure.setattr(db, "get_run", read)
+            assert (await api.post("/knowledge/refresh", headers=headers)).status_code == 503
+        kb.arefresh.assert_not_called()
+        run_id = read.call_args.kwargs["run_id"]
+        assert run_id not in get_cancellation_manager().get_active_runs()
+        assert db.get_run(run_id) is None
+
+        retry = await api.post("/knowledge/refresh", headers=headers)
+        assert retry.status_code == 202
+        result = await wait(api, "/knowledge/refresh/" + retry.json()["run_id"])
+        assert result["status"] == "COMPLETED"
+        kb.arefresh.assert_awaited_once()
+
+
 def account(db, name, key, scopes=None):
     token, digest, prefix = generate_token()
     db.create_service_account(
