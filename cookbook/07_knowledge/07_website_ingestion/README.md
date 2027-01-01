@@ -44,7 +44,34 @@ curl -s http://localhost:7777/teams/superagent/runs \
   -F 'stream=false'
 ```
 
-Then try “Which documentation pages are indexed?” or “Refresh the page about human approval.” Super Agent can use `list_content` to see each page's `refresh_url` and `last_error`, then call `ingest_url` with that URL and `max_pages=1`.
+Ask “Which documentation pages are indexed?” Then try “Refresh the page about human approval.” Super Agent starts a background workflow and returns a run ID. You can continue chatting. Ask “How far along is it?” to see the latest progress on SQLite or PostgreSQL, or “Stop the refresh” to cancel. Pages already saved stay indexed. Ask for the final result to see any failed pages.
+
+## Manage multiple knowledge bases
+
+Run `uvicorn 08_multiple_knowledge_bases:app --port 7777` in place of the single-collection server. Ask “Which knowledge bases are available?” Then ask “Load three pages from https://www.agno.com into Website. Leave Product Docs alone.” Super Agent can manage both collections. The Knowledge Agent continues to search Product Docs alone.
+
+Each conversation can have one knowledge job running at a time across all collections. Wait for it to finish or stop it before starting another in the same conversation.
+
+`OSManager(manage_knowledge=True)` enables management for all eligible local collections discovered by AgentOS. It defaults to False. The tools operate on shared content. Deletion requires confirmation. File and text uploads are disabled. With authorization enabled, grant operators `knowledge:read`, `knowledge:write` and `workflows:manage-knowledge:run` as needed, plus `knowledge:delete` only for operators allowed to delete. The workflow uses AgentOS background execution. Configure a durable queue for deployments that need persisted jobs.
+
+Keep the same collection names and catalog configuration on the server and workers. If a deployment changes a managed site's URL or namespace before a Super Agent refresh starts, the worker refuses the old request. List the collections again before retrying.
+
+Turning off `manage_knowledge` and calling `resync(app)` withdraws the tools and blocks new submissions. A worker that picks up a queued job while management is disabled marks it failed. You can still check or stop a job that was already running.
+
+## Give Super Agent search only
+
+If you used `OSManager(knowledge=...)` for read-only search, give Super Agent just the search tool. The shared collection needs a catalog and vector database. Leave `manage_knowledge` off.
+
+```python
+from agno.os import OSManager
+from agno.tools.knowledge import KnowledgeManagementTools
+from knowledge import knowledge
+
+search = KnowledgeManagementTools(knowledge=knowledge, include_tools=["search_knowledge_content"])
+manager = OSManager(model="openai:gpt-5.6-luna", tools=[search])
+```
+
+To let Super Agent manage shared collections, register them on `AgentOS` and use `OSManager(manage_knowledge=True)` as in [server.py](server.py). Management includes search, so omit the separate search tool.
 
 ## Try one example at a time
 
@@ -70,7 +97,7 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 - With a model, Agno asks for a selection when the site exceeds the budget or you supply a goal. The model sees instructions and metadata for up to 160 candidates. A focused selection can return fewer pages than the budget. If the model finds no matches, you get a warning and no pages are embedded. Check `warnings` for invalid selections and ranking fallbacks.
 - The default OpenAI client retries a transient error once. If you set `max_embedding_retries` on Knowledge, that policy handles retries instead. An exhausted rate limit or authentication failure stops further embedding. The report includes remaining pages without creating failed catalog entries for pages that never reached the embedder.
 - The configured embedder receives selected new or changed chunks. The default uses OpenAI. A page can produce multiple chunks. Pages over 64,000 characters or 32 chunks fail individually.
-- `KnowledgeManagementTools(knowledge=knowledge)` uses local selection by default. Pass `model` to enable model selection. The toolkit shares `max_pages` across ingestion calls for each collection in a run. Check `remaining_pages` with `list_knowledge_bases`.
+- For an operator agent outside Super Agent, use `KnowledgeManagementTools(knowledge=knowledge)`. It selects pages locally by default. Pass `model` to enable model selection or use `discover_pages` and `ingest_pages` to select pages explicitly. Ingestion calls share `max_pages` (default 25) per collection per run. Check `remaining_pages` with `list_knowledge_bases`.
 
 ### Using an OpenAI-compatible gateway
 
@@ -84,7 +111,7 @@ The default fetcher connects directly to public HTTP(S) sites on standard ports.
 
 Pass URLs from `discover()` to `ingest(urls=...)` on the same Knowledge instance with the same `user_id`. The instance remembers up to 1,000 recent Markdown and rendered URL pairs across owners. These hints are local to one worker and disappear on restart. Once a page is indexed, `refresh()` uses the source saved in the catalog.
 
-External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()` from `agno.knowledge.reader.page_fetcher` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
+External extraction is optional. Configuring `fetcher=ParallelPageFetcher()` on Knowledge with the import from `agno.knowledge.fetcher.parallel` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
 
 If one page fails to download, retry its URL from `report.failed` with `max_pages=1`. Agno keeps the original download URL and citation.
 
@@ -96,7 +123,7 @@ SQLite with LanceDB and PostgreSQL with PgVector support replacing a page's vect
 
 Other stores can add and skip unchanged pages. Agno refuses to replace a changed page, including a change to its citation URL alone, unless the store supports safe replacement. LightRAG does not support this API.
 
-You can also use the AgentOS `POST /knowledge/content/{content_id}/refresh` endpoint. It fetches the recorded page directly from its original host and preserves its owner. HTTP 202 acknowledges the request. During refresh the last published version stays available. Check the status endpoint’s `status_message` for the most recent error. Pages loaded through `Knowledge(fetcher=...)` follow the current collection settings, even if you change or remove the fetcher. For a per-call `page_fetcher` override, call `ingest()` again with the original fetcher. Automatic refresh leaves those pages intact. Refreshing a page preserves its edited name, description and metadata.
+You can also use the AgentOS `POST /knowledge/content/{content_id}/refresh` endpoint. It fetches the recorded page directly from its original host and preserves its owner. HTTP 202 acknowledges the request. During refresh the last published version stays available. Check the status endpoint’s `status_message` for the most recent error. AgentOS checks the collection's current `allowed_hosts`. Pages loaded through `Knowledge(fetcher=...)` follow the current collection settings, even if you change or remove the fetcher. For a per-call `page_fetcher` override, call `ingest()` again with the original fetcher. Automatic refresh leaves those pages intact. Refreshing a page preserves its edited name, description and metadata.
 
 Ingestion never prunes other pages. For a complete synchronized Markdown site with managed PostgreSQL storage, see [DocsKnowledge](../06_docs_knowledge/README.md).
 

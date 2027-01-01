@@ -1,7 +1,6 @@
 """Serve the Knowledge Agent and give Super Agent access to ingestion."""
 
 from agno.os import AgentOS, OSManager
-from agno.tools.knowledge import KnowledgeManagementTools
 from knowledge import db, knowledge
 from knowledge_agent import knowledge_agent
 
@@ -12,12 +11,8 @@ agent_os = AgentOS(
     tracing=True,
     name="My Agent Platform",
     agents=[knowledge_agent],
-    manager=OSManager(
-        model=model,
-        tools=[
-            KnowledgeManagementTools(knowledge=knowledge, model=model, max_pages=25)
-        ],
-    ),
+    knowledge=[knowledge],
+    manager=OSManager(model=model, manage_knowledge=True),
 )
 
 app = agent_os.get_app()
