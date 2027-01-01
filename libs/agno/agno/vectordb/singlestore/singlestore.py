@@ -666,16 +666,44 @@ class SingleStore(VectorDb):
         """
         Delete documents by metadata.
         """
-        from sqlalchemy import delete
+        if not metadata:
+            return False
+
+        from sqlalchemy import delete, select
 
         try:
             with self.Session.begin() as sess:
-                # Convert metadata to JSON string for comparison
-                metadata_json = json.dumps(metadata, sort_keys=True)
-                stmt = delete(self.table).where(self.table.c.meta_data == metadata_json)
-                result = sess.execute(stmt)  # type: ignore
-                log_info(f"Deleted {result.rowcount} records with metadata {metadata} from table '{self.table.name}'.")  # type: ignore
-                return result.rowcount > 0  # type: ignore
+                rows = sess.execute(select(self.table.c.id, self.table.c.meta_data)).fetchall()
+                matching_ids: List[Any] = []
+                for row in rows:
+                    raw_meta = row.meta_data
+                    if isinstance(raw_meta, str):
+                        try:
+                            row_meta = json.loads(raw_meta)
+                        except (ValueError, TypeError):
+                            continue
+                    elif isinstance(raw_meta, dict):
+                        row_meta = raw_meta
+                    else:
+                        continue
+                    if not isinstance(row_meta, dict):
+                        continue
+                    if all(k in row_meta and row_meta[k] == v for k, v in metadata.items()):
+                        matching_ids.append(row.id)
+
+                if not matching_ids:
+                    log_info(f"Deleted 0 records with metadata {metadata} from table '{self.table.name}'.")
+                    return False
+
+                total_deleted = 0
+                chunk_size = 500
+                for start in range(0, len(matching_ids), chunk_size):
+                    chunk = matching_ids[start : start + chunk_size]
+                    stmt = delete(self.table).where(self.table.c.id.in_(chunk))
+                    result = sess.execute(stmt)  # type: ignore
+                    total_deleted += result.rowcount or 0  # type: ignore
+                log_info(f"Deleted {total_deleted} records with metadata {metadata} from table '{self.table.name}'.")
+                return total_deleted > 0
         except Exception as e:
             log_error(f"Error deleting documents with metadata {metadata}: {str(e)}")
             return False
