@@ -153,6 +153,7 @@ request and blocks direct access to the application.
 public_surface = PublicSurface(
     agents=[docs_agent],
     mcp=True,
+    # This example uses Render's header. Use the header your proxy sets or overwrites.
     client_ip_header="True-Client-IP",
 )
 ```
@@ -336,7 +337,7 @@ Visitors can use the selected Agent and native MCP. Sessions and configuration s
 
 For custom functions such as this example's MCP tools, use `MCPConfig(tools=[...], stateless=True)`. Both default and lifecycle tools are disabled by default, including when exposing agents, teams or workflows. Keep these defaults: the public surface does not allow the built-in `continue_run` and `cancel_run` tools.
 
-Public chat defaults to 10 requests/client/minute, 50 globally/minute, 80/client/day and 3,000 globally/day. Cancel and MCP use separate shared buckets. Default identity ignores arbitrary forwarded headers; customize `PublicSurface.client_id` only for an edge-overwritten trusted header. Request bodies, output, duration and concurrency are bounded; uploads are disabled here. CORS includes admission failures and readiness checks table preparation.
+Public chat defaults to 10 requests/client/minute, 50 globally/minute, 80/client/day and 3,000 globally/day. Cancel and MCP use separate shared buckets. For deployments behind a trusted proxy, see [Client identity behind a reverse proxy](#client-identity-behind-a-reverse-proxy). Request bodies, output, duration and concurrency are bounded; uploads are disabled here. CORS includes admission failures and readiness checks table preparation.
 
 Successful non-SSE responses are buffered up to `PublicSurface.max_output_bytes` (1 MiB by default) before sending headers. Overflow returns a complete `503` JSON response with `error.code="output_limit"`. The limit applies to the entire serialized response, including any attached input or run metadata, not just the model's answer. Accepted response headers and body are preserved; SSE retains its existing streaming behavior.
 

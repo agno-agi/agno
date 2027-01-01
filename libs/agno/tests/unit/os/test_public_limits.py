@@ -90,7 +90,8 @@ async def test_default_identity_uses_only_the_peer(host, expected):
 async def test_only_the_configured_header_supplies_the_rate_limit_identity(values, expected):
     app = _identity_app(client_ip_header="True-Client-IP")
     headers = [(b"x-forwarded-for", b"9.9.9.9"), (b"x-real-ip", b"1.1.1.1")]
-    await invoke(app, headers=headers + [(b"true-client-ip", value) for value in values])
+    # A globally routable proxy would pass IP validation if we fell back to the peer.
+    await invoke(app, headers=headers + [(b"true-client-ip", value) for value in values], client_host="8.8.4.4")
     app.surface.limiter.aconsume.assert_awaited_once_with("run", client_id=expected)
 
 
