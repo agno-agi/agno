@@ -723,7 +723,11 @@ class PageCoordinator:
             )
         )
         metadata = row.metadata or {}
-        metadata["_agno"] = {**metadata.get("_agno", {}), "namespace": self.namespace, "source_url": source.url}
+        internal = metadata.get("_agno", {})
+        # Keep the last published source when a new download fails.
+        if source.section is None or status == "completed" or "page" not in internal:
+            internal.update(source.metadata())
+        metadata["_agno"] = {**internal, "namespace": self.namespace}
         row.metadata = metadata
         row.status = status
         row.status_message = "page_sync_failed" if status == "failed" else None
@@ -761,8 +765,8 @@ class PageCoordinator:
         pending: Any = deque()
         remaining = iter(pages.values())
 
-        def fetch(page: SourcePage) -> str:
-            content = source.fetch(page.url, min(source.max_page_bytes, self.fs.max_file_bytes))
+        def fetch(page: SourcePage) -> tuple[SourcePage, str]:
+            page, content = source.fetch_page(page, min(source.max_page_bytes, self.fs.max_file_bytes))
             if transform is not None:
                 content = transform(content, path=page.path)
             budget.remaining()
@@ -771,7 +775,7 @@ class PageCoordinator:
             content = content.replace("\r\n", "\n").replace("\r", "\n")
             if len(content.encode("utf-8")) > min(source.max_page_bytes, self.fs.max_file_bytes):
                 raise ValueError("page_size_limit")
-            return content
+            return page, content
 
         def submit() -> None:
             page = next(remaining, None)
@@ -784,7 +788,8 @@ class PageCoordinator:
             while pending:
                 page, future = pending.popleft()
                 try:
-                    content, error = future.result(timeout=budget.remaining()), None
+                    page, content = future.result(timeout=budget.remaining())
+                    error = None
                 except Exception as exc:
                     content, error = None, exc
                 yield page, content, error
@@ -901,6 +906,8 @@ class PageCoordinator:
             documents = PageMarkdownChunking().chunk(
                 Document(id=self._page_id(source.path), name=source.path, content=content)
             )
+            if not documents and getattr(self.knowledge, "_page_source", None):
+                raise ValueError("empty_page")
             if len(documents) > 2000:
                 raise ValueError("page_chunk_limit")
             records = []
@@ -996,7 +1003,7 @@ class PageCoordinator:
                 **old,
                 "_agno": {
                     **old.get("_agno", {}),
-                    "source_url": source.url,
+                    **source.metadata(),
                     "page": page.model_dump(),
                     "publication_id": publication_id,
                 },
@@ -1572,7 +1579,8 @@ class PageCoordinator:
                     # Keep the bound URL verbatim when adopting an index with an explicit default port.
                     if bound is not None and url == self.index_url:
                         url = bound
-                    candidate = PageSource(
+                    source_type = getattr(self.knowledge, "_page_source", PageSource)
+                    candidate: PageSource = source_type(
                         url, public_url, budget, local_origin=getattr(self.knowledge, "_local_origin", None)
                     )
                     self._check_source(candidate.url)
@@ -1586,8 +1594,20 @@ class PageCoordinator:
                         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
                         self._check_catalog_owner(conn)
                     source = candidate
+                    if source.use_published_pages:
+                        for row in self._rows(conn, limit=20_001, include_content=False):
+                            metadata = row.metadata["_agno"]
+                            previous = metadata["page"]
+                            source.published[previous["path"]] = SourcePage(
+                                previous["path"],
+                                metadata["source_url"],
+                                previous["title"],
+                                previous["url"],
+                                markdown_urls=tuple(metadata.get("markdown_urls", ())),
+                                rendered_url=metadata.get("rendered_url"),
+                            )
                     self._source_attempt(conn, source, "processing")
-                log_debug(f"Discovering documentation pages: namespace={self.namespace}")
+                log_debug(f"Discovering pages: namespace={self.namespace}")
                 pages = source.discover()
                 discovered = len(pages)
                 if not source.complete:
@@ -1638,12 +1658,8 @@ class PageCoordinator:
                                 )
                             )
                         except PageMoved as moved:
-                            # An alias of another page or an off-site link: not a page of this
-                            # source, so it is skipped rather than failed and never stored.
                             skipped_paths.append(page.path)
-                            log_info(
-                                f"Page skipped: {page.path} redirects to {moved.target} (not a page of this source)"
-                            )
+                            log_info(f"Page skipped: {page.path} ({moved.target})")
                         except Exception as exc:
                             log_warning(f"Page sync failed for {page.path} ({_failure(exc)})")
                             if conn.invalidated or conn.closed or self._pending_publication is not None:
@@ -1668,6 +1684,9 @@ class PageCoordinator:
                                 f"updated={updated}, failed={failed}"
                             )
                         progress("publishing", path=page.path)
+                # A redirect loop can skip both the alias and its supposed replacement.
+                if not source.replacement_paths.isdisjoint(skipped_paths):
+                    errors.append("unpublished_replacement")
                 if source.complete and not errors and not failed and not unknown:
                     progress("pruning")
                     with conn.begin():
@@ -1678,7 +1697,7 @@ class PageCoordinator:
                     skipped = set(skipped_paths)
                     for path in paths:
                         # Skipped aliases are pruned too: an older sync may have stored them.
-                        if path in pages and path not in skipped:
+                        if path in source.retained_paths or (path in pages and path not in skipped):
                             continue
                         pending_delete = False
                         try:
