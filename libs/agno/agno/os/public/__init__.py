@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from weakref import ReferenceType, ref
 
 from agno.os._public_context import NotPublicRequestError, _request_limiter
 from agno.os.public._limits import Admission, PublicLimiter, RateLimit
@@ -94,6 +95,8 @@ class PublicSurface:
     max_output_bytes: int = 1024 * 1024
     max_active_runs: int = 8
     _limiter: Optional[PublicLimiter] = field(default=None, init=False, repr=False)
+    _bound_to: Optional[ReferenceType] = field(default=None, init=False, repr=False, compare=False)
+    _inferred_namespace: Optional[str] = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def limiter(self) -> PublicLimiter:
@@ -101,7 +104,7 @@ class PublicSurface:
             raise ValueError("PublicSurface limiter is not prepared")
         return self._limiter
 
-    def _bind(self, agent_os: Any) -> None:
+    def _bind(self, agent_os: Any) -> PublicSurface:
         from agno.agent import Agent
         from agno.db.postgres import PostgresDb
         from agno.team import Team
@@ -109,6 +112,11 @@ class PublicSurface:
 
         if not isinstance(agent_os.db, PostgresDb):
             raise ValueError("PublicSurface requires a synchronous PostgreSQL AgentOS db")
+        # A second app needs its own database pool and must resolve its own fallback.
+        if self._bound_to is not None and self._bound_to() is not agent_os:
+            override = None if self.namespace == self._inferred_namespace else self.namespace
+            return replace(self, namespace=override)._bind(agent_os)
+
         namespace = self.namespace if self.namespace is not None else agent_os._explicit_id
         if namespace is None:
             namespace = "default"
@@ -119,7 +127,6 @@ class PublicSurface:
             )
         if min(self.max_body_bytes, self.max_run_seconds, self.max_output_bytes, self.max_active_runs) <= 0:
             raise ValueError("PublicSurface request bounds must be positive")
-        self.namespace = namespace
         for field_name, kind in (("agents", Agent), ("workflows", Workflow), ("teams", Team)):
             registered = getattr(agent_os, field_name)
             selected: List[Any] = []
@@ -154,6 +161,10 @@ class PublicSurface:
                 )
         if self._limiter is None:
             self._limiter = PublicLimiter(agent_os.db.db_engine, namespace, self.limits)
+        if self.namespace is None:
+            self._inferred_namespace = self.namespace = namespace
+        self._bound_to = ref(agent_os)
+        return self
 
 
 __all__ = [

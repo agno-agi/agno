@@ -49,6 +49,40 @@ def test_invalid_public_rate_limit_namespace(db, os_id, namespace):
         agent_os.get_app()
 
 
+@pytest.mark.parametrize("namespace", [None, "default", "shared"])
+def test_reused_surface_resolves_namespace_per_app(db, namespace):
+    surface = PublicSurface(namespace=namespace)
+    first = AgentOS(db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    second = AgentOS(id="second", db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    first.get_app()
+    first_limiter = first.public._limiter
+    second.get_app()
+    first.get_app()
+
+    assert first.public._limiter is first_limiter
+    assert first_limiter.namespace == (namespace or "default")
+    assert second.public._limiter is not first_limiter
+    assert second.public._limiter.namespace == (namespace or "second")
+
+
+def test_reused_surface_validates_a_new_override(db):
+    surface = PublicSurface()
+    first = AgentOS(db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    first.get_app()
+    surface.namespace = ""
+    second = AgentOS(id="second", db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    with pytest.raises(ValueError, match="namespace"):
+        second.get_app()
+
+
+def test_failed_bind_does_not_set_a_namespace(db):
+    surface = PublicSurface(mcp=True)
+    agent_os = AgentOS(db=db, public=surface, auto_provision_dbs=False, telemetry=False)
+    with pytest.raises(ValueError, match="Public MCP"):
+        agent_os.get_app()
+    assert surface.namespace is None
+
+
 def test_object_selection_identity(db):
     visible = Agent(id="visible")
     surface = PublicSurface(agents=[visible, visible])
