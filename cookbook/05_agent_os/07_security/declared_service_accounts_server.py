@@ -42,7 +42,7 @@ def build_agent_os() -> AgentOS:
         from agno.db.postgres import PostgresDb
 
         db = PostgresDb(db_url=url)
-        public = PublicSurface(namespace="docs-demo", agents=[docs])
+        public = PublicSurface(agents=[docs])
     else:
         Path("tmp").mkdir(exist_ok=True)
         db = SqliteDb(db_file="tmp/docs-sync-demo.db")
