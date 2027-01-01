@@ -49,7 +49,7 @@ agent_os = AgentOS(
     agents=[secured_agent],
     cors_allowed_origins=[ALLOWED_ORIGIN],
     settings=AgentOSSettings(os_security_key=SECURITY_KEY),
-    docs_enabled=RUNTIME_ENV == "dev",
+    api_docs_enabled=RUNTIME_ENV == "dev",
 )
 app = agent_os.get_app()
 

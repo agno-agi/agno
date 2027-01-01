@@ -33,7 +33,7 @@ class Limiter:
 
 @asynccontextmanager
 async def client(
-    *, host="mcp.example.com", mounted=False, origin_regex=None, enforce_origins=False, docs_enabled=None, **options
+    *, host="mcp.example.com", mounted=False, origin_regex=None, enforce_origins=False, api_docs_enabled=None, **options
 ):
     surface = PublicSurface(mcp=True, enforce_browser_origins=enforce_origins)
     limiter = Limiter()
@@ -46,7 +46,7 @@ async def client(
         authorization=True,
         authorization_config=AuthorizationConfig(verification_keys=[KEY], algorithm="HS256"),
         public=surface,
-        docs_enabled=docs_enabled,
+        api_docs_enabled=api_docs_enabled,
         mcp=MCPConfig(tools=[echo], default_tools=False, stateless=True, root_host="mcp.example.com", **options),
         auto_provision_dbs=False,
         telemetry=False,
@@ -69,7 +69,7 @@ def result(response):
 
 
 async def test_disabled_docs_keep_public_mcp_and_protected_api():
-    async with client(docs_enabled=False) as (http, limiter):
+    async with client(api_docs_enabled=False) as (http, limiter):
         token = create_dev_token("operator", secret=KEY, scopes=["agent_os:admin"])
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert (await http.get(path)).status_code == 401

@@ -46,7 +46,7 @@ async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
         queue=config,
         evals=[suite],
         manager=OSManager(model=ScriptedModel(), access_docs=False),
-        docs_enabled=False,
+        api_docs_enabled=False,
         telemetry=False,
     )
     app = server.get_app()
