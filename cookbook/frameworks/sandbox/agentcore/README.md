@@ -9,7 +9,7 @@ These steps create AWS resources and billable compute. You need an AWS profile t
 1. Install the extra and sign in:
 
    ```bash
-   pip install "agno[agentcore-sandbox]"
+   pip install "agno[agentcore]"
    export AWS_PROFILE=... AWS_REGION=us-east-1
    ```
 
@@ -74,7 +74,7 @@ export AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:...:runtime/agno_sandbox-
 .venv/bin/python cookbook/frameworks/sandbox/agentcore/agentcore_setup.py teardown --name agno-sandbox
 ```
 
-These create AWS resources and billable compute. Install `agno[agentcore-sandbox]`. `agentcore_setup.py` builds the ARM64 image from the same `Dockerfile` that Docker uses, pushes it to a new ECR repository, creates an execution role that may call Claude models on Bedrock, and creates a PUBLIC runtime without session storage. It prints the runtime ARN and the runtime's `maxLifetime`; keep `AgentCoreSandbox(lifetime=...)` at or below it, or AgentCore ends the microVM first. Code in the sandbox can use the execution role, so it can call any model the role allows. Without permission to create ECR repositories or IAM roles, pass ones an administrator created with `--repository` and `--role-arn`, and add `--skip-build` with `--tag` to deploy an image already pushed. Teardown with the same flags leaves them in place.
+These create AWS resources and billable compute. Install `agno[agentcore]`. `agentcore_setup.py` builds the ARM64 image from the same `Dockerfile` that Docker uses, pushes it to a new ECR repository, creates an execution role that may call Claude models on Bedrock, and creates a PUBLIC runtime without session storage. It prints the runtime ARN and the runtime's `maxLifetime`; keep `AgentCoreSandbox(lifetime=...)` at or below it, or AgentCore ends the microVM first. Code in the sandbox can use the execution role, so it can call any model the role allows. Without permission to create ECR repositories or IAM roles, pass ones an administrator created with `--repository` and `--role-arn`, and add `--skip-build` with `--tag` to deploy an image already pushed. Teardown with the same flags leaves them in place.
 
 The image's entrypoint is the AgentCore server, since AgentCore cannot override it. `DockerSandbox` sets the user, entrypoint and working directory at create, so the same image works there.
 

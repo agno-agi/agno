@@ -146,7 +146,7 @@ class AgentCoreSandbox(Sandbox):
             import boto3
             from botocore.config import Config
         except ImportError as error:
-            raise ImportError("Install agno[agentcore-sandbox] to use AgentCore sandboxes") from error
+            raise ImportError("Install agno[agentcore] to use AgentCore sandboxes") from error
         parts = runtime_arn.split(":")
         if len(parts) != 6 or parts[2] != "bedrock-agentcore" or not parts[5].startswith("runtime/"):
             raise ValueError("AgentCore runtime ARN must look like arn:aws:bedrock-agentcore:REGION:ACCOUNT:runtime/ID")
