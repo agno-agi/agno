@@ -1018,7 +1018,7 @@ class TestRefreshByPathRoute:
         content_hash = "stable-hash"
         content_id = generate_id(content_hash)
         knowledge = _mock_router_knowledge()
-        knowledge._build_content_hash = MagicMock(return_value=content_hash)
+        knowledge._ainsert_hash = AsyncMock(return_value=content_hash)
         existing = _content(
             content_id,
             "product-docs",
@@ -1051,7 +1051,7 @@ class TestRefreshByPathRoute:
     def test_refresh_unmatchable_path_row_returns_400(self):
         # The stored id cannot be reproduced from the row's fields -> explicit 400, no task
         knowledge = _mock_router_knowledge()
-        knowledge._build_content_hash = MagicMock(return_value="different-hash")
+        knowledge._ainsert_hash = AsyncMock(return_value="different-hash")
         existing = _content(
             "path-id-that-wont-match",
             "product-docs",
@@ -1179,6 +1179,7 @@ def test_budget_charges_only_selected_pages_and_clamps_the_next_request():
     assert not json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
     assert json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
     assert not json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
+    assert "remaining budget of 1" in tools.ingest_pages(ctx, [PAGE_A, PAGE_B])
     assert json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
     assert kb.ingest.call_args.kwargs["max_pages"] == 1
     assert "budget" in tools.ingest_pages(ctx, [PAGE_A])
@@ -1254,3 +1255,16 @@ def test_inventory_shows_each_collections_remaining_page_budget():
     assert json.loads(tools.ingest_pages(ctx, [PAGE_A], bases[0]["id"]))["ok"]
     bases = json.loads(tools.list_knowledge_bases(ctx))["knowledge_bases"]
     assert [b["remaining_pages"] for b in bases] == [4, 5]
+
+
+def test_inventory_shows_budget_when_only_ingest_url_is_enabled():
+    from agno.knowledge import IngestionReport
+
+    kb, _ = _make_kb()
+    tools = KnowledgeManagementTools(kb, max_pages=3, exclude_tools=["ingest_pages"])
+    ctx = _ctx()
+    kb.ingest = MagicMock(return_value=IngestionReport(selected=[PAGE_A], indexed=[PAGE_A]))
+    assert json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
+    base = json.loads(tools.list_knowledge_bases(ctx))["knowledge_bases"][0]
+    assert "ingest_url" in base["capabilities"] and "ingest_pages" not in base["capabilities"]
+    assert (base["max_pages"], base["remaining_pages"]) == (3, 2)

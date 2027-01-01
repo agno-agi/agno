@@ -412,5 +412,72 @@ async def test_python_updates_toolkit_text_and_folder_without_stale_vectors(tmp_
     assert {row.id for row in await kb._owned_contents(owner)} == initial
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [None, "alice"])
+async def test_sdk_upgrade_preserves_uploads_and_folder_refresh(tmp_path, owner):
+    import hashlib
+
+    pytest.importorskip("lancedb")
+    from agno.db.sqlite import SqliteDb
+    from agno.run import RunContext
+    from agno.vectordb.lancedb import LanceDb
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    vector = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=LocalEmbedder(dimensions=3))
+    kb = Knowledge(name="Docs", db=db, vector_db=vector)
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    guide = folder / "guide.txt"
+    guide.write_text("old guide")
+    path = tmp_path / "standalone.txt"
+    path.write_text("old file")
+
+    # Seed the catalog with the SDK's original hashes, independent of the current implementation.
+    def sdk_hash(content, **kwargs):
+        parts = [hashlib.sha256(owner.encode()).hexdigest()[:16]] if owner else []
+        if content.name:
+            parts.append(content.name)
+        parts.append(content.path or "Text")
+        return hashlib.sha256(":".join(parts).encode()).hexdigest()
+
+    with patch.object(kb, "_build_content_hash", sdk_hash):
+        kb.insert(name="intro", text_content="old intro", user_id=owner)
+        kb.insert(path=str(path), user_id=owner)
+        kb.insert(path=str(folder), user_id=owner)
+    original = {r.name: r.id for r in kb.get_content(user_id=owner)[0]}
+    assert len(original) == 4
+
+    kb = Knowledge(name="Docs", db=db, vector_db=vector)
+    guide.write_text("current guide")
+    path.write_text("current file")
+    if owner is None:
+        agent = Agent(knowledge=kb, db=db, telemetry=False)
+        with TestClient(AgentOS(db=db, agents=[agent], telemetry=False).get_app()) as client:
+            response = client.post(f"/knowledge/content/{original['notes']}/refresh")
+            assert response.status_code == 202, response.text
+        assert {r.id for r in kb.get_content()[0]} == set(original.values())
+        assert "current guide" in {d.content.strip() for d in kb.search("guide")}
+        kb.insert(name="intro", text_content="current intro")
+        kb.insert(path=str(path))
+        kb.insert(path=str(folder))
+    else:
+        ctx = RunContext(run_id="r", session_id="s", user_id=owner)
+        tools = KnowledgeManagementTools(kb, ingest_text=True, ingest_path=True, scope="user")
+        assert json.loads(await tools.aingest_text(ctx, "intro", "current intro"))["id"] == original["intro"]
+        assert json.loads(await tools.aingest_path(ctx, str(path)))["site_id"] == original[path.name]
+        assert json.loads(await tools.aingest_path(ctx, str(folder)))["site_id"] == original["notes"]
+    assert {row.id for row in kb.get_content(user_id=owner)[0]} == set(original.values())
+    assert {doc.content.strip() for doc in kb.search("guide", max_results=10, user_id=owner)} == {
+        "current guide",
+        "current intro",
+        "current file",
+    }
+    other = Knowledge(name="Other", db=db, vector_db=vector)
+    other.insert(name="intro", text_content="different intro", user_id=owner)
+    other.insert(path=str(folder), user_id=owner)
+    assert set(original.values()).isdisjoint(row.id for row in other.get_content(user_id=owner)[0])
+    assert {row.id for row in kb.get_content(user_id=owner)[0]} == set(original.values())
+
+
 if __name__ == "__main__":
     _run(*sys.argv[1:])

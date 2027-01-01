@@ -287,6 +287,9 @@ class KnowledgeManagementTools(Toolkit):
         key = _knowledge_id(kb)
         total = budgets.get(key, 0) + delta
         if total > self.max_pages:
+            remaining = self.max_pages - budgets.get(key, 0)
+            if remaining > 0:
+                raise _ToolInputError(f"Requested {delta} pages with a remaining budget of {remaining}")
             raise _ToolInputError("Ingestion budget for this run exhausted")
         budgets[key] = total
 
@@ -357,7 +360,7 @@ class KnowledgeManagementTools(Toolkit):
                 bases = []
                 for key, kb in self._inventory().items():
                     capabilities = self._capabilities(kb)
-                    limit = self.max_pages if "ingest_pages" in capabilities else 0
+                    limit = self.max_pages if "ingest_url" in capabilities or "ingest_pages" in capabilities else 0
                     bases.append(
                         dict(
                             id=key,
@@ -502,7 +505,7 @@ class KnowledgeManagementTools(Toolkit):
             else:
                 return _error("Unsupported operation")
 
-            ident = generate_id(kb._build_content_hash(content))
+            ident = generate_id(await kb._ainsert_hash(content))
             existing = await kb._acatalog_row(ident, user_id=owner)
             if existing and not await _can_remove(kb, existing, owner):
                 return _error("Cannot update this content because its catalog references conflict")
