@@ -633,6 +633,7 @@ module = [
   "fastmcp_tasks.*",
   "filetype.*",
   "firecrawl.*",
+  "funasr.*",
   "github.*",
   "gitlab.*",
   "google.*",

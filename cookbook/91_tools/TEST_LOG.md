@@ -1,5 +1,13 @@
 # Test Log
 
+### funasr_tools.py
+
+**Status:** PASS (local CPU transcription)
+
+**Description:** Ran the example on 2026-12-31 with a Mandarin WAV file whose path contains spaces and Chinese characters. Used Python 3.12, FunASR 1.5.0 and cached SenseVoiceSmall and FSMN-VAD weights with external network access disabled.
+
+**Result:** The local command printed “欢迎大家来体验达摩院推出的语音识别模型。” without an API key. The optional agent example exposed a zero-argument tool bound to the selected recording. Tested that tool locally without calling a hosted language model.
+
 ### tool_progress.py
 
 **Status:** PASS
