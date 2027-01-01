@@ -120,10 +120,13 @@ in your application.
 
 ## Client identity behind a reverse proxy
 
-By default, `PublicSurface` uses `request.client.host` for rate limits and
-ignores forwarding headers. If a trusted proxy sets or overwrites a header
-with the client's IP on every request and blocks direct access to the
-application, you can name that header explicitly.
+By default, `PublicSurface` uses the address the ASGI server supplies in
+`request.client.host`. The server may already have applied forwarding
+headers, so check which proxies it trusts.
+
+To use a specific header for rate limits, set `client_ip_header`. Only do
+this behind a trusted proxy that sets or overwrites the header on every
+request and blocks direct access to the application.
 
 ```python
 public_surface = PublicSurface(
@@ -133,11 +136,16 @@ public_surface = PublicSurface(
 )
 ```
 
-Only that header is read. It must contain one global IP address. Missing,
+Only the named header supplies the identity. It must appear once and
+contain one global IP address. Header names are case-insensitive. Missing,
 duplicate, malformed or non-global values and forwarding chains all share
 the `"unknown"` quota. There is no fallback to the proxy address.
 Both paths count IPv4-mapped IPv6 as IPv4 and group other IPv6 addresses
-by /64. For custom identities, use `client_id` instead of `client_ip_header`.
+by /64.
+
+If your `client_id` callback only reads a proxy IP header, replace it with
+`client_ip_header` and keep your existing rate-limit namespace. For custom
+identities, keep the callback. Configuring both raises `ValueError`.
 
 ## Run a private workflow from a deployment hook
 

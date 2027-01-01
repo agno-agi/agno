@@ -94,6 +94,19 @@ async def test_only_the_configured_header_supplies_the_rate_limit_identity(value
     app.surface.limiter.aconsume.assert_awaited_once_with("run", client_id=expected)
 
 
+@pytest.mark.parametrize(
+    "headers, expected",
+    [
+        ([(b"X-Visitor-IP", b"8.8.8.8")], "8.8.8.8"),
+        ([(b"x-visitor-ip", b"8.8.8.8"), (b"X-Visitor-IP", b"1.1.1.1")], "unknown"),
+    ],
+)
+async def test_client_ip_header_counts_all_case_variants(headers, expected):
+    app = _identity_app(client_ip_header="X-Visitor-Ip")
+    await invoke(app, headers=headers)
+    app.surface.limiter.aconsume.assert_awaited_once_with("run", client_id=expected)
+
+
 async def test_custom_identity_accepts_non_ip_values():
     async def identify(request):
         return request.headers["x-account"]

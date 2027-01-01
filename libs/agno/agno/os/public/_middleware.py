@@ -112,10 +112,12 @@ class PublicMiddleware:
             return result or "unknown"
         header = getattr(self.surface, "client_ip_header", None)
         if header is not None:
-            values = request.headers.getlist(header)
+            # ASGI may preserve header casing. Count every occurrence before trusting a value.
+            key = header.lower().encode("ascii")
+            values = [value for name, value in request.headers.raw if name.lower() == key]
             if len(values) != 1:
                 return "unknown"
-            return _ip_identity(values[0].strip(" \t"), require_global=True)
+            return _ip_identity(values[0].decode("latin-1").strip(" \t"), require_global=True)
         return _ip_identity(request.client.host if request.client else "")
 
     async def _body(self, receive: Any, maximum: int, seconds: float) -> bytes:
