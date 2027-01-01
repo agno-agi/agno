@@ -3846,7 +3846,7 @@ async def test_compact_context_retains_sections_across_republication(docs_site, 
     docs, site = docs_site
     assert docs.refresh().updated == 2
     docs.search_result_format = SearchResultFormat(score_field="confidence", score_precision=3)
-    context = docs.context()
+    context = docs.context(expand_pages=True)
     search = docs.search_tool()
     saved = (await search.ainvoke(query=" Agent  ", alternatives=["agent"])).structured_content
     hit = saved["results"][0]
@@ -4194,7 +4194,12 @@ async def test_website_refresh_search_context_and_read(website_site):
     assert rest["next_offset"] is None
     assert website.read_page("/pricing").url == website.url + "/pricing"
 
-    context = website.context(include_previous_query=True)
+    default = website.context()
+    excerpts = default(RunInput(input_content=query))
+    assert 'path="/start.md" coverage="excerpts"' in excerpts
+    assert excerpts == await default.__acall__(RunInput(input_content=query))
+
+    context = website.context(include_previous_query=True, expand_pages=True)
     evidence = context(RunInput(input_content=query))
     assert site["/start.md"] in evidence and 'path="/start.md" coverage="full"' in evidence
     assert evidence == await context.__acall__(RunInput(input_content=query))

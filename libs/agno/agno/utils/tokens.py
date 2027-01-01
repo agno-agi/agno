@@ -18,6 +18,20 @@ DEFAULT_IMAGE_WIDTH = 1024
 DEFAULT_IMAGE_HEIGHT = 1024
 
 
+def _local_tiktoken_encoding(model_id: str) -> Any:
+    """Only use loaded encodings. Even get_encoding() can download data on a cold start."""
+    try:
+        from tiktoken.model import encoding_name_for_model
+        from tiktoken.registry import ENCODINGS
+    except ImportError:
+        return None
+
+    try:
+        return ENCODINGS.get(encoding_name_for_model(model_id.lower())) or ENCODINGS.get("o200k_base")
+    except KeyError:
+        return ENCODINGS.get("o200k_base")
+
+
 # Different models use different encodings
 @lru_cache(maxsize=16)
 def _get_tiktoken_encoding(model_id: str):
@@ -406,12 +420,12 @@ def count_text_tokens(text: str, model_id: str = "gpt-4o") -> int:
     tokenizer_type, tokenizer = _select_tokenizer(model_id)
     if tokenizer_type == "huggingface":
         return len(tokenizer.encode(text).ids)
-    elif tokenizer_type == "tiktoken":
-        # disallowed_special=() allows all special tokens to be encoded
-        return len(tokenizer.encode(text, disallowed_special=()))
-    else:
-        # Fallback: ~4 characters per token (typical for English text)
-        return len(text) // 4
+    return _count_with_encoding(text, tokenizer)
+
+
+def _count_with_encoding(text: str, encoding: Any) -> int:
+    """Count special strings as ordinary text. Estimate four characters per token without an encoding."""
+    return len(encoding.encode(text, disallowed_special=())) if encoding is not None else len(text) // 4
 
 
 # =============================================================================

@@ -81,6 +81,7 @@ if TYPE_CHECKING:
 ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
 _MAX_PAGE_SEARCH_LIMIT = 20
+_DEFAULT_MAX_PAGE_CHARS = 24_000
 _DATABASE_UNSET = object()
 
 
@@ -592,13 +593,17 @@ class Knowledge(RemoteKnowledge):
         search_result_format: Optional[SearchResultFormat] = None,
         include_previous_query: bool = False,
         expand_pages: bool = True,
-        max_page_chars: int = 24_000,
+        max_page_chars: int = _DEFAULT_MAX_PAGE_CHARS,
+        max_tokens: Optional[int] = None,
         expansion_timeout: Optional[float] = None,
         renderer: Callable[[PageEvidence], str] = PageEvidence.render,
     ) -> PageContext:
         """Build a sync/async context provider for Agent or Team, without retrieving anything yet.
 
         Set include_previous_query to search follow-ups with the previous and combined questions.
+        max_tokens limits the estimated size of the wrapped automatic message. It uses a
+        loaded model encoding or o200k_base, falling back to roughly four characters per token.
+        A custom renderer runs once and its output is omitted if it exceeds the budget.
         max_page_chars budgets expansion only. Later excerpts remain even after that budget or
         expansion_timeout (seconds across all reads) runs out. A search_result_format
         supplied here replaces the instance format for this provider only.
@@ -617,6 +622,7 @@ class Knowledge(RemoteKnowledge):
             include_previous_query=include_previous_query,
             expand_pages=expand_pages,
             max_page_chars=max_page_chars,
+            max_tokens=max_tokens,
             expansion_timeout=expansion_timeout,
             renderer=renderer,
         )

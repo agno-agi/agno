@@ -29,3 +29,13 @@
 **Result:** The agent called read_page for /start.md and received the setup guide. No paid calls were made.
 
 ---
+
+### website_agent.py
+
+**Status:** PASS
+
+**Description:** Ran the example's Agent with a recording model against a restored PostgreSQL website index and saved query embeddings. Checked sync and async turns, then invoked the search and read tools.
+
+**Result:** One excerpt message preceded the question in both runs. The wrapped message used 2,911 tokens with o200k_base. The read returned the revision from search. No live answer generation was used.
+
+---
