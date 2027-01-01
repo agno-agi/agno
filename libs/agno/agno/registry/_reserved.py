@@ -6,8 +6,10 @@ from typing import Any
 MANAGER_TEAM_ID = "superagent"
 BUILDER_ID = "platform-builder"
 # The restricted agent that runs Company Routines unattended, and the default Routine executor.
-# Served for the scheduler; chat and listings leave it out.
+# Listed by /agents and /config with the built-in marker, so a person can choose it as an executor.
+# It refuses a chat run, and the A2A, MCP and Super Agent rosters leave it out.
 MINI_AGENT_ID = "miniagent"
+MINI_AGENT_NAME = "Mini Agent"
 # A former ID of the agent that ran Routines. It stays reserved so a user component cannot claim it.
 LEGACY_PRODUCT_MANAGER_ID = "product-manager-internal"
 # IDs used before 3.2, each with the ID that now does its work. They stay reserved so a user
@@ -39,7 +41,7 @@ RESERVED_MANAGER_IDS = RESERVED_MEMBER_IDS | {
 
 
 def _listed(components: Any) -> list:
-    """Served components as listings show them. Mini Agent is served for the scheduler only."""
+    """Served components a caller can run directly. Mini Agent runs only Company Routines and Tasks."""
     return [component for component in components or [] if getattr(component, "id", None) != MINI_AGENT_ID]
 
 

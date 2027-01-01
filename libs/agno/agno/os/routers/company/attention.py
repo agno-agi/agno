@@ -146,7 +146,9 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         creator_type: Optional[CreatorType] = None,
         creator_id: Optional[str] = None,
         goal_id: Optional[str] = None,
+        project_id: Optional[str] = None,
         kind: Optional[AttentionKind] = None,
+        record_type: Optional[RecordType] = None,
     ):
         authority = request_authorization(request)
         tasks = await _allowed(authority, "tasks", "read")
@@ -194,6 +196,12 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             decision = "finding" if "finding" in row else decision_kind(row, project)
             if decision is None or (kind is not None and kind != decision):
                 continue
+            if record_type is not None and record_type != (
+                "finding" if decision == "finding" else "project" if project else "task"
+            ):
+                continue
+            if project_id is not None and (row["id"] if project else row.get("project_id")) != project_id:
+                continue
             if row.get("project_status") == "proposed" and decision in {"proposed", "needs_input", "failed"}:
                 continue
             if decision in {"needs_input", "failed", "in_review"}:
@@ -221,9 +229,17 @@ def get_attention_router(agent_os: Any) -> APIRouter:
 
     @router.get("/attention/items", response_model=PaginatedResponse[AttentionItem])
     async def items(
-        request: Request, page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=1000), found=Depends(decisions)
+        request: Request,
+        page: int = Query(1, ge=1),
+        limit: int = Query(20, ge=1, le=1000),
+        sort_order: Literal["asc", "desc"] = Query(
+            "asc", description="Order by waiting_since; asc lists the longest wait first."
+        ),
+        found=Depends(decisions),
     ) -> PaginatedResponse[AttentionItem]:
-        found.sort(key=lambda entry: (entry[3], entry[0] == "project_proposed", entry[1]["id"]))
+        found.sort(
+            key=lambda entry: (entry[3], entry[0] == "project_proposed", entry[1]["id"]), reverse=sort_order == "desc"
+        )
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")

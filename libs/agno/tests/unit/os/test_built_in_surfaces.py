@@ -608,9 +608,12 @@ def test_the_config_leaves_the_built_ins_out_unless_they_are_named(system, by):
         return [agent["id"] for agent in config["agents"]], [team["id"] for team in config["teams"]]
 
     assert listed(system.holding(by, ["config:read"] + PLAIN)) == (["research"], ["support"])
-    # Super Agent is listed for a caller who holds it. Mini Agent is served for the scheduler and
-    # Platform Builder is a member of Super Agent: neither is listed for anyone.
-    assert listed(system.holding(by, ["config:read"] + PLAIN + NAMED)) == (["research"], ["support", MANAGER_TEAM_ID])
+    # Super Agent and Mini Agent are listed for a caller who holds them by name. Platform Builder
+    # is a member of Super Agent: it is listed for no one.
+    assert listed(system.holding(by, ["config:read"] + PLAIN + NAMED)) == (
+        ["research", MINI_AGENT_ID],
+        ["support", MANAGER_TEAM_ID],
+    )
 
 
 @pytest.mark.asyncio

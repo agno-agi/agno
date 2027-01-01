@@ -91,7 +91,7 @@ if __name__ == "__main__":
             assert source["config"]["metadata"]["agent_id"] == "researcher"
             print("Created a custom Routine with a local release notes Source.")
             print("Repeated website discovery reused one attributed Source.")
-            assert client.delete("/company/sources/" + source["id"]).status_code == 204
+            assert client.post("/company/sources/" + source["id"] + "/archive").status_code == 200
             (release_source,) = client.get("/company/sources").json()["data"]
             assert release_source["id"] == "releases"
             print("The human archived the discovered Source.")

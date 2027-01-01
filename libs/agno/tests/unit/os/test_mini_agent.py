@@ -326,13 +326,20 @@ def test_super_agent_refuses_a_routine_over_http(tmp_path):
 # ----------------------------------------------------------------- listings
 
 
-def test_runner_is_served_but_listed_nowhere(tmp_path):
+def test_runner_is_listed_as_a_built_in_agent_and_runs_nowhere_else(tmp_path):
     os = build(tmp_path, agents=[Agent(id="reader", model=CountingModel())], a2a_interface=True, mcp=True)
     assert MINI_AGENT_ID in [agent.id for agent in os.agents]
     client = TestClient(os.get_app())
-    assert [agent["id"] for agent in client.get("/agents").json()] == ["reader"]
+    built_in = {"_agno": {"internal": True, "id": MINI_AGENT_ID}}
+    # /agents and /config list it with the marker Super Agent carries, so it can be chosen as an executor.
+    listed = {agent["id"]: agent for agent in client.get("/agents").json()}
+    assert list(listed) == ["reader", MINI_AGENT_ID]
+    assert listed[MINI_AGENT_ID]["name"] == "Mini Agent" and listed[MINI_AGENT_ID]["metadata"] == built_in
     config = client.get("/config").json()
-    assert [agent["id"] for agent in config["agents"]] == ["reader"]
+    summaries = {agent["id"]: agent for agent in config["agents"]}
+    assert list(summaries) == ["reader", MINI_AGENT_ID]
+    assert summaries[MINI_AGENT_ID]["metadata"] == built_in
+    assert not (summaries["reader"].get("metadata") or {}).get("_agno")
     assert MINI_AGENT_ID not in config.get("manifest", {})
     assert [agent.id for agent in os._get_a2a_agents()] == ["reader"]
     assert os.registry.get_agent(MINI_AGENT_ID) is None

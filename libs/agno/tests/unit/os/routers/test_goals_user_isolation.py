@@ -76,7 +76,7 @@ def test_isolation_off_allows_scoped_readers_and_writers(make_client):
     path = "/company/goals/" + a
     assert c.patch(path, json={"objective": "Updated", "user_id": "bob"}, headers=headers("bob")).status_code == 200
     assert c.get(path, headers=read).json()["user_id"] == "alice"
-    assert c.delete(path, headers=headers("bob")).status_code == 204
+    assert c.post(path + "/archive", headers=headers("bob")).status_code == 200
     assert c.post(path + "/restore", headers=headers("bob")).status_code == 200
 
 
@@ -97,7 +97,7 @@ def test_isolation_on_shares_reads_and_writes(make_client):
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["name"] == "renamed"
     assert renamed.json()["user_id"] == "alice"
-    assert c.delete(path, headers=headers("bob")).status_code == 204
+    assert c.post(path + "/archive", headers=headers("bob")).status_code == 200
     assert c.get(path + "?include_deleted=true", headers=headers("bob")).status_code == 200
     assert c.get("/company/goals?include_deleted=true", headers=headers("bob")).json()["meta"]["total_count"] == 4
     assert c.post(path + "/restore", headers=headers("bob")).status_code == 200
@@ -111,7 +111,7 @@ def test_admin_bypass_and_creator_attribution(make_client):
     path = "/company/goals/" + a
     assert c.get(path, headers=admin).status_code == 200
     assert c.patch(path, json={"name": "renamed"}, headers=admin).status_code == 200
-    assert c.delete(path, headers=admin).status_code == 204
+    assert c.post(path + "/archive", headers=admin).status_code == 200
     assert c.post(path + "/restore", headers=admin).status_code == 200
     response = c.post("/company/goals", json={"name": "Admin goal", "user_id": "alice"}, headers=admin)
     assert response.status_code == 201

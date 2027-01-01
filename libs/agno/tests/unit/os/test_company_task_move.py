@@ -663,7 +663,7 @@ async def test_a_task_is_filed_only_under_a_goal_that_exists_and_fits_its_projec
         await do(manager.update_task(task["id"], moved_by="alice", goal_id=goal["id"]))
     assert await do(db.get_task(task["id"])) == task
     # An archived Goal takes no Task.
-    await do(manager.delete(other["id"]))
+    await do(manager.archive(other["id"]))
     with pytest.raises((LookupError, ValueError)):
         await do(manager.update_task(task["id"], moved_by="alice", project_id=None, goal_id=other["id"]))
     assert await do(db.get_task(task["id"])) == task

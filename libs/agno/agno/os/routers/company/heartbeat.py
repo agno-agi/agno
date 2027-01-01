@@ -30,7 +30,15 @@ from agno.db.schemas.sources import SourceChanged
 from agno.db.utils import get_sort_value
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
-from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE, refuse_product_id
+from agno.os.routers.company.schema import (
+    ArchiveFilter,
+    archive_filter,
+    MIGRATION_REQUIRED_RESPONSE,
+    BulkDelete,
+    BulkDeleteResponse,
+    delete_each,
+    refuse_product_id,
+)
 from agno.os.routers.schedules.router import get_schedule_router
 from agno.os.routers.schedules.schema import (
     ScheduleCreate,
@@ -448,11 +456,22 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = False,
+        show: Optional[ArchiveFilter] = Query(None, description="active (default), archived or all"),
+        sort_by: Literal["created_at", "updated_at"] = Query("created_at"),
+        sort_order: Literal["asc", "desc"] = Query("desc"),
         _: bool = Depends(auth),
     ):
+        include_deleted, deleted_only = archive_filter(show, include_deleted)
         get_scoped_user_id(request)
         rows, total = await call(
-            manager.list_sources, goal_id=goal_id, limit=limit, page=page, include_deleted=include_deleted
+            manager.list_sources,
+            goal_id=goal_id,
+            limit=limit,
+            page=page,
+            include_deleted=include_deleted,
+            deleted_only=deleted_only,
+            sort_by=sort_by,
+            sort_order=sort_order,
         )
         return page_response(rows, total, limit, page)
 
@@ -467,6 +486,12 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.patch("/sources/{source_id}", response_model=SourceResponse)
     async def edit_source(source_id: str, body: SourceEdit, _: bool = Depends(auth)):
         return await call(manager.edit_source, source_id, **body.model_dump(exclude_unset=True))
+
+    @router.post("/sources/{source_id}/archive", response_model=SourceResponse)
+    async def archive_source(source_id: str, _: bool = Depends(auth)):
+        if not await call(manager.archive_source, source_id):
+            raise HTTPException(404, "Source not found")
+        return await call(manager.get_source, source_id, include_deleted=True)
 
     @router.delete("/sources/{source_id}", status_code=204)
     async def delete_source(source_id: str, _: bool = Depends(auth)):
@@ -490,10 +515,12 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = False,
+        show: Optional[ArchiveFilter] = Query(None, description="active (default), archived or all"),
         sort_by: Literal["created_at", "updated_at", "next_run_at", "schedule_type", "enabled"] = Query("created_at"),
         sort_order: Literal["asc", "desc"] = Query("desc"),
         _: bool = Depends(auth),
     ):
+        include_deleted, deleted_only = archive_filter(show, include_deleted)
         from agno.scheduler import ScheduleManager
 
         get_scoped_user_id(request)
@@ -504,6 +531,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                 _require_migrated_routine(row.id, row.payload, schedule_db.schedules_table_name)
         from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
 
+        def listed(metadata):
+            archived = metadata.get("deleted_at") is not None
+            return archived if deleted_only else include_deleted or not archived
+
         # A Routine that names no Goal is listed with the rest, so it can be found and removed.
         selected = [
             row.to_dict()
@@ -511,7 +542,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             if row.managed_by == "company"
             and row.id != COMPANY_AUTOMATION_SCHEDULE_ID
             and (goal_id is None or stored_metadata(row.to_dict()).get("goal_id") == goal_id)
-            and (include_deleted or stored_metadata(row.to_dict()).get("deleted_at") is None)
+            and listed(stored_metadata(row.to_dict()))
         ]
         selected = sort_routines(selected, sort_by, sort_order)
         rows = await routine_responses(selected[(page - 1) * limit : page * limit])
@@ -812,6 +843,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await call(manager._unlink_routine, metadata["goal_id"], routine_id)
         return await routine_response(await routine(routine_id, request, include_deleted=True, needs_goal=False))
 
+    @router.post("/routines/archive", response_model=BulkDeleteResponse)
+    async def archive_routines(body: BulkDelete, request: Request, _: bool = Depends(auth)):
+        return await delete_each(body.ids, lambda routine_id: archive_routine(routine_id, request), success=200)
+
     @router.delete("/routines/{routine_id}", status_code=204)
     async def delete_routine(routine_id: str, request: Request, _: bool = Depends(auth)) -> None:
         row = await routine(routine_id, request, include_deleted=True, needs_goal=False)
@@ -826,6 +861,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await call(manager._unlink_routine, goal_id, routine_id)
 
     agent_os._routine_api_delete = delete_routine
+
+    @router.delete("/routines", response_model=BulkDeleteResponse)
+    async def delete_routines(body: BulkDelete, request: Request, _: bool = Depends(auth)):
+        return await delete_each(body.ids, lambda routine_id: delete_routine(routine_id, request))
 
     @router.post("/routines/{routine_id}/restore", response_model=RoutineResponse)
     async def restore_routine(routine_id: str, request: Request, _: bool = Depends(auth)):

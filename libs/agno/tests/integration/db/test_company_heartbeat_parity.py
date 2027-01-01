@@ -104,7 +104,7 @@ async def test_evidence_repeat_failure_completion_and_goal_scope(heartbeat, tmp_
         "intake", source_id=source["id"], run_id="after-completion", proposal=proposal, project_id=goal_project["id"]
     )
     assert after["id"] == first["id"] and after["status"] == "done"
-    await call("delete_task", first["id"])
+    await call("archive_task", first["id"])
     assert (
         await call(
             "intake", source_id=source["id"], run_id="after-delete", proposal=proposal, project_id=goal_project["id"]
@@ -386,7 +386,7 @@ async def test_source_paging_soft_delete_and_restart(heartbeat, tmp_path):
     sources, total = await call("list_sources", goal_id=first["id"], limit=1)
     assert total == 1
     assert (await call("list_sources", user_id="other"))[1] == 0
-    await call("delete_source", sources[0]["id"])
+    await call("archive_source", sources[0]["id"])
     assert (await call("list_sources"))[1] == 0
     assert (await call("list_sources", include_deleted=True))[1] == 1
     await arehydrate_goal(db, declaration)
@@ -1101,7 +1101,7 @@ async def test_agent_website_source_reuse_provenance_conflicts_and_archive(heart
     reused = await add()
     assert reused["last_read_at"] and reused["config"] == first["config"]
     assert (await call("list_sources", goal_id=goal["id"]))[1] == 1
-    await call("delete_source", first["id"], user_id="owner")
+    await call("archive_source", first["id"], user_id="owner")
     with pytest.raises(ValueError, match=first["id"]):
         await add()
     assert (await call("list_sources", goal_id=goal["id"]))[1] == 0
@@ -1139,7 +1139,7 @@ async def test_summary_omits_acknowledged_failures(heartbeat, monkeypatch, ackno
         # The failed run left the Task in review.
         await call("transition_task", task_id=task["id"], target="done", reason="Accepted result")
         if acknowledgment == "archived":
-            await call("delete_task", task["id"])
+            await call("archive_task", task["id"])
     else:
         if acknowledgment == "ready":
             await call("transition_task", task_id=task["id"], target="backlog", reason="Retry requested")
@@ -1268,7 +1268,7 @@ async def test_edit_github_source_options_on_a_shared_repository(heartbeat, arch
     issues = await call("create_source", **source, config={"kinds": ["issues"]})
     pulls = await call("create_source", **source, config={"kinds": ["pull_requests"]})
     if archive_peer:
-        assert await call("delete_source", pulls["id"])
+        assert await call("archive_source", pulls["id"])
 
     edited = await call("edit_source", issues["id"], config={"kinds": ["issues"], "days": 14})
     assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")
@@ -1288,6 +1288,6 @@ async def test_edit_github_source_to_a_shared_repository(heartbeat, archive_peer
     peer = await call("create_source", **source, reference="acme/sdk")
 
     if archive_peer:
-        assert await call("delete_source", peer["id"])
+        assert await call("archive_source", peer["id"])
     edited = await call("edit_source", issues["id"], reference="acme/sdk")
     assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")

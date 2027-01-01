@@ -32,7 +32,7 @@ if __name__ == "__main__":
         assert total == 1 and goals[0]["id"] == sdk["id"]
         print(f"Isolation on for alice: {total} Goal")
 
-        assert manager.delete(sdk["id"], user_id="alice")
+        assert manager.archive(sdk["id"], user_id="alice")
         assert manager.get(sdk["id"], user_id="alice") is None
         deleted = manager.get(sdk["id"], user_id="alice", include_deleted=True)
         assert deleted is not None and deleted["deleted_at"] is not None

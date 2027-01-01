@@ -1018,7 +1018,8 @@ async def test_person_cannot_chat_with_mini_agent(tmp_path, mode):
         assert "Mini Agent runs Company Routines and Tasks only" in response.text, response.text
         assert s.db.get_goal(goal["id"]).get("metadata", {}).get("routine_ids") in (None, [])
         listed = (await s.client.get("/agents", headers=s.headers)).json()
-        assert all(agent["id"] != MINI_AGENT_ID for agent in listed)
+        # It is listed, so a person can choose it as an executor; chatting with it stays refused.
+        assert MINI_AGENT_ID in [agent["id"] for agent in listed]
 
 
 @pytest.mark.parametrize("tool", ["run_agent", "run_team", "run_workflow"])

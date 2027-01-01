@@ -372,7 +372,9 @@ def test_a_token_with_products_scopes_uses_the_goals_routes(authorized_client, l
     created = client.post("/company/goals", json={"name": "Docs"}, headers=_headers(["products:write"]))
     assert created.status_code == 201
     goal_id = created.json()["id"]
-    assert client.delete("/company/goals/" + goal_id, headers=_headers(["products:delete"])).status_code == 204
+    assert (
+        client.post("/company/goals/" + goal_id + "/archive", headers=_headers(["products:delete"])).status_code == 200
+    )
     _assert_silent(logged)
 
 

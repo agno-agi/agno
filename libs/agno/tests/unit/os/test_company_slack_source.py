@@ -1445,7 +1445,7 @@ def test_archiving_the_slack_source_does_not_release_its_proposals(policy, slack
     saved, task = slack_proposal(policy, goal_id, routine_id, slack)
     assert policy.outcome(policy.tick(), task["id"])["status"] == "skipped"
     # Someone removes the noisy Source while its proposal waits in Backlog.
-    assert policy.manager.delete_source(saved["id"])
+    assert policy.manager.archive_source(saved["id"])
     outcome = policy.outcome(policy.tick(), task["id"])
     assert outcome["status"] == "skipped"
     assert outcome["reason"].startswith("A proposal from a Slack channel waits for a person to accept it")

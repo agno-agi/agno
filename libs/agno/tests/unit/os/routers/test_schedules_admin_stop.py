@@ -95,7 +95,7 @@ def test_enabling_a_routine_keeps_the_rules_of_the_routine_api(db):
     with TestClient(_os(db).get_app()) as client:
         goal_id, routine_id = _routine(client)
         assert client.post(f"/schedules/{routine_id}/disable", headers=ADMIN).status_code == 200
-        assert client.delete("/company/goals/" + goal_id, headers=ADMIN).status_code == 204
+        assert client.post("/company/goals/" + goal_id + "/archive", headers=ADMIN).status_code == 200
 
         refused = client.post(f"/schedules/{routine_id}/enable", headers=ADMIN)
 

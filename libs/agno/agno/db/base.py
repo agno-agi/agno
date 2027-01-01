@@ -2040,6 +2040,7 @@ class BaseDb(ABC):
         pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
+        sort_order: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List visible Findings, newest first. Use company_only for Findings without a Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
@@ -2079,6 +2080,9 @@ class BaseDb(ABC):
         page: int = 1,
         include_deleted: bool = False,
         goal_id: Optional[str] = None,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -2104,6 +2108,10 @@ class BaseDb(ABC):
     def restore_source(self, source_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a deleted Source within the owner scope; otherwise return None."""
         raise NotImplementedError("Company sources not supported by the configured database")
+
+    def permanently_delete_company_record(self, kind: str, record_id: str) -> bool:
+        """Remove an archived goal, project, task or source for good, with the records inside it."""
+        raise NotImplementedError("Company permanent delete is not supported by the configured database")
 
     # --- Goals (Optional) ---
 
@@ -2156,6 +2164,7 @@ class BaseDb(ABC):
         include_deleted: bool = False,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Goals and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company goals not supported by the configured database")
@@ -2217,6 +2226,7 @@ class BaseDb(ABC):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Projects and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company projects not supported by the configured database")
@@ -2290,6 +2300,7 @@ class BaseDb(ABC):
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
         routine_id: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4369,6 +4380,7 @@ class AsyncBaseDb(ABC):
         pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
+        sort_order: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List visible Findings, newest first. Use company_only for Findings without a Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
@@ -4408,6 +4420,9 @@ class AsyncBaseDb(ABC):
         page: int = 1,
         include_deleted: bool = False,
         goal_id: Optional[str] = None,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -4435,6 +4450,10 @@ class AsyncBaseDb(ABC):
     async def restore_source(self, source_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a deleted Source within the owner scope; otherwise return None."""
         raise NotImplementedError("Company sources not supported by the configured database")
+
+    async def permanently_delete_company_record(self, kind: str, record_id: str) -> bool:
+        """Remove an archived goal, project, task or source for good, with the records inside it."""
+        raise NotImplementedError("Company permanent delete is not supported by the configured database")
 
     # --- Goals (Optional) ---
 
@@ -4487,6 +4506,7 @@ class AsyncBaseDb(ABC):
         include_deleted: bool = False,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Goals and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company goals not supported by the configured database")
@@ -4548,6 +4568,7 @@ class AsyncBaseDb(ABC):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Projects and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company projects not supported by the configured database")
@@ -4621,6 +4642,7 @@ class AsyncBaseDb(ABC):
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
         routine_id: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")

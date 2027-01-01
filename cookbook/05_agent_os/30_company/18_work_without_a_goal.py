@@ -83,7 +83,7 @@ if __name__ == "__main__":
             lambda: manager.transition_project(
                 project_id=default["id"], target="done", reason="All done"
             ),
-            lambda: manager.delete_project(default["id"]),
+            lambda: manager.archive_project(default["id"]),
         ):
             try:
                 change()

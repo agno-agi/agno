@@ -393,7 +393,7 @@ async def test_rotation_while_goal_is_archived(tmp_path):
     system = system_at(tmp_path)
     async with system.app.router.lifespan_context(system.app):
         row, url, admin = routine(system)
-        assert system.client.delete("/company/goals/docs", headers=admin).status_code == 204
+        assert system.client.post("/company/goals/docs/archive", headers=admin).status_code == 200
     system = system_at(tmp_path, "research-worker")
     system.os.company.goals[0].routines.append(Routine(name="extra", cron="0 * * * *", instructions="Review."))
     async with system.app.router.lifespan_context(system.app):

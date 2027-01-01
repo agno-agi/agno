@@ -92,7 +92,7 @@ if __name__ == "__main__":
         )
         assert done["status"] == "done"
         assert manager.list_tasks(status="done")[1] == 1
-        assert manager.delete_task(first["id"], user_id="alice")
+        assert manager.archive_task(first["id"], user_id="alice")
         assert manager.get_task(first["id"]) is None
         assert manager.restore_task(first["id"], user_id="alice")["status"] == "done"
         db.close()

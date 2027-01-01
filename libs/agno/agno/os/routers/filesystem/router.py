@@ -59,7 +59,6 @@ from agno.os.schema import (
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import resolve_agent
-from agno.registry._reserved import _listed
 from agno.utils.log import log_error
 
 if TYPE_CHECKING:
@@ -314,7 +313,7 @@ async def _get_sources(
 async def _source_ids(os: "AgentOS", request: Request, sources: dict[tuple, _Source]) -> dict[tuple, str]:
     """The id of each filesystem a request may read, from the function /config takes its ids from."""
     # The agents /config describes to the caller, so that its ids are the ids here.
-    agents = _listed(os.agents)
+    agents = list(os.agents or [])
     if getattr(request.state, "authorization_enabled", False):
         agents = await afilter_resources_by_access(request, agents, "agents")
     others = [(key, source.forms) for key, source in sources.items()]

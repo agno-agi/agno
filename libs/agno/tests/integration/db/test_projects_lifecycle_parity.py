@@ -63,7 +63,7 @@ async def test_lifecycle_and_owner_guards(db):
     assert record["status"] == "proposed"
     assert await call(m.get_project, rid, user_id="bob") is None
     assert await call(m.update_project, rid, user_id="bob", outcome="No") is None
-    assert await call(m.delete_project, rid, user_id="bob") is False
+    assert await call(m.archive_project, rid, user_id="bob") is False
     assert await call(m.transition_project, project_id=rid, target="cancelled", reason="Stop", user_id="bob") is None
     changed = await call(m.update_project, rid, outcome="Changed")
     assert changed["outcome"] == "Changed"
@@ -84,7 +84,7 @@ async def test_lifecycle_and_owner_guards(db):
     with pytest.raises(ValueError):
         await call(m.transition_project, project_id=rid, target="cancelled", reason="Terminal")
     assert await call(m.restore_project, rid) is None
-    assert await call(m.delete_project, rid)
+    assert await call(m.archive_project, rid)
     assert await call(m.get_project, rid) is None
     assert await call(m.update_project, rid, outcome="Deleted") is None
     assert await call(m.get_project, rid, include_deleted=True)

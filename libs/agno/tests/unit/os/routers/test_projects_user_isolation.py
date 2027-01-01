@@ -77,7 +77,7 @@ def test_isolation_off_allows_scoped_readers_and_writers(make_client):
     path = "/company/projects/" + a
     assert c.patch(path, json={"outcome": "Updated"}, headers=headers("bob")).status_code == 200
     assert c.get(path, headers=read).json()["user_id"] == "alice"
-    assert c.delete(path, headers=headers("bob")).status_code == 204
+    assert c.post(path + "/archive", headers=headers("bob")).status_code == 200
     assert c.post(path + "/restore", headers=headers("bob")).status_code == 200
 
 
@@ -100,7 +100,7 @@ def test_isolation_on_shares_reads_edits_and_deletion(make_client):
     assert edited.json()["name"] == "Collaborative work"
     assert edited.json()["user_id"] == "alice"
     # Archive and restore need the scope, not ownership; the creator stays recorded.
-    assert c.delete(path, headers=headers("bob")).status_code == 204
+    assert c.post(path + "/archive", headers=headers("bob")).status_code == 200
     assert c.get(path + "?include_deleted=true", headers=headers("bob")).status_code == 200
     assert c.get("/company/projects?include_deleted=true", headers=headers("bob")).json()["meta"]["total_count"] == 4
     assert c.post(path + "/restore", headers=headers("bob")).status_code == 200
@@ -114,7 +114,7 @@ def test_admin_bypass_and_creator_attribution(make_client):
     path = "/company/projects/" + a
     assert c.get(path, headers=admin).status_code == 200
     assert c.patch(path, json={"name": "renamed"}, headers=admin).status_code == 200
-    assert c.delete(path, headers=admin).status_code == 204
+    assert c.post(path + "/archive", headers=admin).status_code == 200
     assert c.post(path + "/restore", headers=admin).status_code == 200
     parent = c.post("/company/goals", json={"name": "Admin goal"}, headers=admin).json()["id"]
     response = c.post("/company/projects", json={"name": "Admin work", "goal_id": parent}, headers=admin)

@@ -4,19 +4,24 @@ import asyncio
 from typing import Any, Dict, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
 
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.company.schema import (
+    ArchiveFilter,
+    archive_filter,
     MIGRATION_REQUIRED_RESPONSE,
+    BulkDelete,
+    BulkDeleteResponse,
     ProjectCreate,
     ProjectResponse,
     ProjectStatus,
     ProjectTransition,
     ProjectUpdate,
+    active_tasks_refusal,
+    delete_each,
     refuse_product_id,
 )
 from agno.os.schema import PaginatedResponse, PaginationInfo
@@ -40,6 +45,7 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
             "get_project",
             "list_projects",
             "update_project",
+            "archive_project",
             "delete_project",
             "restore_project",
             "transition_project",
@@ -70,7 +76,12 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
-            conflict = method in {"transition_project", "delete_project", "restore_project"}
+            conflict = method in {
+                "transition_project",
+                "archive_project",
+                "delete_project",
+                "restore_project",
+            }
             raise HTTPException(status_code=409 if conflict else 422, detail=exc.args[0] if exc.args else str(exc))
 
     async def _existing(project_id: str, include_deleted: bool = False) -> Dict[str, Any]:
@@ -84,6 +95,7 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = Query(False),
+        show: Optional[ArchiveFilter] = Query(None, description="active (default), archived or all"),
         sort_by: Literal["created_at", "updated_at"] = Query("created_at"),
         sort_order: Literal["asc", "desc"] = Query("desc"),
         goal_id: Optional[str] = Query(None),
@@ -93,12 +105,14 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
         status: Optional[ProjectStatus] = Query(None),
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[ProjectResponse]:
+        include_deleted, deleted_only = archive_filter(show, include_deleted)
         rows, total = await _call(
             "list_projects",
             user_id=None,
             limit=limit,
             page=page,
             include_deleted=include_deleted,
+            deleted_only=deleted_only,
             sort_by=sort_by,
             sort_order=sort_order,
             goal_id=goal_id,
@@ -138,19 +152,35 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
             raise HTTPException(status_code=404, detail="Project not found")
         return project
 
+    async def _remove(method: Literal["archive_project", "delete_project"], project_id: str) -> None:
+        """Archive the Project, or delete it for good. An archived Project can still be deleted."""
+        await _existing(project_id, include_deleted=method == "delete_project")
+        if not await _call(method, project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    @router.post("/projects/{project_id}/archive", response_model=ProjectResponse)
+    async def archive_project(project_id: str, _: bool = Depends(auth_dependency)) -> Any:
+        try:
+            await _remove("archive_project", project_id)
+        except HTTPException as exc:
+            return active_tasks_refusal(exc)
+        return await _call("get_project", project_id, include_deleted=True)
+
+    @router.post("/projects/archive", response_model=BulkDeleteResponse)
+    async def archive_projects(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
+        return await delete_each(body.ids, lambda project_id: _remove("archive_project", project_id), success=200)
+
     @router.delete("/projects/{project_id}", status_code=204)
     async def delete_project(project_id: str, _: bool = Depends(auth_dependency)) -> Response:
-        await _existing(project_id)
         try:
-            archived = await _call("delete_project", project_id, user_id=None)
+            await _remove("delete_project", project_id)
         except HTTPException as exc:
-            if exc.status_code == 409 and isinstance(exc.detail, dict):
-                # Keep the Task list structured through AgentOS's string error handler.
-                return JSONResponse(status_code=409, content={"detail": exc.detail})
-            raise
-        if not archived:
-            raise HTTPException(status_code=404, detail="Project not found")
+            return active_tasks_refusal(exc)
         return Response(status_code=204)
+
+    @router.delete("/projects", response_model=BulkDeleteResponse)
+    async def delete_projects(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
+        return await delete_each(body.ids, lambda project_id: _remove("delete_project", project_id))
 
     @router.post("/projects/{project_id}/restore", response_model=ProjectResponse)
     async def restore_project(project_id: str, _: bool = Depends(auth_dependency)) -> Dict[str, Any]:
