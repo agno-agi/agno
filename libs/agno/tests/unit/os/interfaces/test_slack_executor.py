@@ -1245,6 +1245,98 @@ class TestRendering:
         assert client.assistant_threads_setTitle.call_args.kwargs["title"] == "plan the launch"
 
     @pytest.mark.asyncio
+    async def test_title_is_the_message_on_one_line_cut_at_a_word(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        text = "Hi\nCan you summarize\tthe open questions"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.1", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        assert title == "Hi Can you summarize the open questions"
+        text = "Compare the quarterly revenue figures across all regions and flag outliers"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.2", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        assert title == "Compare the quarterly revenue figures across all…"
+        # One word and a long link: the cut falls inside the link, so the title says more than the word
+        text = "Summarize https://github.com/agno-agi/agno/pull/1/files"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.3", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        assert title == "Summarize https://github.com/agno-agi/agno/pull/1…"
+
+    @pytest.mark.asyncio
+    async def test_title_keeps_mentions_and_shows_no_other_markup_or_code_fence(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        text = "ask <@U2> <!subteam^S3> in <#C9|ops> on <https://agno.com|docs>: ```a &lt; b```"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.1", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        # Slack shows the names for <@U2> and <!subteam^S3>, and a typed < only when it stays escaped
+        assert title == "ask <@U2> <!subteam^S3> in ops on docs: a &lt; b"
+        # Japanese has no spaces, so the cut can fall inside a mention
+        for before, cut in ((40, "<@U0123456789>"), (48, "<@U0123456789>"), (30, "<!subteam^S0123456789>")):
+            text, ts = "東" * before + cut + "さん", f"300.{before}{len(cut)}"
+            await run_event(make_message_event_context(ctx, text=text, ts=ts, channel="D1"), client, ctx)
+            assert client.assistant_threads_setTitle.call_args.kwargs["title"] == "東" * before + "…"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_title_is_set_beside_the_status_not_after_it(self, streaming):
+        entity = make_streaming_entity([content("ok")])
+        if not streaming:
+            entity.arun = AsyncMock(return_value=RunOutput(run_id="run-1", status=RunStatus.completed, content="ok"))
+        client = make_client()
+        ended = []
+
+        async def status(**kwargs):
+            await asyncio.sleep(0)
+            ended.append("status")
+
+        client.assistant_threads_setStatus.side_effect = status
+        # The title begins while the status call is still open
+        client.assistant_threads_setTitle.side_effect = lambda **kwargs: ended.append("title")
+        ctx = make_ctx(agent=entity, streaming=streaming)
+        await run_event(make_message_event_context(ctx, text="hello", channel="D1"), client, ctx)
+        assert ended[:2] == ["title", "status"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_shutdown_before_the_run_starts_ends_the_status(self, streaming):
+        client = make_client()
+        client.assistant_threads_setTitle.side_effect = asyncio.CancelledError()
+        ctx = make_ctx(agent=make_streaming_entity([content("ok")]), streaming=streaming)
+        with pytest.raises(asyncio.CancelledError):
+            await run_event(make_message_event_context(ctx, text="hello", channel="D1"), client, ctx)
+        assert client.assistant_threads_setStatus.call_args.kwargs["status"] == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_thread_whose_first_answer_is_an_approval_or_an_error_is_titled(self, streaming):
+        # Neither run writes any text
+        paused = Mock(status=RunStatus.paused, content="", active_requirements=[], run_id="run-1")
+        for ts, outcome in (("100.1", {"return_value": paused}), ("200.1", {"side_effect": RuntimeError("boom")})):
+            entity = make_streaming_entity([RunPausedEvent(run_id="run-1")])
+            if not streaming or "side_effect" in outcome:
+                entity.arun = (Mock if streaming else AsyncMock)(**outcome)
+            client = make_client()
+            ctx = make_ctx(agent=entity, streaming=streaming)
+            await run_event(make_message_event_context(ctx, text="delete record 42", ts=ts, channel="D1"), client, ctx)
+            assert client.assistant_threads_setTitle.call_args.kwargs["title"] == "delete record 42"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_thread_is_titled_before_anything_can_end_the_turn(self, streaming):
+        entity = make_streaming_entity()
+        ctx = make_ctx(agent=entity, streaming=streaming)
+        client = make_client()
+        # An error before the run starts, here on a message that is only a file
+        event_context = make_message_event_context(ctx, text="", channel="D1")
+        event_context.event["files"] = [{"name": "Q3 <draft>.pdf"}]
+        with patch.object(executor, "_prepare", AsyncMock(side_effect=RuntimeError("boom"))):
+            await run_event(event_context, client, ctx)
+        assert client.assistant_threads_setTitle.call_args.kwargs["title"] == "Q3 &lt;draft&gt;.pdf"
+
+    @pytest.mark.asyncio
     async def test_user_token_post_with_a_bot_id_in_channel_streams(self):
         entity = make_streaming_entity([content("ok " * 60)])
         ctx = make_ctx(agent=entity, streaming=True, respond_to_other_apps=True)
