@@ -3,6 +3,8 @@ import base64
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anyio
+import anyio.lowlevel
 import pytest
 from mcp import StdioServerParameters
 from mcp.types import AudioContent, CallToolResult, TextContent
@@ -2531,3 +2533,151 @@ async def test_retain_session_transport_captures_the_session_id():
     await transport._capture_session_id(response)
 
     assert transport.get_session_id() == "abc123"
+
+
+class _ClosableClient:
+    """Stands in for the fastmcp Client: closing it awaits, and its session is dead afterwards."""
+
+    def __init__(self, block_on_exit=None):
+        self.exited = False
+        self.entered_exit = asyncio.Event()
+        self.block_on_exit = block_on_exit
+        self.session = AsyncMock()
+        self.session.list_tools.side_effect = self._list_tools
+
+    async def _list_tools(self, *args, **kwargs):
+        if self.exited:
+            raise RuntimeError("Client is not connected")
+        return []
+
+    async def __aenter__(self):
+        return self.session
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.exited = True
+        self.entered_exit.set()
+        if self.block_on_exit is not None:
+            await self.block_on_exit.wait()
+        # A cancelled anyio scope raises here, as it does inside the real client.
+        await anyio.lowlevel.checkpoint()
+        return False
+
+
+def _http_mcp_tools() -> MCPTools:
+    return MCPTools(url="http://localhost:8080/mcp", transport="streamable-http")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_via", ["close", "aexit"])
+async def test_cleanup_in_cancelled_anyio_scope_clears_session_and_next_connect_reconnects(exit_via):
+    """A cancelled anyio scope raises at every await, so cleanup is interrupted.
+
+    The toolkit must still drop the closed session, or the next run reuses it and gets no tools.
+    """
+    tools = _http_mcp_tools()
+    first, second = _ClosableClient(), _ClosableClient()
+
+    with patch("agno.tools.mcp.mcp._build_fastmcp_client", side_effect=[first, second]):
+        assert await tools.connect() is True
+
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            if exit_via == "close":
+                await tools.close()
+            else:
+                await tools.__aexit__(None, None, None)
+            pytest.fail("cleanup hid the cancellation")  # pragma: no cover
+
+        assert scope.cancelled_caught
+        assert first.exited
+        assert tools.session is None
+        assert tools._session_context is None
+        assert tools._active_contexts == []
+        assert tools.initialized is False
+
+        assert await tools.connect() is True
+        assert tools.session is second.session
+        await tools.close()
+
+
+@pytest.mark.asyncio
+async def test_close_re_raises_task_cancellation_after_clearing_state():
+    """Task.cancel() is delivered once: if close() swallows it, the caller is never cancelled."""
+    tools = _http_mcp_tools()
+    client = _ClosableClient(block_on_exit=asyncio.Event())
+
+    with patch("agno.tools.mcp.mcp._build_fastmcp_client", return_value=client):
+        assert await tools.connect() is True
+
+    task = asyncio.create_task(tools.close())
+    await client.entered_exit.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert task.cancelled()
+    assert tools.session is None
+    assert tools._session_context is None
+    assert tools.initialized is False
+
+
+@pytest.mark.asyncio
+async def test_close_ignores_cleanup_errors():
+    """A failing client exit is not the caller's problem, and must not leave the session behind."""
+    tools = _http_mcp_tools()
+    tools._initialized = True
+    tools.session = MagicMock()
+    tools._session_context = MagicMock()
+    tools._session_context.__aexit__ = AsyncMock(side_effect=RuntimeError("exit cancel scope in a different task"))
+
+    await tools.close()
+
+    assert tools.session is None
+    assert tools._session_context is None
+    assert tools.initialized is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_via", ["close", "aexit"])
+async def test_cleanup_keeps_a_session_supplied_by_the_caller(exit_via):
+    """A session passed to MCPTools belongs to the caller: cleanup must not drop it.
+
+    Dropping it would make the next connect open a connection of the toolkit's own.
+    """
+    session = AsyncMock()
+    session.list_tools.return_value = MagicMock(tools=[], next_cursor=None)
+    tools = MCPTools(session=session)
+
+    assert await tools.connect() is True
+    if exit_via == "close":
+        await tools.close()
+    else:
+        await tools.__aexit__(None, None, None)
+
+    assert tools.initialized is False
+    assert tools.session is session
+
+    with patch("agno.tools.mcp.mcp._build_fastmcp_client") as build_client:
+        assert await tools.connect() is True
+    build_client.assert_not_called()
+    assert tools.session is session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["agent", "team"])
+async def test_run_cleanup_closes_every_mcp_tool_when_one_close_is_cancelled(owner):
+    """One cancelled close() must not strand the other toolkits, or leave the list for the next run."""
+    from agno.agent._init import disconnect_mcp_tools
+    from agno.team._init import _disconnect_mcp_tools
+
+    cancelled_tool, other_tool = MagicMock(), MagicMock()
+    cancelled_tool.close = AsyncMock(side_effect=asyncio.CancelledError())
+    other_tool.close = AsyncMock()
+    runner = MagicMock()
+    runner._mcp_tools_initialized_on_run = [cancelled_tool, other_tool]
+
+    await (disconnect_mcp_tools if owner == "agent" else _disconnect_mcp_tools)(runner)
+
+    cancelled_tool.close.assert_awaited_once()
+    other_tool.close.assert_awaited_once()
+    assert runner._mcp_tools_initialized_on_run == []
