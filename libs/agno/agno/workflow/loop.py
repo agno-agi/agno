@@ -506,7 +506,7 @@ class Loop:
                     # This is a step that returns multiple outputs (Loop, Condition etc.)
                     iteration_results.extend(step_output)
                     if step_output:  # Add last output to loop tracking
-                        step_name = getattr(step, "name", f"step_{i + 1}")
+                        step_name = getattr(step, "name", None) or f"step_{i + 1}"
                         loop_step_outputs[step_name] = step_output[-1]
 
                         if any(output.stop for output in step_output):
@@ -516,7 +516,7 @@ class Loop:
                 else:
                     # Single StepOutput
                     iteration_results.append(step_output)
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     loop_step_outputs[step_name] = step_output
 
                     if step_output.stop:
@@ -710,7 +710,7 @@ class Loop:
 
                 # Update loop_step_outputs with this step's output
                 if step_outputs_for_iteration:
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     if len(step_outputs_for_iteration) == 1:
                         loop_step_outputs[step_name] = step_outputs_for_iteration[0]
 
@@ -904,7 +904,7 @@ class Loop:
                     # This is a step that returns multiple outputs (Loop, Condition etc.)
                     iteration_results.extend(step_output)
                     if step_output:  # Add last output to loop tracking
-                        step_name = getattr(step, "name", f"step_{i + 1}")
+                        step_name = getattr(step, "name", None) or f"step_{i + 1}"
                         loop_step_outputs[step_name] = step_output[-1]
 
                         if any(output.stop for output in step_output):
@@ -914,7 +914,7 @@ class Loop:
                 else:
                     # Single StepOutput
                     iteration_results.append(step_output)
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     loop_step_outputs[step_name] = step_output
 
                     if step_output.stop:
@@ -1107,7 +1107,7 @@ class Loop:
 
                 # Update loop_step_outputs with this step's output
                 if step_outputs_for_iteration:
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     if len(step_outputs_for_iteration) == 1:
                         loop_step_outputs[step_name] = step_outputs_for_iteration[0]
 

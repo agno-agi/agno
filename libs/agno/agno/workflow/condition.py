@@ -584,7 +584,7 @@ class Condition:
                 if isinstance(step_output, list):
                     all_results.extend(step_output)
                     if step_output:
-                        step_name = getattr(step, "name", f"step_{i}")
+                        step_name = getattr(step, "name", None) or f"step_{i}"
                         log_debug(f"Executing condition step {i + 1}/{len(steps_to_execute)}: {step_name}")
 
                         condition_step_outputs[step_name] = step_output[-1]
@@ -606,14 +606,14 @@ class Condition:
                         )
 
                     all_results.append(step_output)
-                    step_name = getattr(step, "name", f"step_{i}")
+                    step_name = getattr(step, "name", None) or f"step_{i}"
                     condition_step_outputs[step_name] = step_output
 
                     if step_output.stop:
                         logger.info(f"Early termination requested by condition step {step_name}")
                         break
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Condition step {step_name} completed")
 
                 current_step_input = self._update_step_input_from_outputs(
@@ -627,7 +627,7 @@ class Condition:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Condition step {step_name} failed")
 
                 # Check the condition's on_error setting
@@ -837,7 +837,7 @@ class Condition:
                         # Yield other events (streaming content, step events, etc.)
                         yield event
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Condition step {step_name} streaming completed")
 
                 # Propagate executor HITL pause from inner step
@@ -882,7 +882,7 @@ class Condition:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Condition step {step_name} streaming failed")
 
                 # Check the condition's on_error setting
@@ -1039,7 +1039,7 @@ class Condition:
                 if isinstance(step_output, list):
                     all_results.extend(step_output)
                     if step_output:
-                        step_name = getattr(step, "name", f"step_{i}")
+                        step_name = getattr(step, "name", None) or f"step_{i}"
                         condition_step_outputs[step_name] = step_output[-1]
 
                         if any(output.stop for output in step_output):
@@ -1059,14 +1059,14 @@ class Condition:
                         )
 
                     all_results.append(step_output)
-                    step_name = getattr(step, "name", f"step_{i}")
+                    step_name = getattr(step, "name", None) or f"step_{i}"
                     condition_step_outputs[step_name] = step_output
 
                     if step_output.stop:
                         logger.info(f"Early termination requested by condition step {step_name}")
                         break
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Condition step {step_name} async completed")
 
                 current_step_input = self._update_step_input_from_outputs(
@@ -1080,7 +1080,7 @@ class Condition:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Condition step {step_name} async failed")
 
                 # Check the condition's on_error setting
@@ -1291,7 +1291,7 @@ class Condition:
                         # Yield other events (streaming content, step events, etc.)
                         yield event
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Condition step {step_name} async streaming completed")
 
                 # Propagate executor HITL pause from inner step
@@ -1336,7 +1336,7 @@ class Condition:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Condition step {step_name} async streaming failed")
 
                 # Check the condition's on_error setting
