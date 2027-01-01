@@ -218,3 +218,55 @@ def test_mcp_notification_before_result_and_incomplete_identity(monkeypatch, inv
     result = invoke("check", ok=not invalid)
     assert calls[-1] == ("initialize" if invalid else "tools/list")
     assert result["checks"]["mcp"]["ok"] == (not invalid)
+
+
+@pytest.mark.parametrize("method", ["initialize", "tools/list"])
+def test_check_finishes_on_sse_reply_without_waiting_for_disconnect(monkeypatch, method):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost:9100")
+    closed = []
+
+    class Events(httpx.SyncByteStream):
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __iter__(self):
+            yield b": heartbeat\n\n"
+            yield b"data: " + self.payload + b"\n\n"
+            raise httpx.ReadTimeout("Connection is still open")
+
+        def close(self):
+            closed.append(True)
+
+    def mutate(req, res, calls):
+        if calls[-1] == method:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Events(res.content))
+        return res
+
+    calls = install(monkeypatch, FakeAgentOS(auth_mode="none"), mutate)
+    result = invoke("check")
+    assert closed == [True]
+    assert result["checks"]["mcp"]["ok"]
+    assert calls[-1] == "tools/list"
+
+
+def test_check_stops_at_deadline_during_sse_heartbeats(monkeypatch):
+    monkeypatch.setenv("AGENTOS_URL", "http://localhost:9100")
+    monkeypatch.setattr(check, "CHECK_TIMEOUT", 2)
+    now = [0]
+    monkeypatch.setattr(check.time, "monotonic", lambda: now[0])
+
+    class NoReply(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(10):
+                now[0] += 1
+                yield b": heartbeat\n\n"
+
+    def mutate(req, res, calls):
+        if calls[-1] == "initialize":
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=NoReply())
+        return res
+
+    calls = install(monkeypatch, FakeAgentOS(auth_mode="none"), mutate)
+    assert not invoke("check", ok=False)["checks"]["mcp"]["ok"]
+    assert now[0] == 2
+    assert calls[-1] == "initialize"

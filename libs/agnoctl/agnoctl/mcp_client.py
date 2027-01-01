@@ -8,7 +8,7 @@ plain httpx so the CLI does not depend on the mcp package.
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -41,26 +41,34 @@ class MCPVerifyResult:
         }
 
 
-def _parse_jsonrpc_body(response: httpx.Response, expected_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
-    """Skip SSE notifications preceding the response to a specific RPC."""
-    content_type = response.headers.get("content-type", "")
-    text = response.text
-    if "text/event-stream" in content_type:
-        for line in text.splitlines():
-            line = line.strip()
+def _parse_jsonrpc_body(
+    response: httpx.Response, expected_id: Optional[int], remaining: Callable[[], float]
+) -> Optional[Dict[str, Any]]:
+    """Read through the matching reply. An SSE server can keep sending heartbeats after it."""
+    if "text/event-stream" in response.headers.get("content-type", "").lower():
+        data: List[str] = []
+        for line in response.iter_lines():
+            remaining()
             if line.startswith("data:"):
-                payload = line[len("data:") :].strip()
-                if payload:
-                    try:
-                        parsed = json.loads(payload)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(parsed, dict) and (expected_id is None or parsed.get("id") == expected_id):
-                        return parsed
+                data.append(line[5:].lstrip())
+            elif not line and data:
+                payload = "\n".join(data)
+                data.clear()
+                try:
+                    parsed = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict) and (expected_id is None or parsed.get("id") == expected_id):
+                    return parsed
         return None
+
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        remaining()
+        body.extend(chunk)
     try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
+        parsed = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -109,11 +117,16 @@ def _verify_mcp(
         with build_client(timeout=timeout) as client:
             if strict:
                 client.follow_redirects = False
-            init_response = client.post(
-                mcp_url,
-                headers=headers,
-                timeout=remaining(),
-                json={
+
+            def post(message: Dict[str, Any]) -> Tuple[httpx.Response, Optional[Dict[str, Any]]]:
+                with client.stream("POST", mcp_url, headers=headers, timeout=remaining(), json=message) as response:
+                    remaining()
+                    if not response.is_success or "id" not in message:
+                        return response, None
+                    return response, _parse_jsonrpc_body(response, message["id"] if strict else None, remaining)
+
+            init_response, init_message = post(
+                {
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "initialize",
@@ -154,7 +167,6 @@ def _verify_mcp(
                     status_code=init_response.status_code,
                     error="MCP initialize failed with HTTP " + str(init_response.status_code) + ".",
                 )
-            init_message = _parse_jsonrpc_body(init_response, 1 if strict else None)
             if init_message is None or "result" not in init_message:
                 return MCPVerifyResult(
                     ok=False,
@@ -185,28 +197,18 @@ def _verify_mcp(
             if session_id:
                 headers[SESSION_HEADER] = session_id
 
-            initialized = client.post(
-                mcp_url,
-                headers=headers,
-                timeout=remaining(),
-                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            )
-
+            initialized, _ = post({"jsonrpc": "2.0", "method": "notifications/initialized"})
             if strict and not initialized.is_success:
-                return MCPVerifyResult(ok=False, error="MCP initialized notification failed.")
-            tools_response = client.post(
-                mcp_url,
-                headers=headers,
-                timeout=remaining(),
-                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-            )
+                return MCPVerifyResult(
+                    ok=False, status_code=initialized.status_code, error="MCP initialized notification failed."
+                )
+            tools_response, tools_message = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             if tools_response.status_code >= 400:
                 return MCPVerifyResult(
                     ok=False,
                     status_code=tools_response.status_code,
                     error="MCP tools/list failed with HTTP " + str(tools_response.status_code) + ".",
                 )
-            tools_message = _parse_jsonrpc_body(tools_response, 2 if strict else None)
             if tools_message is None or "result" not in tools_message:
                 return MCPVerifyResult(
                     ok=False,
