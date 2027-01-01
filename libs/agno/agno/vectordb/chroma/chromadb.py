@@ -25,6 +25,7 @@ from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
     raise_search_errors,
@@ -854,6 +855,8 @@ class ChromaDb(VectorDb):
         ``""`` included, reads that owner's collection plus the base one, which holds
         content uploaded with no owner. Collections that don't exist yet are skipped.
         """
+        if exact_owner_search.get() and user_id is None:
+            return [self._get_or_create_collection(None)]
         if user_id is None:
             return self._all_owner_collections()
 
@@ -869,8 +872,12 @@ class ChromaDb(VectorDb):
                     result.append(self.client.get_collection(name=user_name))
                     self._user_collections[user_name] = result[-1]
             except Exception:
+                if exact_owner_search.get():
+                    raise
                 log_debug(f"No collection yet for user_id={user_id!r}; only shared scope will be queried")
 
+        if exact_owner_search.get():
+            return result
         try:
             result.append(self._get_or_create_collection(None))
         except Exception:

@@ -19,6 +19,7 @@ from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
     raise_search_errors,
@@ -286,6 +287,10 @@ class UpstashVectorDb(VectorDb):
 
     def _user_scope_filter_str(self, user_id: Optional[str]) -> str:
         """Owner-scope predicate: the caller's own chunks plus the shared bucket, empty when unscoped."""
+        if exact_owner_search.get():
+            return (
+                f"HAS NOT FIELD {self.USER_ID_KEY}" if user_id is None else _equals_predicate(self.USER_ID_KEY, user_id)
+            )
         if user_id is None:
             return ""
         return f"({_equals_predicate(self.USER_ID_KEY, user_id)} OR HAS NOT FIELD {self.USER_ID_KEY})"
@@ -484,6 +489,7 @@ class UpstashVectorDb(VectorDb):
                     Document(
                         content=result.data,
                         id=result.id,
+                        content_id=(result.metadata or {}).get("content_id"),
                         meta_data=result.metadata or {},
                         embedder=self.embedder,
                         embedding=result.vector,

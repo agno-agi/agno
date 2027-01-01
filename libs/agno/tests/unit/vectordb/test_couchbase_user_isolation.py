@@ -260,6 +260,14 @@ class TestOwnerFoldedId:
 class TestSearchScope:
     """A scoped search matches the caller's own chunks or ``__shared__``; ``None`` applies no scope"""
 
+    def test_management_scope(self):
+        from agno.vectordb.base import strict_search
+
+        db = _make_db()
+        with strict_search(exact_owner=True):
+            assert db._user_scope_query("alice").encodable["term"] == "alice"
+            assert db._user_scope_query(None).encodable["term"] == "__shared__"
+
     def test_user_scope_query_is_own_or_shared(self):
         db = _make_db()
         q = db._user_scope_query("alice")

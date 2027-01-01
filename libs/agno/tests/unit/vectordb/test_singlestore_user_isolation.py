@@ -141,6 +141,14 @@ class TestSearchScope:
         db.search("salary", limit=10, user_id=user_id)
         return _find_stmt(sess, "SELECT")
 
+    def test_management_scope(self, singlestore_db):
+        from agno.vectordb.base import strict_search
+
+        with strict_search(exact_owner=True):
+            personal = self._search_select(singlestore_db, "alice")
+            assert "alice" in _params(personal).values() and " OR " not in str(personal)
+            assert "user_id IS NULL" in str(self._search_select(singlestore_db, None))
+
     def test_scoped_search_is_own_or_shared_with_uid_bound(self, singlestore_db):
         stmt = self._search_select(singlestore_db, "alice")
         sql = str(stmt)

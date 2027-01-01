@@ -166,6 +166,10 @@ Developer goal: {instructions or "Help a new user understand and start using thi
     return [ranked[i] for i in ids[:limit]]
 
 
+class _UnknownContent(ValueError):
+    """A target outside the caller's refreshable content."""
+
+
 async def _ingest(
     knowledge: Knowledge,
     *,
@@ -410,7 +414,7 @@ async def _refresh(
     }
     ids = list(rows) if content_ids is None else list(dict.fromkeys(content_ids))
     if any(i not in rows for i in ids):
-        raise ValueError("Unknown or non-website content ID")
+        raise _UnknownContent("Unknown or non-website content ID. Use list_content to select indexed website pages.")
     report = IngestionReport(selection="explicit")
     urls = []
     for ident in ids:

@@ -1151,7 +1151,7 @@ class Knowledge(RemoteKnowledge):
             auth=auth,
             user_id=user_id,
         )
-        content.content_hash = self._build_content_hash(content)
+        content.content_hash = self._insert_hash(content)
         content.id = generate_id(content.content_hash)
 
         self._load_content(content, upsert, skip_if_exists, include, exclude)
@@ -1225,7 +1225,7 @@ class Knowledge(RemoteKnowledge):
             auth=auth,
             user_id=user_id,
         )
-        content.content_hash = self._build_content_hash(content)
+        content.content_hash = await self._ainsert_hash(content)
         content.id = generate_id(content.content_hash)
 
         await self._aload_content(content, upsert, skip_if_exists, include, exclude)
@@ -3340,14 +3340,8 @@ class Knowledge(RemoteKnowledge):
             return None
         return digest.hexdigest()
 
-    def _prepare_folder_file_content(self, content: Content, file_path) -> Content:
-        """The child Content for one file of a folder load.
-
-        Hash inputs are exactly what the per-file recursion has always used (the
-        caller's name/metadata and the file path), so ids match rows written by
-        earlier releases; display name and ``_agno`` bookkeeping land after the id
-        is fixed, mirroring the page-row ordering rule.
-        """
+    def _prepare_folder_file_content(self, content: Content, file_path, previous_ids: Set[str]) -> Content:
+        """Preserve IDs already owned by this folder without a catalog lookup per file."""
         file_content = Content(
             name=content.name,
             path=str(file_path),
@@ -3356,7 +3350,11 @@ class Knowledge(RemoteKnowledge):
             reader=content.reader,
             user_id=content.user_id,
         )
-        file_content.content_hash = self._build_content_hash(file_content)
+        if previous_ids and self._scopes_upload(file_content):
+            original = self._build_content_hash(file_content, scoped=False)
+            if generate_id(original) in previous_ids:
+                file_content.content_hash = original
+        file_content.content_hash = file_content.content_hash or self._build_content_hash(file_content)
         file_content.id = generate_id(file_content.content_hash)
         file_content.name = file_path.name
         file_content.metadata = set_agno_metadata(file_content.metadata, "source_type", "folder")
@@ -3425,8 +3423,9 @@ class Knowledge(RemoteKnowledge):
         child_ids: List[str] = []
         failed: List[Dict[str, str]] = []
         files_loaded = 0
+        previous_ids = set(previous_children)
         for file_path in files:
-            file_content = self._prepare_folder_file_content(content, file_path)
+            file_content = self._prepare_folder_file_content(content, file_path, previous_ids)
             child_ids.append(file_content.id)  # type: ignore[arg-type]
 
             digest = get_agno_metadata(file_content.metadata, "content_digest")
@@ -3539,8 +3538,9 @@ class Knowledge(RemoteKnowledge):
         child_ids: List[str] = []
         failed: List[Dict[str, str]] = []
         files_loaded = 0
+        previous_ids = set(previous_children)
         for file_path in files:
-            file_content = self._prepare_folder_file_content(content, file_path)
+            file_content = self._prepare_folder_file_content(content, file_path, previous_ids)
             child_ids.append(file_content.id)  # type: ignore[arg-type]
 
             digest = get_agno_metadata(file_content.metadata, "content_digest")
@@ -4600,7 +4600,40 @@ class Knowledge(RemoteKnowledge):
 
         return None
 
-    def _build_content_hash(self, content: Content) -> str:
+    def _scopes_upload(self, content: Content) -> bool:
+        return bool(
+            self.name
+            and self.contents_db is not None
+            and not content.file_type
+            and (content.path or (content.name and content.file_data and content.file_data.type == "Text"))
+        )
+
+    def _owns_upload(self, row: Optional[KnowledgeRow], content: Content, parent_id: Optional[str] = None) -> bool:
+        return bool(
+            row
+            and row.linked_to == self.name
+            and row.user_id == content.user_id
+            and get_agno_metadata(row.metadata, "parent_id") == parent_id
+        )
+
+    def _insert_hash(self, content: Content) -> str:
+        # SDK uploads made before collection scoping must update their original row.
+        if self._scopes_upload(content):
+            original = self._build_content_hash(content, scoped=False)
+            row = self._catalog_row(generate_id(original), user_id=content.user_id)
+            if self._owns_upload(row, content):
+                return original
+        return self._build_content_hash(content)
+
+    async def _ainsert_hash(self, content: Content, *, parent_id: Optional[str] = None) -> str:
+        if self._scopes_upload(content):
+            original = self._build_content_hash(content, scoped=False)
+            row = await self._acatalog_row(generate_id(original), user_id=content.user_id)
+            if self._owns_upload(row, content, parent_id):
+                return original
+        return self._build_content_hash(content)
+
+    def _build_content_hash(self, content: Content, *, scoped: bool = True) -> str:
         """
         Build the content hash from the content.
 
@@ -4676,6 +4709,8 @@ class Knowledge(RemoteKnowledge):
             hash_parts.append(fallback)
 
         hash_input = ":".join(hash_parts)
+        if scoped and self._scopes_upload(content):
+            hash_input = json.dumps([self.name, hash_input])
         return hashlib.sha256(hash_input.encode()).hexdigest()
 
     def _build_document_content_hash(self, document: Document, content: Content) -> str:
@@ -5279,7 +5314,8 @@ class Knowledge(RemoteKnowledge):
             content_row.updated_at = int(time.time())
             self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
 
-            if self.vector_db:
+            # LightRAG owns its remote metadata and only supports catalog updates here.
+            if self.vector_db and type(self.vector_db).__name__ != "LightRag":
                 # Strip _agno from metadata sent to vector_db — only user fields should be searchable
                 user_metadata = strip_agno_metadata(content.metadata) or {}
                 self.vector_db.update_metadata(content_id=content.id, metadata=user_metadata)
@@ -5340,7 +5376,8 @@ class Knowledge(RemoteKnowledge):
             else:
                 self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
 
-            if self.vector_db:
+            # LightRAG owns its remote metadata and only supports catalog updates here.
+            if self.vector_db and type(self.vector_db).__name__ != "LightRag":
                 # Strip _agno from metadata sent to vector_db — only user fields should be searchable
                 user_metadata = strip_agno_metadata(content.metadata) or {}
                 self.vector_db.update_metadata(content_id=content.id, metadata=user_metadata)

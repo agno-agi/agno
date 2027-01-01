@@ -849,7 +849,9 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
                     metadata=dict(strip_agno_metadata(existing.metadata) or {}) or None,
                     user_id=existing.user_id,
                 )
-                candidate.content_hash = knowledge._build_content_hash(candidate)
+                candidate.content_hash = await knowledge._ainsert_hash(
+                    candidate, parent_id=get_agno_metadata(existing.metadata, "parent_id")
+                )
                 candidate.id = generate_id(candidate.content_hash)
                 if candidate.id == content_id:
                     background_tasks.add_task(process_content, knowledge, candidate, None, None, None, None)

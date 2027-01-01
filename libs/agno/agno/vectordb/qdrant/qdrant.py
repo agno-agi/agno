@@ -15,7 +15,7 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error
+from agno.vectordb.base import VectorDb, embed_before_replace, exact_owner_search, is_rate_limit_error
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -875,6 +875,12 @@ class Qdrant(VectorDb):
         ``IsEmptyCondition`` matches a ``user_id`` that is null as well as one that is absent.
         """
         # Only ``None`` is unscoped — an empty string is an owner like any other
+        if exact_owner_search.get():
+            if user_id is None:
+                return models.Filter(must=[models.IsEmptyCondition(is_empty=models.PayloadField(key=self.USER_ID_KEY))])
+            return models.Filter(
+                must=[models.FieldCondition(key=self.USER_ID_KEY, match=models.MatchValue(value=user_id))]
+            )
         if user_id is None:
             return None
         return models.Filter(

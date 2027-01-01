@@ -342,3 +342,77 @@ async def test_tool_output_validation_is_live_only(use_async):
     assert not check.score(RunOutput.from_dict(run.to_dict())).passed
     typed.result = "4 files"
     assert not check.score(run).passed
+
+
+def test_knowledge_budget_survives_two_confirmations(tmp_path):
+    from unittest.mock import MagicMock
+
+    from agno.knowledge import IngestionReport, Knowledge
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    db = SqliteDb(db_file=str(tmp_path / "agent.db"))
+    kb = Knowledge(name="Docs", db=db, vector_db=MagicMock())
+    kb.ingest = MagicMock(return_value=IngestionReport(selected=["https://docs.example.com/a"]))
+    tools = KnowledgeManagementTools(kb, max_pages=1, requires_confirmation_tools=["ingest_pages"])
+    calls = [
+        ModelResponse(
+            role="assistant",
+            tool_calls=[
+                {
+                    "id": path,
+                    "type": "function",
+                    "function": {
+                        "name": "ingest_pages",
+                        "arguments": '{"urls":["https://docs.example.com/' + path + '"]}',
+                    },
+                }
+            ],
+        )
+        for path in ("a", "b")
+    ]
+    agent = Agent(
+        model=ScriptedModel([*calls, ModelResponse(role="assistant", content="done")]),
+        db=db,
+        tools=[tools],
+        telemetry=False,
+    )
+    run = agent.run("Load both pages", session_id="s")
+    for _ in range(2):
+        assert run.is_paused
+        run = agent.continue_run(
+            run_id=run.run_id, session_id="s", requirements=_client_requirements(run, "knowledge_management")
+        )
+    kb.ingest.assert_called_once()
+    assert "budget" in run.tools[-1].result
+
+
+def test_management_tools_keep_the_agents_own_search(tmp_path):
+    from unittest.mock import MagicMock
+
+    from agno.knowledge import Knowledge
+    from agno.knowledge.document import Document
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    db = SqliteDb(db_file=str(tmp_path / "agent.db"))
+    primary = Knowledge(name="Primary", db=db, vector_db=MagicMock())
+    primary.search = MagicMock(return_value=[Document(content="From primary")])
+    managed = Knowledge(name="Managed", db=db, vector_db=MagicMock())
+    call = ModelResponse(
+        role="assistant",
+        tool_calls=[
+            {
+                "id": "search",
+                "type": "function",
+                "function": {"name": "search_knowledge_base", "arguments": '{"query":"find"}'},
+            }
+        ],
+    )
+    agent = Agent(
+        model=ScriptedModel([call, ModelResponse(role="assistant", content="done")]),
+        knowledge=primary,
+        tools=[KnowledgeManagementTools(managed)],
+        telemetry=False,
+    )
+    run = agent.run("Search primary")
+    primary.search.assert_called_once()
+    assert "From primary" in run.tools[0].result
