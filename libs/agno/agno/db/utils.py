@@ -2811,6 +2811,16 @@ def get_sort_value(record: Dict[str, Any], sort_by: str) -> Any:
     return value
 
 
+def escape_like_wildcards(query: str) -> str:
+    """Escape LIKE wildcards in a query so it matches literally.
+
+    ``\\``, ``%`` and ``_`` are escaped so a LIKE/ILIKE pattern built from
+    the query (passed with ``escape="\\\\"``) matches the query text itself
+    instead of treating those characters as wildcards.
+    """
+    return query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def learning_search_patterns(query: str) -> List[str]:
     """Build the ILIKE patterns for a learnings text search.
 
