@@ -227,9 +227,13 @@ def _parse_image_dimensions_from_bytes(data: bytes, img_type: Optional[str] = No
 
     if img_type == "png":
         # PNG IHDR chunk: width at offset 16, height at offset 20 (big-endian)
+        if len(data) < 24:
+            return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
         return struct.unpack(">LL", data[16:24])
     elif img_type == "gif":
         # GIF logical screen descriptor: width/height at offset 6 (little-endian)
+        if len(data) < 10:
+            return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
         return struct.unpack("<HH", data[6:10])
     elif img_type == "jpeg":
         # JPEG requires scanning for SOF (Start of Frame) markers
@@ -242,27 +246,45 @@ def _parse_image_dimensions_from_bytes(data: bytes, img_type: Optional[str] = No
                 f.seek(size, 1)
                 byte = f.read(1)
                 # Skip any padding 0xFF bytes
-                while ord(byte) == 0xFF:
+                while byte == b"\xff":
                     byte = f.read(1)
+                if not byte:
+                    return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
                 ftype = ord(byte)
-                size = struct.unpack(">H", f.read(2))[0] - 2
+                raw_size = f.read(2)
+                if len(raw_size) < 2:
+                    return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
+                size = struct.unpack(">H", raw_size)[0] - 2
+                if size < 0:
+                    return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
             f.seek(1, 1)  # Skip precision byte
-            h, w = struct.unpack(">HH", f.read(4))
+            dims = f.read(4)
+            if len(dims) < 4:
+                return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
+            h, w = struct.unpack(">HH", dims)
         return w, h
     elif img_type == "webp":
         # WebP has three encoding formats with different dimension locations
+        if len(data) < 16:
+            return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
         if data[12:16] == b"VP8X":
             # Extended format: 24-bit dimensions stored in 3 bytes each
+            if len(data) < 30:
+                return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
             w = struct.unpack("<I", data[24:27] + b"\x00")[0] + 1
             h = struct.unpack("<I", data[27:30] + b"\x00")[0] + 1
             return w, h
         elif data[12:16] == b"VP8 ":
             # Lossy format: dimensions in first frame header, 14-bit masked
+            if len(data) < 30:
+                return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
             w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
             h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
             return w, h
         elif data[12:16] == b"VP8L":
             # Lossless format: dimensions bit-packed in 4 bytes
+            if len(data) < 25:
+                return DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT
             bits = struct.unpack("<I", data[21:25])[0]
             w = (bits & 0x3FFF) + 1
             h = ((bits >> 14) & 0x3FFF) + 1

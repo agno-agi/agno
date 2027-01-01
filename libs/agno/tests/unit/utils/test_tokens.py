@@ -470,3 +470,29 @@ async def test_model_acount_tokens_with_schema():
 
     # Schema should add tokens
     assert tokens_with_schema > tokens_no_schema
+
+
+@pytest.mark.parametrize(
+    ("img_type", "data"),
+    [
+        ("png", b"\x89PNG\r\n\x1a\nshort"),
+        ("gif", b"GIF89a"),
+        ("jpeg", b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc0\x00\x05\x08\x00"),
+        ("jpeg", b"\xff\xd8\xff\xe0\x00\x00"),
+        ("webp", b"RIFF\x00\x00\x00\x00WEBPVP8 "),
+        ("webp", b"RIFF\x00\x00\x00\x00WEBPVP8X\x00\x00\x00\x00"),
+        ("webp", b"RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00"),
+    ],
+)
+def test_parse_image_dimensions_truncated_headers(img_type: str, data: bytes):
+    from agno.utils.tokens import (
+        DEFAULT_IMAGE_HEIGHT,
+        DEFAULT_IMAGE_WIDTH,
+        _parse_image_dimensions_from_bytes,
+    )
+
+    assert _parse_image_dimensions_from_bytes(data, img_type) == (
+        DEFAULT_IMAGE_WIDTH,
+        DEFAULT_IMAGE_HEIGHT,
+    )
+
