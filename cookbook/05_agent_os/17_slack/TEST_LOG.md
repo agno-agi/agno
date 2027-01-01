@@ -88,6 +88,31 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
 ---
 
+### channel_listening.py
+
+**Status:** PASS
+
+**Description:** Every channel message reaches the agent; untagged ones are answered only when useful.
+
+**Result:**
+- Tested on 2026-12-20 in a Slack workspace, on real channel messages of a test
+  user whose events were signed deliveries.
+- Answered in a thread: "is anyone around who knows how to rebase onto main?",
+  its follow-up "and how do I undo that again?", and a question to everyone
+  that opened with another member's mention ("... is out today, can anyone tell
+  me how to undo a commit?").
+- No reply: "lunch at 1?", two thank-yous and a review request
+  to another member.
+- "how do I rename a git branch?", asked of another member, was left alone in one
+  run and answered in the other: the model decides.
+- "lunch at 1?" with a mention of the bot was answered, with its loading
+  indicator.
+- 2026-12-21, with the example's `relevant_instructions`: "when is payroll this
+  month?" and "lunch at 1?" got no reply; "is anyone around who knows how to
+  rebase onto main?" was answered.
+
+---
+
 ### streaming_ux.py
 
 **Status:** PASS

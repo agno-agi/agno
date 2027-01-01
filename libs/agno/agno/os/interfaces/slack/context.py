@@ -8,6 +8,7 @@ try:
 except ImportError as e:
     raise ImportError("Slack dependencies not installed. Please install using `pip install 'agno[slack]'`") from e
 
+from agno.agent import Agent
 from agno.os.interfaces.slack.helpers import (
     BotNameResolver,
     EventDeduplicator,
@@ -19,7 +20,7 @@ from agno.os.interfaces.slack.helpers import (
 )
 from agno.os.interfaces.slack.runs import SlackRuns
 from agno.os.interfaces.slack.security import resolve_signing_secret, resolve_token
-from agno.team import RemoteTeam
+from agno.team import RemoteTeam, Team
 from agno.utils.log import log_warning
 
 
@@ -37,6 +38,8 @@ class SlackContext:
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True
     reply_to_thread_after_mention: bool = False
+    reply_to_relevant_only: bool = False
+    relevant_instructions: Optional[str] = None
     streaming: bool = True
     generated_views: bool = True
     loading_messages: Optional[List[str]] = None
@@ -102,16 +105,23 @@ def build_context(
     authorize_senders: bool = False,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    reply_to_relevant_only: bool = False,
+    relevant_instructions: Optional[str] = None,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
     Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
+    reply_to_relevant_only is stored as False where it cannot apply.
     """
     if not isinstance(reply_to_thread_after_mention, bool):
         raise TypeError("reply_to_thread_after_mention must be True or False")
+    if not isinstance(reply_to_relevant_only, bool):
+        raise TypeError("reply_to_relevant_only must be True or False")
     entity = agent or team or workflow
     if entity is None:
         raise ValueError("Slack requires an agent, team, or workflow")
+    # Only a local Agent or Team that sees every channel message can be given skip_reply for one
+    reply_to_relevant_only = reply_to_relevant_only and not reply_to_mentions_only and isinstance(entity, (Agent, Team))
     # entity_type drives event dispatch (agent vs team vs workflow events)
     entity_type: Literal["agent", "team", "workflow"] = "agent" if agent else "team" if team else "workflow"
     # Member HITL needs member runs embedded on Team run (member_responses).
@@ -132,6 +142,8 @@ def build_context(
         ssl=ssl,
         reply_to_mentions_only=reply_to_mentions_only,
         reply_to_thread_after_mention=reply_to_thread_after_mention,
+        reply_to_relevant_only=reply_to_relevant_only,
+        relevant_instructions=relevant_instructions,
         streaming=streaming,
         generated_views=generated_views,
         loading_messages=loading_messages,
@@ -175,6 +187,8 @@ class EventContext:
     # What Super Agent posted, the action it asked about, and whether that action still applies
     proactive_thread: Optional[Dict[str, Any]] = None
     thread_context: Optional[List[Dict[str, str]]] = None
+    # The turn that may stay silent is a channel message (reply_to_relevant_only), not an untagged thread reply
+    channel_message: bool = False
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False

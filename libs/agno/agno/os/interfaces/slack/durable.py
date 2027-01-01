@@ -77,6 +77,12 @@ def turn_payload(
         }
         if event_context.thread_context is not None:
             payload[SLACK_KEY]["followup"] = True
+            # The worker builds the turn's skip_reply, so it is given the developer's rule for it
+            if ctx.relevant_instructions:
+                payload[SLACK_KEY]["relevant_instructions"] = ctx.relevant_instructions
+        if event_context.channel_message:
+            payload[SLACK_KEY]["channel_message"] = True
+            payload[SLACK_KEY]["takes_part"] = bool(event_context.thread_context)
         if event_context.choice is not None:
             payload[SLACK_KEY]["choice"] = event_context.choice
         if payload_is_queueable(payload):

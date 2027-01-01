@@ -22,8 +22,8 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
     update_message,
 )
-from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.ids import parse_view_choice_action_id, parse_view_picked_block_id, view_picked_block_id
+from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.security import (
     arecord_slack_decision,
     authorize_run,
@@ -51,6 +51,24 @@ _IGNORED_SUBTYPES = frozenset(
         "channel_leave",
         "channel_topic",
         "channel_purpose",
+        "channel_name",
+        "channel_archive",
+        "channel_unarchive",
+        "channel_convert_to_private",
+        "channel_convert_to_public",
+        "channel_posting_permissions",
+        "group_join",
+        "group_leave",
+        "group_topic",
+        "group_purpose",
+        "group_name",
+        "group_archive",
+        "group_unarchive",
+        "pinned_item",
+        "unpinned_item",
+        "reminder_add",
+        "bot_add",
+        "bot_remove",
     }
 )
 
@@ -110,10 +128,14 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
     return True
 
 
+def _is_channel_message(event: Dict[str, Any]) -> bool:
+    return event.get("type") == "message" and event.get("channel_type") != "im"
+
+
 def _is_thread_followup(event: Dict[str, Any], ctx: SlackContext) -> bool:
     if not ctx.reply_to_thread_after_mention or not ctx.reply_to_mentions_only or not ctx.bot_user_id:
         return False
-    if event.get("type") != "message" or event.get("channel_type") == "im":
+    if not _is_channel_message(event):
         return False
 
     channel = event.get("channel")
@@ -121,6 +143,16 @@ def _is_thread_followup(event: Dict[str, Any], ctx: SlackContext) -> bool:
     if not channel or not thread_ts or thread_ts == event.get("ts") or not event.get("user") or _is_bot_message(event):
         return False
     # The app_mention delivery handles a tagged reply.
+    return f"<@{ctx.bot_user_id}>" not in (event.get("text") or "")
+
+
+def _is_untagged_channel_message(event: Dict[str, Any], ctx: SlackContext) -> bool:
+    """Whether a channel message that does not mention the bot may be skipped."""
+    if not ctx.reply_to_relevant_only or not ctx.bot_user_id:
+        return False
+    if not _is_channel_message(event):
+        return False
+    # A message that mentions the bot is addressed to it.
     return f"<@{ctx.bot_user_id}>" not in (event.get("text") or "")
 
 
@@ -143,7 +175,8 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
     selective = isinstance(ctx.entity, (Agent, Team))
     if cached is True and not selective:
         return True
-    if cached is not True and cached is not None and time.monotonic() < cached:
+    # Under reply_to_relevant_only the agent may have answered in the thread since, so it is read for each reply
+    if cached is not True and cached is not None and time.monotonic() < cached and not ctx.reply_to_relevant_only:
         return False
     engaged = cached is True
     root = None
@@ -238,7 +271,13 @@ async def handle_message(
     ):
         return
     event_context = new_event_context(payload, ctx, choice)
-    if responds and ctx.reply_to_thread_after_mention and event.get("type") == "app_mention":
+    # A view's choice answers the bot, so only a typed channel message can be skipped
+    if responds and choice is None and _is_untagged_channel_message(event, ctx):
+        event_context.thread_context, event_context.channel_message = [], True
+    if responds and (
+        (ctx.reply_to_thread_after_mention and event.get("type") == "app_mention")
+        or (ctx.reply_to_relevant_only and _engages_bot(event, ctx))
+    ):
         # A mention opens its thread to untagged replies, over an earlier lookup that found none
         ctx.lookup_cache.set(_thread_key(event_context.channel, event_context.thread_ts), True)
     # The same message is already being answered (app_mention + message, or a redelivery),
@@ -252,6 +291,9 @@ async def handle_message(
         if not responds and (not await _thread_engages_bot(event_context, client, ctx) or event_context.stopped):
             ctx.runs.unregister(event_context.run_id)
             return
+        # The agent is shown the thread it takes part in, since a short reply can answer its question or report
+        if event_context.channel_message and event_context.thread_ts != event_context.message_ts:
+            await _thread_engages_bot(event_context, client, ctx)
         await resolve_context(event_context, payload, client, ctx)
         authorized = await _authorize_event(event_context, client, ctx)
         if authorized:

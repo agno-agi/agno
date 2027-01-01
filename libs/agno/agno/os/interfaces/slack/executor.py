@@ -25,6 +25,7 @@ from agno.agents._hitl import (
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.exceptions import InputCheckError, SessionBusyError
+from agno.os.interfaces.slack.builders import _USER_MENTION
 from agno.os.interfaces.slack.durable import (
     accept_turn,
     cancel_paused_ticket,
@@ -35,7 +36,7 @@ from agno.os.interfaces.slack.durable import (
     waits_behind_stop,
 )
 from agno.os.interfaces.slack.events import STOPPED_TEXT, WORKFLOW_PAUSED_TEXT, _normalize_event, process_event
-from agno.os.interfaces.slack.followups import followup_context, skipped_reply
+from agno.os.interfaces.slack.followups import channel_message_note, followup_context, made_media, skipped_reply
 from agno.os.interfaces.slack.helpers import (
     build_run_metadata,
     clear_status,
@@ -115,6 +116,12 @@ _REMOTE_TYPES = (RemoteAgent, RemoteTeam, RemoteWorkflow)
 # How long a queued run whose ticket is no longer live may take to show how it ended
 _TICKET_SETTLED_SECONDS = 10.0
 
+# How long the stored run of a cut reply is waited on; a shutdown gives its replies 5 seconds to end
+_CUT_RUN_STORED_SECONDS = 1.5
+
+# What a Team leader hands work to its members with; the tools that ran are the members' own
+_DELEGATE_TOOLS = frozenset({"delegate_task_to_member", "delegate_task_to_members"})
+
 # Stands for the stored run of a ticket a worker has not settled yet
 _UNSETTLED_RUN = SimpleNamespace(status=RunStatus.running)
 
@@ -145,6 +152,17 @@ def _slack_dependencies(event_context: "EventContext", ctx: "SlackContext") -> D
         dependencies["Slack user_id"] = event_context.owner
     if event_context.thread_context:
         dependencies["Slack thread context (quoted messages)"] = event_context.thread_context
+    if event_context.channel_message:
+        dependencies["Slack message addressed to you"] = channel_message_note(ctx.relevant_instructions)
+        # A tag is only an id, which the agent cannot tell from its own
+        tagged = {f"<@{user_id}>": "another person, not you" for user_id in _USER_MENTION.findall(event_context.text)}
+        if tagged:
+            dependencies["Slack users tagged in the message"] = tagged
+    elif (
+        event_context.thread_context is not None and ctx.relevant_instructions and isinstance(ctx.entity, (Agent, Team))
+    ):
+        # Told in the message itself: in the tool description alone Super Agent left the rule unfollowed
+        dependencies["Slack rule for which replies to answer"] = channel_message_note(ctx.relevant_instructions)
     # A reply under a proactive post is given the post, its requested action and what its item is now.
     if event_context.proactive_thread:
         dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
@@ -213,7 +231,13 @@ def _start_run(event_context: "EventContext", ctx: "SlackContext", message_text:
     if payload is not None:
         return _follow_stored(_queued_events(ctx, event_context, payload), ctx, event_context)
     if event_context.thread_context is not None:
-        kwargs["run_context"] = followup_context(event_context.run_id, event_context.session_id, event_context.user_id)
+        kwargs["run_context"] = followup_context(
+            event_context.run_id,
+            event_context.session_id,
+            event_context.user_id,
+            channel_message=event_context.channel_message,
+            relevant_instructions=ctx.relevant_instructions,
+        )
     return entity.arun(message_text, **kwargs)
 
 
@@ -450,10 +474,19 @@ async def _render(
                 ):
                     continue
                 if kind == RunEvent.tool_call_started.value:
-                    await start_status(
-                        client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
-                    )
-                    deciding = False
+                    if event_context.channel_message:
+                        # The agent can still skip after a search, so the stream holds the text and the tools' cards
+                        if state.has_content():
+                            await stream.append(markdown_text=f"{state.flush()}\n\n")
+                    else:
+                        await start_status(
+                            client,
+                            event_context.channel,
+                            event_context.thread_ts,
+                            ctx.loading_text,
+                            ctx.loading_messages,
+                        )
+                        deciding = False
         state.collect_media(chunk)
         try:
             buffered = len(state.text_buffer)
@@ -513,6 +546,26 @@ async def _record_checked_results(event: "EventContext", ctx: "SlackContext", re
         log_warning(f"Could not record background results already sent to Slack: {exc}")
 
 
+def _tools_run(run: Any) -> List[str]:
+    """The names of the tools a run and its Team members called, without skip_reply, which does nothing."""
+    # A failed run keeps its tool results in its messages; its tools can be empty
+    results = [m for m in getattr(run, "messages", None) or [] if m.role == "tool" and not m.from_history]
+    names = [m.tool_name for m in results if m.tool_name and m.tool_name != "skip_reply"]
+    for member_run in getattr(run, "member_responses", None) or []:
+        names.extend(_tools_run(member_run))
+    return list(dict.fromkeys(names))
+
+
+def _ended_unseen(event_context: "EventContext", stream: Optional[SlackStream] = None, run: Any = None) -> bool:
+    """Whether a run on a channel message not addressed to the agent failed or was stopped before it did anything."""
+    if not event_context.channel_message or (stream is not None and (stream.opened or stream.sent)):
+        return False
+    # In a thread the agent takes part in, the sender may have answered it
+    if event_context.thread_context:
+        return False
+    return not _tools_run(run)
+
+
 async def _finish(
     event_context: "EventContext", client: Any, ctx: "SlackContext", state: StreamState, stream: SlackStream
 ) -> bool:
@@ -520,6 +573,9 @@ async def _finish(
     paused = state.paused_event
     requirements = list(getattr(paused, "active_requirements", None) or [])
     if event_context.stopped:
+        if _ended_unseen(event_context, stream):
+            # Nobody was told of this run, so nobody is told that it stopped
+            stream.close()
         # A Stop handled here already ended the stream and the status
         handled = stream.closed
         # Slack takes no appends after a Stop and renders its own notice; open cards close as complete, not failed
@@ -538,6 +594,12 @@ async def _finish(
     # The reply's last message says which attempt of a queued turn it answers, for the sweep that posts missed ones
     mark = await live_reply_mark(event_context)
     if state.skipped and not state.terminal_status:
+        if not made_media(state):
+            ctx.runs.record_reply(mark)
+            return False
+        # What was made is sent without words: a Team that skips ends with its members' text as its content
+        state.flush()
+    if state.terminal_status in ("error", "cancelled") and _ended_unseen(event_context, stream):
         ctx.runs.record_reply(mark)
         return False
     if state.terminal_status == "paused" and getattr(paused, "run_id", None) and requirements:
@@ -625,6 +687,8 @@ async def _fail(
         f"Error streaming slack response [channel={event_context.channel}, thread={event_context.thread_ts}, "
         f"user={event_context.owner}]: {error}"
     )
+    if _ended_unseen(event_context, stream):
+        return
     if stream is not None:
         try:
             await stream.stop(chunks=state.resolve_all_pending("error") or None)
@@ -644,6 +708,8 @@ async def _close_at_shutdown(
     event_context: "EventContext", client: Any, state: StreamState, stream: Optional[SlackStream]
 ) -> None:
     """End the reply of a run this process stops following; only a run that ends with the process reads Stopped."""
+    if _ended_unseen(event_context, stream):
+        return
     if stream is not None:
         with contextlib.suppress(Exception):
             if event_context.queued:
@@ -656,6 +722,25 @@ async def _close_at_shutdown(
                 )
     if stream is None or not stream.ended:
         await clear_status(client, event_context.channel, event_context.thread_ts)
+
+
+async def _tell_at_shutdown(event_context: "EventContext", client: Any, ctx: "SlackContext") -> None:
+    """Say that a non-streamed run this process cut was stopped; a queued one is told when its ticket ends."""
+    if event_context.queued:
+        return
+
+    async def cut_run() -> Any:
+        # It is stored a moment after it is cut
+        run = await ctx.entity.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
+        return run or _UNSETTLED_RUN
+
+    run = None
+    if event_context.channel_message:
+        with contextlib.suppress(Exception):
+            run = await await_stored_run(cut_run, event_context.run_id, _CUT_RUN_STORED_SECONDS)
+    if not _ended_unseen(event_context, run=run):
+        with contextlib.suppress(Exception):
+            await _reply(client, ctx, event_context, STOPPED_TEXT)
 
 
 async def reply_error(error: BaseException, event_context: "EventContext", client: Any, ctx: "SlackContext") -> None:
@@ -769,6 +854,7 @@ async def _run_non_streaming(
     on_start: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> bool:
     status_cleared = event_context.thread_context is not None
+    response = None
     if not status_cleared:
         await start_status(
             client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
@@ -802,7 +888,7 @@ async def _run_non_streaming(
                 ctx.runs.park_paused(event_context)
                 await cancel_paused(event_context, client, ctx)
                 status_cleared = True
-            else:
+            elif not _ended_unseen(event_context, run=response):
                 await _reply(client, ctx, event_context, STOPPED_TEXT)
             return False
         return await post_response(event_context, client, ctx, response, metadata=await live_reply_mark(event_context))
@@ -812,9 +898,15 @@ async def _run_non_streaming(
             return await _run_non_streaming(event_context, client, ctx, retried=True, on_start=on_start)
         await _reply(client, ctx, event_context, await _busy_message(ctx, event_context, e))
         return False
+    except asyncio.CancelledError:
+        await _tell_at_shutdown(event_context, client, ctx)
+        raise
     except Exception as e:
         log_error(f"Error processing slack event: {str(e)}")
-        await _reply(client, ctx, event_context, run_error_reply(e, _ERROR_MESSAGE, _UNSUPPORTED_FILES_MESSAGE))
+        # With a response, Slack refused the reply, so the sender was about to be answered
+        if response is not None or not _ended_unseen(event_context):
+            await reply_error(e, event_context, client, ctx)
+            status_cleared = True
         return False
     finally:
         # No stopStream ends a non-streamed reply's status
@@ -841,17 +933,24 @@ async def post_response(
     status = response.status
     if status == RunStatus.error:
         log_error(f"Error processing message: {response.content}")
+        if _ended_unseen(event_context, run=response):
+            ctx.runs.record_reply(metadata)
+            return False
         cause = getattr(response, "error_cause", None)
         # A run cut by a stopped server says so, as its stored run does; its content may be the draft it was cut in
         if getattr(cause, "value", cause) in _SERVER_STOPPED:
             message = WORKER_LOST_REPLY
+        elif tools := [name for name in _tools_run(response) if name not in _DELEGATE_TOOLS]:
+            # Asking again would run them again
+            message = f"{_ERROR_MESSAGE} Already run: {', '.join(tools)}."
         else:
             message = f"{_ERROR_MESSAGE} Please try again later."
         await _reply(client, ctx, event_context, message, metadata)
         ctx.runs.record_reply(metadata)
         return False
     if status == RunStatus.cancelled:
-        await _reply(client, ctx, event_context, STOPPED_TEXT)
+        if not _ended_unseen(event_context, run=response):
+            await _reply(client, ctx, event_context, STOPPED_TEXT)
         return False
 
     content = str(response.content) if response.content else ""
@@ -1060,6 +1159,8 @@ async def continue_run(
     if on_accepted is not None:
         await on_accepted()
 
+    # Someone answered the card, so the rest of the run is shown as any reply, its error too
+    event_context.thread_context, event_context.channel_message = None, False
     ctx.runs.register(event_context)
     ctx.runs.mark_started(event_context.run_id)
     await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
@@ -1276,7 +1377,7 @@ async def _stop_live(event_context: "EventContext", client: Any, ctx: "SlackCont
         await _cancel_run(ctx, event_context.run_id)
     stream = ctx.runs.stream_for(event_context.run_id)
     # A run without a stream ends its own status: the executor clears it before or after the entity run
-    if stream is not None:
+    if stream is not None and not _ended_unseen(event_context, stream):
         try:
             await stream.stop(markdown_text=event_context.stop_notice)
         except Exception as e:
