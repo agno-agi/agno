@@ -27,7 +27,7 @@ def db(tmp_path):
 def collection(name="Docs", cls=DocsKnowledge):
     kb = cls(name=name, url="https://docs.example.org", db=PostgresDb(db_url="postgresql+psycopg://localhost/offline"))
     kb.arefresh = AsyncMock(return_value=SyncReport(status="completed", discovered=2, indexed=1, changed=1, updated=2))
-    kb.aget_status = AsyncMock(return_value=MagicMock(content_count=2))
+    kb._apublished_page_count = AsyncMock(return_value=2)
     kb.aget_valid_filters = AsyncMock(return_value=[])
     return kb
 

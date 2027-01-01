@@ -240,6 +240,12 @@ class _PageKnowledge(Knowledge):
         """Prepare or revalidate storage on a bounded worker."""
         await self._aensure_page_setup(force=True)
 
+    async def _apublished_page_count(self) -> int:
+        from agno.knowledge.page._coordinator import READ_WORKERS
+
+        await self._aensure_page_setup()
+        return await READ_WORKERS.run(self._pages()._count_pages, seconds=5)
+
     def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
         return {"page_scope": self._pages()._catalog_scope}
 

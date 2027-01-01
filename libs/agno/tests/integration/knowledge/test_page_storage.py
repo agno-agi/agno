@@ -4817,6 +4817,27 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
 
 
 @pytest.mark.asyncio
+async def test_native_refresh_counts_only_published_pages(docs_site):
+    import httpx
+
+    from agno.os import AgentOS
+
+    docs, site = docs_site
+    app = AgentOS(db=docs.db, knowledge=[docs], telemetry=False).get_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as api:
+        del site[docs.url + "/tools.md"]
+        assert (await docs.arefresh()).failed == 1
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["page_count"] == len(docs.list_pages().pages) == 1
+
+        # A failed update keeps the previously published page available.
+        del site[docs.url + "/agent.md"]
+        assert (await docs.arefresh()).failed == 2
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["page_count"] == len(docs.list_pages().pages) == 1
+
+
+@pytest.mark.asyncio
 async def test_native_refresh_published_history_and_worker_restart(engine, monkeypatch):
     """Restart the queue between acceptance and claim, with no model or network access."""
     from unittest.mock import AsyncMock
@@ -4824,6 +4845,7 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
     import httpx
 
     from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import PageMoved
     from agno.os import AgentOS, QueueConfig
     from agno.os.job_queue import QueueWorker, queue_lifespan
 
@@ -4831,11 +4853,14 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
     pages = {f"{site}/{i}.md": f"# Test {i}\n\nExample {i}." for i in range(4)}
     index = list(pages)
     requests = []
+    redirects = set()
 
     def fetch(self, url, max_bytes):
         requests.append(url)
         if url == site + "/llms.txt":
             return "\n".join(f"- [Example]({p})" for p in index)
+        if url in redirects:
+            raise PageMoved(site + "/login")
         return pages[url]
 
     monkeypatch.setattr(PageSource, "fetch", fetch)
@@ -4886,6 +4911,24 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
         changed = await finish(await api.post("/knowledge/refresh"))
         assert changed["report"]["changed"] == changed["report"]["updated"] == 1
         assert changed["report"]["new"] == 0 and len(embedder.calls) == 9
+
+        redirects.update(index)
+        for force in (False, True):
+            blocked = await finish(await api.post("/knowledge/refresh", json={"force": force}))
+            assert blocked["status"] == "ERROR" and "no pages" in blocked["error"], blocked
+            assert len(kb.list_pages().pages) == 4
+        redirects.remove(index[0])
+        blocked = await finish(await api.post("/knowledge/refresh"))
+        assert blocked["status"] == "ERROR" and "less than half" in blocked["error"], blocked
+        assert len(kb.list_pages().pages) == 4
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["last_success"]["run_id"] == changed["run_id"]
+        allowed = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert allowed["status"] == "COMPLETED" and allowed["report"]["removed"] == 3
+        redirects.clear()
+        restored = await finish(await api.post("/knowledge/refresh"))
+        assert restored["report"]["new"] == 3
+
         index.pop()
         missing = pages.pop(index[-1])
         failed = await finish(await api.post("/knowledge/refresh"))
@@ -4908,10 +4951,10 @@ async def test_native_refresh_published_history_and_worker_restart(engine, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("aborted", [False, True])
-async def test_concurrent_refresh_idempotency_across_app_instances(engine, monkeypatch, aborted):
+@pytest.mark.parametrize("failure_stage", [None, "dispatch", "write"])
+async def test_concurrent_refresh_idempotency_across_app_instances(engine, monkeypatch, failure_stage):
     import asyncio
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, Mock
 
     import httpx
 
@@ -4929,7 +4972,13 @@ async def test_concurrent_refresh_idempotency_across_app_instances(engine, monke
 
     async with replica() as first, replica() as second:
         headers = {"Idempotency-Key": str(uuid4())}
-        if aborted:
+        if failure_stage == "write":
+            with monkeypatch.context() as failure:
+                failure.setattr(db, "upsert_run", Mock(side_effect=RuntimeError("write failed")))
+                rejected = await first.post("/knowledge/refresh", headers=headers)
+                assert rejected.status_code == 503, rejected.text
+                kb.arefresh.assert_not_called()
+        if failure_stage == "dispatch":
             from agno.workflow import Workflow
 
             with monkeypatch.context() as failure:

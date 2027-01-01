@@ -13,6 +13,7 @@ from agno.knowledge._page_knowledge import _PageKnowledge
 from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.page import PageSyncProgress, SyncReport
+from agno.knowledge.page.types import _PageCountGuard
 from agno.run import RunContext
 from agno.run.cancel import araise_if_cancelled
 from agno.run.concurrency import get_worker_ownership
@@ -120,7 +121,9 @@ async def _run_operation(
             return await kb.arefresh(
                 paths=request.content_ids,
                 reindex=reindex,
-                validate_discovery=partial(_validate_discovery, force=force) if request.content_ids is None else None,
+                validate_discovery=_PageCountGuard(partial(_validate_discovery, force=force))
+                if request.content_ids is None
+                else None,
                 on_progress=progress,
             )
         if request.operation.startswith("ingest"):

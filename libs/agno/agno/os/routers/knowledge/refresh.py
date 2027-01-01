@@ -34,7 +34,8 @@ from agno.os.services.knowledge import _Request, _run_operation, _target
 from agno.run import RunContext
 from agno.run.authorization import authorization_scope, current_authorization
 from agno.run.base import RunStatus
-from agno.run.cancel import acancel_run
+from agno.run.cancel import acancel_run, acleanup_run
+from agno.run.workflow import WorkflowRunOutput
 from agno.session.workflow import WorkflowSession
 from agno.tools.knowledge.management import _knowledge_id, _ToolInputError
 from agno.utils.string import generate_id
@@ -172,6 +173,16 @@ async def _authorize_execution(os: Any, app: Any, job: _Job) -> _PageKnowledge:
     return kb
 
 
+class _RefreshWorkflow(Workflow):
+    async def _apersist_session_and_run(self, session: WorkflowSession, run: WorkflowRunOutput) -> None:
+        await super()._apersist_session_and_run(session, run)
+        # Workflow writes are best effort. Require a pollable receipt before starting in-process work.
+        if run.status == RunStatus.pending and run.queue_attempt is None and run.run_id:
+            if not await _db_call(self.db, "get_run", run_id=run.run_id, deserialize=False):
+                await acleanup_run(run.run_id)
+                raise HTTPException(503, "Could not persist the pending refresh.")
+
+
 def _refresh_workflow(os: Any, app: Any, workflow_id: str) -> Workflow:
     db = _database(os)
 
@@ -213,7 +224,7 @@ def _refresh_workflow(os: Any, app: Any, workflow_id: str) -> Workflow:
         finally:
             await stream.aclose()
 
-    return Workflow(
+    return _RefreshWorkflow(
         id=workflow_id,
         name="Refresh Knowledge",
         db=db,
@@ -301,7 +312,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
     active = await runs(RunStatus.pending, None) + await runs(RunStatus.running, None)
     return CollectionRefresh(
         source=kb.public_url,
-        page_count=(await kb.aget_status()).content_count,
+        page_count=await kb._apublished_page_count(),
         actions=await _actions(os, key),
         active=active,
         last_attempt=next(iter(attempts), None),

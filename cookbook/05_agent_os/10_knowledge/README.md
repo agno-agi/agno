@@ -70,7 +70,9 @@ Startup leaves the index alone. Run `agno knowledge refresh` or set
 `AGENTOS_URL` to the running server and run
 `python cookbook/05_agent_os/10_knowledge/refresh.py`. The client accepts an optional
 `KNOWLEDGE_ID` and uses `DEPLOYMENT_ID` as a retry key when set. Use a unique key
-per promotion. New and changed pages use embeddings.
+per promotion. For retries across replicas, use shared PostgreSQL run storage.
+With SQLite and in-process execution, two replicas can start the same refresh.
+New and changed pages use embeddings.
 
 ### Control Plane and deployment clients
 
@@ -102,4 +104,7 @@ Admins have all actions. Keep unprotected servers local.
 
 A durable queue can resume an unclaimed submission after restart. Each refresh
 gets one execution attempt to avoid repeating paid work. Inspect interrupted
-runs before resubmitting. In-process background runs have no restart guarantee.
+runs before resubmitting. If the server stops during an in-process refresh, the
+run can stay `RUNNING`. Cancel cannot clear it, and the same key returns that
+run. Confirm the original process has stopped, inspect the published pages,
+then submit with a new key.

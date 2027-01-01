@@ -65,6 +65,7 @@ from agno.knowledge.page.types import (
     SearchUnavailable,
     SyncFailed,
     SyncReport,
+    _PageCountGuard,
     encoded_size,
 )
 from agno.utils.bounded import BoundedWorkers, WorkBudget
@@ -488,6 +489,13 @@ class PageCoordinator:
             source=row["source"],
             revision=row["revision"],
         )
+
+    def _published_count(self, conn: Any) -> int:
+        return conn.execute(select(func.count()).select_from(self.catalog).where(self._predicate())).scalar_one()
+
+    def _count_pages(self, *, budget: WorkBudget) -> int:
+        with self._snapshot(budget) as conn:
+            return self._published_count(conn)
 
     def inspect_source(self, *, budget: WorkBudget) -> PageSourceBinding:
         with self._snapshot(budget) as conn:
@@ -1647,9 +1655,7 @@ class PageCoordinator:
                 if validate_discovery is not None:
                     with conn.begin():
                         self._settings(conn, budget)
-                        published = conn.execute(
-                            select(func.count()).select_from(self.catalog).where(self._predicate())
-                        ).scalar_one()
+                        published = self._published_count(conn)
                     budget.remaining()
                     # Enforce the callback contract even for untyped callers. An
                     # accidental boolean or coroutine must not approve publication.
@@ -1724,10 +1730,12 @@ class PageCoordinator:
                             row.metadata["_agno"]["page"]["path"]
                             for row in self._rows(conn, limit=20_001, include_content=False)
                         ]
-                    skipped = set(skipped_paths)
+                    kept = (set(pages) - set(skipped_paths)) | source.retained_paths
+                    # Redirects can turn a healthy-looking index into an empty collection.
+                    if skipped_paths and isinstance(validate_discovery, _PageCountGuard):
+                        validate_discovery(len(kept), published)
                     for path in paths:
-                        # Skipped aliases are pruned too: an older sync may have stored them.
-                        if path in source.retained_paths or (path in pages and path not in skipped):
+                        if path in kept:
                             continue
                         pending_delete = False
                         try:
