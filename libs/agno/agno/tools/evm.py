@@ -11,7 +11,7 @@ try:
     from web3 import Web3
     from web3.main import Web3 as Web3Type
     from web3.providers.rpc import HTTPProvider
-    from web3.types import TxParams, TxReceipt
+    from web3.types import TxParams, TxReceipt, Wei
 except ImportError:
     raise ImportError("`web3` not installed. Please install using `pip install web3`")
 
@@ -102,7 +102,7 @@ class EvmTools(Toolkit):
                 {
                     "from": self.account.address,
                     "to": to_address,
-                    "value": amount_in_wei,
+                    "value": Wei(amount_in_wei),
                 }
             )
 
