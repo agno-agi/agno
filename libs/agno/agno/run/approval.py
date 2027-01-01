@@ -516,8 +516,8 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
             continue
 
         if approval_status == "approved":
-            # Confirmation tools
-            if getattr(tool, "requires_confirmation", False):
+            # An admin approval cannot override the caller's explicit rejection.
+            if getattr(tool, "requires_confirmation", False) and getattr(tool, "confirmed", None) is not False:
                 tool.confirmed = True
                 edits = edited_tool_args(tool, resolution_data)
                 if edits:

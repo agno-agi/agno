@@ -211,17 +211,32 @@ def test_rejected_external_call_does_not_take_the_clients_result(db, kind, how):
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("how", ["requirements", "run_object"])
 @pytest.mark.parametrize("tool_fn", TOOLS)
-def test_agent_continues_on_the_callers_decision_while_the_record_is_pending(db, tool_fn, how, mode):
-    # The flow the approval cookbooks show: confirm, continue, then resolve the record
+def test_agent_continues_with_the_run_object_while_the_record_is_pending(db, tool_fn, mode):
+    # The SDK flow the approval cookbooks show: confirm, continue, then resolve the record
     agent = _build("agent", tool_fn, db)
     run = agent.run("Pay INV-1.")
 
-    _continue(agent, mode, **_continue_kwargs(run, how))
+    _continue(agent, mode, **_continue_kwargs(run, "run_object"))
 
     assert len(RAN) == 1
     _resolve(db, run.run_id, "approved")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("tool_fn", TOOLS)
+def test_submitted_requirements_wait_for_admin_approval(db, tool_fn, mode):
+    agent = _build("agent", tool_fn, db)
+    run = agent.run("Pay INV-1.")
+    kwargs = _continue_kwargs(run, "requirements")
+
+    with pytest.raises(ValueError, match="Approval is still pending"):
+        _continue(agent, mode, **kwargs)
+    assert RAN == []
+
+    _resolve(db, run.run_id, "approved")
+    _continue(agent, mode, **kwargs)
+    assert len(RAN) == 1
 
 
 @pytest.mark.parametrize("mode", MODES)
