@@ -251,6 +251,53 @@ async def test_disabling_management_settles_queued_work_without_running_it(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["partial", "retry", "error"])
+async def test_knowledge_job_failure_and_retry(tmp_path, monkeypatch, outcome):
+    from agno.os.manager.linked_work import LinkedWork
+
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    url = "https://docs.example.org/tools"
+    if outcome == "partial":
+        kb.arefresh = AsyncMock(return_value=IngestionReport(failed={url: "HTTP 503"}))
+    else:
+        kb.arefresh = AsyncMock(side_effect=RuntimeError("private driver details"))
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore(), max_attempts=1 if outcome == "error" else 3)
+    server = AgentOS(db=db, knowledge=[kb], manager=_manager(), queue=queue, telemetry=False)
+    app = server.get_app()
+    server._manager_app = app
+    ctx = RunContext(run_id="test", user_id="alice", session_id="s", session_state={})
+    tools, runner = _tools(server), _tools(server, BackgroundRunTools)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    async with queue_lifespan(app, server):
+        worker = app.state.queue_worker
+        run_id = json.loads(await tools.arefresh_knowledge(ctx))["run_id"]
+        job = await worker.store.claim_job(worker.worker_id, queue.lock_grace_seconds)
+        await worker._execute_claimed(job)
+        ticket = await worker.store.get_job(run_id)
+        result = json.loads(await runner.acheck_background_run(run_id, _agno_run_context=ctx))
+        assert "private driver details" not in str(result)
+        if outcome == "retry":
+            assert ticket["status"] == "queued"
+            assert result["status"] == "PENDING" and "content" not in result
+            assert json.loads(runner.check_background_run(run_id, _agno_run_context=ctx))["status"] == "PENDING"
+            work = LinkedWork(queue_worker=lambda: worker, run_db=runner._run_stores)
+            assert "queued" in await work.aread(ctx)
+            assert "still has background run" in await tools.arefresh_knowledge(ctx)
+            stopped = json.loads(await runner.astop_background_run(run_id, _agno_run_context=ctx))
+            assert stopped["status"] == "CANCELLED"
+            assert (await worker.store.get_job(run_id))["status"] == "cancelled"
+        else:
+            assert ticket["status"] == "failed" and result["status"] == "ERROR"
+            if outcome == "partial":
+                assert "HTTP 503" in result["content"] and url in result["content"]
+            else:
+                assert "RuntimeError" in result["content"]
+        assert json.loads(await tools.arefresh_knowledge(ctx)).get("started")
+        kb.arefresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_refused_background_submission_does_not_spend_budget(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
@@ -269,6 +316,20 @@ async def test_refused_background_submission_does_not_spend_budget(tmp_path):
     assert json.loads(await tools.aingest_url(ctx, url)).get("started")
     assert "budget" in await tools.aingest_pages(ctx, [url])
     assert runner.astart_background_run.await_count == 2
+
+
+def test_incomplete_discovery_does_not_hide_failed_repairs_or_partial_full_syncs():
+    from agno.knowledge.page import SyncReport
+    from agno.os.job_queue import NonRetryableJobError
+    from agno.os.manager.knowledge import _output
+
+    report = SyncReport(status="partial", errors=("incomplete_discovery",))
+    repair = _Request(operation="refresh_content", knowledge_id="docs", content_ids=["/agent.md"])
+    assert json.loads(_output(repair, report).content)["status"] == "unchanged"
+    with pytest.raises(NonRetryableJobError, match="incomplete_discovery"):
+        _output(_Request(operation="refresh_knowledge", knowledge_id="docs"), report)
+    with pytest.raises(NonRetryableJobError, match="page_sync_failed"):
+        _output(repair, SyncReport(status="partial", failed=1, errors=("page_sync_failed", "incomplete_discovery")))
 
 
 def test_strict_targets_and_small_index_guard():

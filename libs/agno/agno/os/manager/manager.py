@@ -807,7 +807,12 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
     # The work a conversation started: its Tasks when Company is on, and its background runs.
     work = linked_work.LinkedWork(
-        company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores, receipt_db=db
+        company_db,
+        user_isolation,
+        company_queue or runner._queue_worker,
+        block_is_sent,
+        run_db=runner._run_stores,
+        receipt_db=db,
     )
     from agno.os.manager.attention import Attention
     from agno.os.manager.interrupted_turn import InterruptedTurns

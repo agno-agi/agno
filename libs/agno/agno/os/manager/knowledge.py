@@ -7,18 +7,20 @@ from weakref import ref
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from agno.exceptions import RunCancelledException
 from agno.knowledge._page_knowledge import _PageKnowledge
 from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.page import PageSyncProgress, SyncReport
+from agno.os.job_queue import NonRetryableJobError
 from agno.os.manager.background_runs import BackgroundRunTools
 from agno.run import RunContext
 from agno.run.authorization import current_authorization
 from agno.run.cancel import araise_if_cancelled
 from agno.run.concurrency import get_worker_ownership
-from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id
+from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id, _ToolInputError
 from agno.utils.live_sequence import LiveSequence
-from agno.utils.log import log_warning
+from agno.utils.log import log_warning, logger
 from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -151,7 +153,7 @@ def bind_knowledge(os: Any) -> None:
 
 def _validate_discovery(discovered: int, published: int) -> None:
     if published and discovered * 2 < published:
-        raise ValueError(
+        raise _ToolInputError(
             "Discovery returned less than half the published pages. Review the source before synchronizing."
         )
 
@@ -226,7 +228,14 @@ async def _run_operation(
                 if not task.done() and sent.content:
                     await _save_progress(db, ctx, sent.content)
                 yield sent
-        yield await task
+        try:
+            report = await task
+        except (RunCancelledException, _ToolInputError):
+            raise
+        except Exception as exc:
+            logger.exception(f"Knowledge operation {request.operation} failed for run {ctx.run_id}")
+            raise RuntimeError(f"{request.operation} failed ({type(exc).__name__}). Check the server logs.") from None
+        yield report
     finally:
         if not task.done():
             task.cancel()
@@ -236,7 +245,14 @@ async def _run_operation(
 def _output(request: _Request, report: Union[SyncReport, IngestionReport]) -> StepOutput:
     if isinstance(report, SyncReport):
         data = report.model_dump()
-        ok = report.status != "partial"
+        # Discovery outside the requested paths matters only when pruning a full site.
+        if (
+            request.content_ids
+            and report.errors == ("incomplete_discovery",)
+            and not (report.failed or report.unknown or report.skipped)
+        ):
+            data.update(status="completed" if report.updated else "unchanged", warnings=report.errors, errors=[])
+        ok = data["status"] != "partial"
     else:
         ok = not report.failed
         data = dict(
@@ -252,10 +268,11 @@ def _output(request: _Request, report: Union[SyncReport, IngestionReport]) -> St
             data[field] = urls[:25]
             data[field + "_count"] = len(urls)
     data.update(knowledge_id=request.knowledge_id, operation=request.operation, ok=ok)
-    # The workflow runner persists the error string as the terminal result
-    # on failure. Keep the failed paths available to check_background_run.
     summary = json.dumps(data)
-    return StepOutput(content=summary, success=ok, error=None if ok else summary)
+    if not ok:
+        # The report covers a finished batch. Retry only the failed paths on request.
+        raise NonRetryableJobError(summary)
+    return StepOutput(content=summary)
 
 
 def knowledge_workflow(os: Any) -> Workflow:

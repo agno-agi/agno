@@ -4770,7 +4770,7 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
     guide[docs.url + "/extra.md"] = "# Extra\n\nOther instructions."
     assert docs.refresh().indexed == 3
     # A partial index is unsafe to prune from, but one exact repair is safe.
-    guide[docs.url + "/llms.txt"] = "- [Agent](agent.md)"
+    guide[docs.url + "/llms.txt"] = "- [Agent](agent.md)\n- [Broken](#)"
     assert website.refresh().indexed == 3
     os = AgentOS(
         db=docs.db,
@@ -4799,6 +4799,7 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
         report = json.loads(result.content)
         assert report["ok"] and report["changed"] == 1 and report["deleted"] == 0
         if kind == "DocsKnowledge":
+            assert report["status"] == "completed" and report["warnings"] == ["incomplete_discovery"]
             assert docs.read_page("/agent.md").revision != old_docs.revision
             assert website.read_page("/pricing") == old_pricing
         else:

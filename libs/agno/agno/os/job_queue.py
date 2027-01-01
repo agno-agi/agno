@@ -29,6 +29,10 @@ if TYPE_CHECKING:
     RegisteredComponent = Union[QueueableComponent, AgentFactory, TeamFactory, WorkflowFactory]
 
 
+class NonRetryableJobError(RuntimeError):
+    """The job finished with a failure that should not replay the operation."""
+
+
 class UnbuildableComponent:
     """A ticket's component cannot run because its factory raised or it was disabled.
 
@@ -2489,7 +2493,16 @@ class QueueWorker:
         # EvalError: an eval suite the ticket cannot rebuild (no case
         # matches, an invalid judge model, a remote target)
         if isinstance(
-            exc, (InputCheckError, OutputCheckError, TypeError, RunNotContinuableError, RunNotFoundError, EvalError)
+            exc,
+            (
+                NonRetryableJobError,
+                InputCheckError,
+                OutputCheckError,
+                TypeError,
+                RunNotContinuableError,
+                RunNotFoundError,
+                EvalError,
+            ),
         ):
             return True
         # ONLY workflows signal "cannot continue" with a bare ValueError
