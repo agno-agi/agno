@@ -209,6 +209,9 @@ class PageSyncProgress(PageResult):
 class SyncReport(PageResult):
     status: Literal["unchanged", "completed", "partial"]
     discovered: int = 0
+    # updated remains the total number of publications, including new pages.
+    indexed: int = 0
+    changed: int = 0
     updated: int = 0
     deleted: int = 0
     failed: int = 0

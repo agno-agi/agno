@@ -7,11 +7,31 @@ The fix is to use ``field(default_factory=lambda: int(time()))`` so each
 instance is stamped at construction time.
 """
 
+import json
 from dataclasses import fields
 from time import sleep, time
 from unittest.mock import patch
 
+from agno.models.message import Citations, DocumentCitation, UrlCitation
 from agno.models.response import ModelResponse, ToolExecution
+
+
+def test_citations_json_round_trip():
+    citations = Citations(
+        urls=[UrlCitation(url="https://example.org")],
+        documents=[DocumentCitation(document_title="Report", cited_text="Results")],
+        raw=[{"type": "url_citation", "start_index": 0}],
+    )
+    data = json.loads(json.dumps(ModelResponse(citations=citations).to_dict()))
+
+    assert data["citations"]["urls"] == [{"url": "https://example.org"}]
+    assert ModelResponse.from_dict(data).citations == citations
+
+
+def test_empty_citations_round_trip():
+    data = ModelResponse(citations=Citations()).to_dict()
+    assert ModelResponse.from_dict(data).citations == Citations()
+    assert ModelResponse().to_dict()["citations"] is None
 
 
 class TestModelResponseCreatedAt:

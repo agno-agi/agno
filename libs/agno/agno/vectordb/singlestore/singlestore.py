@@ -24,6 +24,7 @@ from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
     raise_search_errors,
@@ -189,6 +190,8 @@ class SingleStore(VectorDb):
 
     def _apply_user_scope(self, stmt, user_id: Optional[str]):
         """Scope stmt to this owner's rows plus shared (``user_id IS NULL``) rows. None adds no predicate."""
+        if exact_owner_search.get() and self._require_owner_column(user_id):
+            return stmt.where(self.table.c.user_id == user_id)
         if user_id is None:
             return stmt
         return stmt.where((self.table.c.user_id == user_id) | (self.table.c.user_id.is_(None)))
@@ -508,6 +511,7 @@ class SingleStore(VectorDb):
                     name=neighbor.name,
                     meta_data=meta_data_dict,
                     content=neighbor.content,
+                    content_id=neighbor.content_id,
                     embedder=self.embedder,
                     embedding=embedding_list,
                     usage=usage_dict,

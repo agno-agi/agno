@@ -24,6 +24,7 @@ from agno.factory import (
     RequestContext,
 )
 from agno.knowledge.knowledge import Knowledge
+from agno.knowledge.utils import _generate_knowledge_id as _generate_knowledge_id
 from agno.media import Audio, Image, Video
 from agno.media import File as FileMedia
 from agno.models.message import Message
@@ -1126,19 +1127,6 @@ def stop_metrics_refresh_on_read(db: Union[BaseDb, AsyncBaseDb, RemoteDb]) -> No
         db.stop_metrics_refresh_on_read()
 
 
-def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
-    """Generate a deterministic unique ID for a knowledge instance.
-
-    Uses db_id, table_name, and name to ensure uniqueness across all knowledge instances.
-    """
-    import hashlib
-
-    id_seed = f"{db_id}:{table_name}:{name}"
-    # Use SHA256 instead of MD5 for FIPS compliance
-    hash_hex = hashlib.sha256(id_seed.encode()).hexdigest()
-    return f"{hash_hex[:8]}-{hash_hex[8:12]}-{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"
-
-
 def get_knowledge_instance(
     knowledge_instances: List[Union[Knowledge, RemoteKnowledge]],
     db_id: Optional[str] = None,
@@ -1205,9 +1193,9 @@ def get_knowledge_instance(
         raise HTTPException(
             status_code=503,
             detail=(
-                "No knowledge base is available on this AgentOS. A Knowledge is served over "
-                "/knowledge only once it has a contents_db: pass Knowledge(..., contents_db=<db>) "
-                "to AgentOS(knowledge=[...]), or to an agent or team."
+                "No knowledge base is available on this AgentOS. To serve a knowledge base "
+                "at /knowledge, pass Knowledge(db=db, vector_db=vector_db) to AgentOS(knowledge=[...]) "
+                "or to an agent or team."
             ),
         )
 

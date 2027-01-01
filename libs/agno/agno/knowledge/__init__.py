@@ -10,23 +10,29 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from agno.knowledge.docs import DocsKnowledge
     from agno.knowledge.filesystem import FileSystemKnowledge
+    from agno.knowledge.ingestion import IngestionReport
     from agno.knowledge.knowledge import Knowledge
     from agno.knowledge.page.search import SearchResultFormat
     from agno.knowledge.protocol import KnowledgeProtocol
+    from agno.knowledge.website import WebsiteKnowledge
 
 __all__ = [
     "DocsKnowledge",
     "FileSystemKnowledge",
+    "IngestionReport",
     "Knowledge",
     "KnowledgeProtocol",
     "SearchResultFormat",
+    "WebsiteKnowledge",
 ]
 
 _LAZY_ATTRS = {
     "DocsKnowledge": "agno.knowledge.docs",
     "FileSystemKnowledge": "agno.knowledge.filesystem",
+    "IngestionReport": "agno.knowledge.ingestion",
     "Knowledge": "agno.knowledge.knowledge",
     "KnowledgeProtocol": "agno.knowledge.protocol",
+    "WebsiteKnowledge": "agno.knowledge.website",
     "SearchResultFormat": "agno.knowledge.page.search",
 }
 

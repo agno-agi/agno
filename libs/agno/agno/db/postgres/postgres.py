@@ -32,6 +32,7 @@ from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schem
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
     METRICS_STALE_KEYS_LIMIT,
+    _session_data_with_name,
     apply_sorting,
     build_component_metrics_legacy_runs_table,
     build_component_metrics_run,
@@ -2197,16 +2198,7 @@ class PostgresDb(BaseDb):
                 stmt = (
                     update(table)
                     .where(table.c.session_id == session_id)
-                    .values(
-                        session_data=func.cast(
-                            func.jsonb_set(
-                                func.cast(table.c.session_data, postgresql.JSONB),
-                                text("'{session_name}'"),
-                                func.to_jsonb(sanitized_session_name),
-                            ),
-                            postgresql.JSON,
-                        )
-                    )
+                    .values(session_data=_session_data_with_name(table.c.session_data, sanitized_session_name))
                     .returning(*table.c)
                 )
                 if session_type is not None:
