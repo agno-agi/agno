@@ -507,6 +507,9 @@ class Cassandra(VectorDb):
         Returns:
             bool: True if documents were deleted, False otherwise
         """
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every row.")
+            return False
         try:
             log_debug(f"Cassandra VectorDB : Deleting documents with metadata {metadata}")
             # For metadata deletion, we need to query first to find matching documents

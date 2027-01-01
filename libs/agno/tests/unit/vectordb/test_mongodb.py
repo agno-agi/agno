@@ -322,6 +322,18 @@ def test_delete_by_metadata(vector_db: MongoVectorDb, mock_mongodb_client: Magic
     collection.delete_many.assert_called_with(expected_query)
 
 
+def test_delete_by_metadata_empty_filter_deletes_nothing(
+    vector_db: MongoVectorDb, mock_mongodb_client: MagicMock
+) -> None:
+    """An empty metadata dict must not turn into a match-all delete."""
+    collection = mock_mongodb_client["test_vectordb"][vector_db.collection_name]
+
+    result = vector_db.delete_by_metadata({})
+
+    assert result is False
+    collection.delete_many.assert_not_called()
+
+
 def test_delete_by_content_id(vector_db: MongoVectorDb, mock_mongodb_client: MagicMock) -> None:
     """Test deleting documents by content ID."""
     collection = mock_mongodb_client["test_vectordb"][vector_db.collection_name]
