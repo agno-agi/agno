@@ -130,6 +130,19 @@ def test_effort_levels_match_the_sdk():
     assert claude_module._EFFORT_LEVELS == get_args(sdk_types.EffortLevel)
 
 
+def test_no_setting_sources_also_turns_off_auto_memory(monkeypatch):
+    name = claude_module._AUTO_MEMORY_ENV
+    monkeypatch.delenv(name, raising=False)
+    assert name not in ClaudeAgent()._build_options().env
+    assert name not in ClaudeAgent(setting_sources=["project"])._build_options().env
+    assert ClaudeAgent(setting_sources=[])._build_options().env[name] == "1"
+    # A value set in the agent's options or in this process's environment keeps its value.
+    kept = ClaudeAgent(setting_sources=[], options=Options(env={name: "0"}))._build_options()
+    assert kept.env[name] == "0"
+    monkeypatch.setenv(name, "0")
+    assert name not in ClaudeAgent(setting_sources=[])._build_options().env
+
+
 def test_every_run_keeps_commands_and_subagents_in_the_foreground(monkeypatch):
     for name in claude_module._FOREGROUND_ENV:
         monkeypatch.delenv(name, raising=False)
