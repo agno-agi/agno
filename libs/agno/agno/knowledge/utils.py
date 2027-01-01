@@ -1,12 +1,9 @@
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, List, Optional, Tuple, Type
 
 from agno.knowledge.reader.base import Reader
 from agno.knowledge.reader.reader_factory import ReaderFactory
 from agno.knowledge.types import ContentType
-
-if TYPE_CHECKING:
-    from agno.knowledge.knowledge import Knowledge
 
 RESERVED_AGNO_KEY = "_agno"
 # Metadata key a user sets to record when a document was written, read first by
@@ -512,12 +509,3 @@ def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
     # Use SHA256 instead of MD5 for FIPS compliance
     hash_hex = hashlib.sha256(id_seed.encode()).hexdigest()
     return f"{hash_hex[:8]}-{hash_hex[8:12]}-{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"
-
-
-def _knowledge_id(kb: "Knowledge") -> str:
-    db = kb.contents_db
-    if db is None or not db.id:
-        raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
-    return _generate_knowledge_id(
-        kb.name or f"knowledge_{db.id}", db.id, getattr(db, "knowledge_table_name", None) or "unknown"
-    )

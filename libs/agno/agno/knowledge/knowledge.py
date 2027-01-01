@@ -5,7 +5,7 @@ import json
 import math
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from io import BytesIO
 from os.path import basename
@@ -62,7 +62,6 @@ from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
 from agno.knowledge.utils import (
     _is_managed_page,
-    _knowledge_id,
     get_agno_metadata,
     merge_user_metadata,
     set_agno_metadata,
@@ -1152,16 +1151,8 @@ class Knowledge(RemoteKnowledge):
             auth=auth,
             user_id=user_id,
         )
-        candidate = self._upload_candidate(content)
-        if (
-            candidate
-            and candidate.id
-            and self._matches_upload(self._catalog_row(candidate.id, user_id=user_id), user_id)
-        ):
-            content = candidate
-        else:
-            content.content_hash = self._build_content_hash(content)
-            content.id = generate_id(content.content_hash)
+        content.content_hash = self._build_content_hash(content)
+        content.id = generate_id(content.content_hash)
 
         self._load_content(content, upsert, skip_if_exists, include, exclude)
 
@@ -1234,16 +1225,8 @@ class Knowledge(RemoteKnowledge):
             auth=auth,
             user_id=user_id,
         )
-        candidate = self._upload_candidate(content)
-        if (
-            candidate
-            and candidate.id
-            and self._matches_upload(await self._acatalog_row(candidate.id, user_id=user_id), user_id)
-        ):
-            content = candidate
-        else:
-            content.content_hash = self._build_content_hash(content)
-            content.id = generate_id(content.content_hash)
+        content.content_hash = self._build_content_hash(content)
+        content.id = generate_id(content.content_hash)
 
         await self._aload_content(content, upsert, skip_if_exists, include, exclude)
 
@@ -4617,29 +4600,6 @@ class Knowledge(RemoteKnowledge):
 
         return None
 
-    def _scoped_upload(self, content: Content) -> Content:
-        """Use the same collection identity for a toolkit upload and a later Python update."""
-        scoped = replace(content, metadata={**(content.metadata or {}), "_agno_knowledge_id": _knowledge_id(self)})
-        scoped.content_hash = self._build_content_hash(scoped)
-        scoped.id = generate_id(scoped.content_hash)
-        return scoped
-
-    def _matches_upload(self, row: Optional[KnowledgeRow], owner: Optional[str]) -> bool:
-        return bool(
-            row
-            and row.user_id == owner
-            and (row.linked_to or "") == (self.name or "")
-            and not get_agno_metadata(row.metadata, "parent_id")
-        )
-
-    def _upload_candidate(self, content: Content) -> Optional[Content]:
-        # Preserve Python's original IDs unless the toolkit already owns this upload.
-        if not (content.path or (content.name and content.file_data)):
-            return None
-        if self.db is None or not self.db.id or "_agno_knowledge_id" in (content.metadata or {}):
-            return None
-        return self._scoped_upload(content)
-
     def _build_content_hash(self, content: Content) -> str:
         """
         Build the content hash from the content.
@@ -4716,6 +4676,15 @@ class Knowledge(RemoteKnowledge):
             hash_parts.append(fallback)
 
         hash_input = ":".join(hash_parts)
+        # Catalog-backed local uploads share a single identity across Python and
+        # the toolkit. Keep URL, remote loader and vector-only IDs independent.
+        if (
+            self.name
+            and self.contents_db is not None
+            and not content.file_type
+            and (content.path or (content.name and content.file_data and content.file_data.type == "Text"))
+        ):
+            hash_input = json.dumps([self.name, hash_input])
         return hashlib.sha256(hash_input.encode()).hexdigest()
 
     def _build_document_content_hash(self, document: Document, content: Content) -> str:

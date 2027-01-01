@@ -71,7 +71,6 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 - The default OpenAI client retries a transient error once. If you set `max_embedding_retries` on Knowledge, that policy handles retries instead. An exhausted rate limit or authentication failure stops further embedding. The report includes remaining pages without creating failed catalog entries for pages that never reached the embedder.
 - The configured embedder receives selected new or changed chunks. The default uses OpenAI. A page can produce multiple chunks. Pages over 64,000 characters or 32 chunks fail individually.
 - `KnowledgeManagementTools(knowledge=knowledge)` uses local selection by default. Pass `model` to enable model selection. The toolkit shares `max_pages` across ingestion calls for each collection in a run. Check `remaining_pages` with `list_knowledge_bases`.
-- To refresh a site imported with `SitemapReader`, use the original reader. To migrate, ingest into a new collection and verify coverage before retiring the old one. Ingestion does not prune pages.
 
 ### Using an OpenAI-compatible gateway
 

@@ -10,11 +10,6 @@ agent; end-user-facing agents get search only (search_knowledge=True).
 remove_content requires confirmation by default. search_knowledge_content and
 read_knowledge_page leave the agent's built-in knowledge tools available.
 
-When upgrading an existing sitemap import, refresh it with the original
-knowledge.insert(url=..., reader=SitemapReader(...)) settings. To switch to
-page ingestion, use a new collection and verify coverage before retiring the
-old site. The management tools leave the original rows and vectors intact.
-
 Requirements:
 - lancedb for local storage and safe replacement of changed pages
 - OPENAI_API_KEY

@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, PrivateAttr, StrictInt
 
 if TYPE_CHECKING:
-    from agno.knowledge.content import Content
     from agno.knowledge.fetcher.base import PageFetcher
     from agno.knowledge.knowledge import Knowledge
     from agno.models.base import Model
@@ -171,57 +170,6 @@ class _UnknownContent(ValueError):
     """A target outside the caller's refreshable content."""
 
 
-_LEGACY_SITE = (
-    "Refresh earlier imports with the original reader or ingest into a new collection. "
-    "For an in-place migration in chat, use list_content to identify the site or standalone row. "
-    "Only with explicit confirmation, use remove_content on that row, then ingest_url. "
-    "Removing a site deletes all its pages before the replacement is available."
-)
-
-
-def _legacy_sites(contents: list[Content]) -> dict[str, str]:
-    """Map earlier site and page IDs to their URLs. Never detach a child from its original site."""
-    from agno.knowledge.page._source import is_non_page_file
-    from agno.knowledge.reader.utils.urls import canonical_page_url
-    from agno.knowledge.utils import get_agno_metadata
-
-    # A single-page sitemap import has only source_type=url. Earlier multi-page
-    # imports may also lack a reader ID. Respect an explicit different reader.
-    roots = {
-        row.id
-        for row in contents
-        if row.id
-        and not get_agno_metadata(row.metadata, "parent_id")
-        and get_agno_metadata(row.metadata, "source_type") == "url"
-        and get_agno_metadata(row.metadata, "reader_id") in (None, "sitemap")
-    }
-    sites = {}
-    for row in contents:
-        source = get_agno_metadata(row.metadata, "source_type")
-        url = get_agno_metadata(row.metadata, "source_url")
-        if not row.id or not isinstance(url, str):
-            continue
-        if row.id in roots and get_agno_metadata(row.metadata, "children") is None:
-            if is_non_page_file(url) or urlsplit(url).path.lower().endswith(
-                (".txt", ".docx", ".pptx", ".xlsx", ".xls")
-            ):
-                continue
-        if source in ("sitemap", "page") or row.id in roots or get_agno_metadata(row.metadata, "parent_id") in roots:
-            sites[row.id] = canonical_page_url(url)
-    return sites
-
-
-def _legacy_match(url: str, legacy_urls: set[str]) -> bool:
-    from agno.knowledge.reader._website_ingest import _rendered_url
-    from agno.knowledge.reader.utils.urls import canonical_page_url
-
-    return bool(legacy_urls) and (canonical_page_url(url) in legacy_urls or _rendered_url(url) in legacy_urls)
-
-
-def _legacy_page(page: Candidate, legacy_urls: set[str]) -> bool:
-    return _legacy_match(page.url, legacy_urls) or bool(page.fetch_url and _legacy_match(page.fetch_url, legacy_urls))
-
-
 async def _ingest(
     knowledge: Knowledge,
     *,
@@ -236,7 +184,6 @@ async def _ingest(
     on_progress: Optional[Callable[[str], None]],
     sync: bool = False,
     refreshing: bool = False,
-    legacy_urls: Optional[set[str]] = None,
 ) -> IngestionReport:
     if knowledge.page_store is not None:
         raise ValueError("Managed pages must be changed through sync_pages or DocsKnowledge.refresh")
@@ -275,15 +222,6 @@ async def _ingest(
 
     start = monotonic()
     report = IngestionReport()
-    if legacy_urls is None:
-        legacy_urls = set(_legacy_sites(await knowledge._owned_contents(user_id)).values())
-    if url and legacy_urls:
-        from agno.knowledge.reader._website_ingest import _validate
-
-        seed = canonical_page_url(_validate(url, allowed_hosts))
-        if _legacy_match(seed, legacy_urls):
-            report.failed[seed] = _LEGACY_SITE
-            return report
 
     def progress(message: str) -> None:
         if on_progress:
@@ -319,16 +257,7 @@ async def _ingest(
                 # where a selector intentionally chose zero relevant pages.
                 report.failed[url] = next(iter(discovery.warnings), "No eligible pages found")
             progress(f"Found {report.discovered:,} pages")
-            pages = discovery.pages
-            if legacy_urls:
-                # Existing pages should not consume selection slots on a site crawl.
-                pages = []
-                for candidate in discovery.pages:
-                    if _legacy_page(candidate, legacy_urls):
-                        report.skipped.append(candidate.url)
-                    else:
-                        pages.append(candidate)
-            ranked = await asyncio.to_thread(_rank, pages, instructions or "", canonical_page_url(url))
+            ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
             selected = ranked[:max_pages]
             if max_pages == 1:
                 report.selection = "single"
@@ -337,9 +266,6 @@ async def _ingest(
         # Two index entries may resolve to the same previously paired page.
         unique: dict[str, Candidate] = {}
         for page in selected:
-            if urls is not None and _legacy_page(page, legacy_urls):
-                report.failed[page.url] = _LEGACY_SITE
-                continue
             try:
                 await resolve_page(
                     knowledge, page, user_id, single_page=url is not None and max_pages == 1 and not override
@@ -437,10 +363,6 @@ async def _discover_pages(
     discovery = await _discover(url, knowledge.allowed_hosts)
     ranked = await asyncio.to_thread(_rank, discovery.pages, query, url)
     results = []
-    legacy_urls: set[str] = set()
-    if knowledge.db is not None:
-        owned = await knowledge._owned_contents(user_id)
-        legacy_urls = set(_legacy_sites([row for row in owned if row.status == ContentStatus.COMPLETED]).values())
     recent = knowledge._discovered_pages
     # Keep the advertised pair before resolve_page applies any stored aliases.
     # Explicit ingestion can then reuse discovery without crawling the index again.
@@ -452,8 +374,8 @@ async def _discover_pages(
             if len(recent) >= 1000:
                 recent.pop(next(iter(recent)), None)
             recent[key] = copy(page)
-        indexed = _legacy_page(page, legacy_urls)
-        if not indexed and knowledge.db is not None:
+        indexed = False
+        if knowledge.db is not None:
             await resolve_page(knowledge, page, user_id)
             row = await knowledge.aget_content_by_id(page_id(knowledge, page.url, user_id), user_id=user_id)
             indexed = bool(row and row.user_id == user_id and row.status == ContentStatus.COMPLETED)
@@ -485,23 +407,17 @@ async def _refresh(
 
     hosts = validate_allowed_hosts(knowledge.allowed_hosts)
 
-    contents = await knowledge._owned_contents(user_id)
-    legacy = _legacy_sites(contents)
     rows = {
-        row.id: row for row in contents if row.id and get_agno_metadata(row.metadata, "source_type") == "website_ingest"
+        row.id: row
+        for row in await knowledge._owned_contents(user_id)
+        if row.id and get_agno_metadata(row.metadata, "source_type") == "website_ingest"
     }
     ids = list(rows) if content_ids is None else list(dict.fromkeys(content_ids))
-    if any(i not in rows and i not in legacy for i in ids):
+    if any(i not in rows for i in ids):
         raise _UnknownContent("Unknown or non-website content ID. Use list_content to select indexed website pages.")
     report = IngestionReport(selection="explicit")
-    legacy_urls = set(legacy.values())
-    if content_ids is None and legacy:
-        report.warnings.append(f"Skipped {len(legacy)} earlier URL records. {_LEGACY_SITE}")
     urls = []
     for ident in ids:
-        if ident in legacy:
-            report.failed[legacy[ident]] = _LEGACY_SITE
-            continue
         row = rows[ident]
         try:
             target = refresh_url(row)
@@ -522,7 +438,6 @@ async def _refresh(
             on_progress=on_progress,
             sync=sync,
             refreshing=True,
-            legacy_urls=legacy_urls,
         )
         report.discovered += part.discovered
         report.seconds += part.seconds

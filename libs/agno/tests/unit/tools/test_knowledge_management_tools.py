@@ -1107,7 +1107,7 @@ async def test_managed_and_ordinary_capabilities_do_not_cross(enforce_tools):
 
 
 @pytest.mark.parametrize("owner", [None, "alice"])
-def test_existing_text_and_folder_keep_original_ids(owner):
+def test_toolkit_updates_python_text_and_folder_in_place(owner):
     kb, _ = _make_kb()
     folder = _make_folder()
     kb.insert(name="intro", text_content="original", user_id=owner)

@@ -335,7 +335,7 @@ def test_topic_is_not_drowned_out_by_section_diversity():
     assert all("/billing/" in page.url for page in _rank(pages, "billing")[:25])
 
 
-def test_legacy_schema_and_invalid_urls(kb, caplog):
+def test_management_schema_and_invalid_urls(kb, caplog):
     from inspect import signature
 
     with pytest.raises(TypeError):
@@ -1124,77 +1124,6 @@ def test_explicit_rendered_url_recovers_a_missing_markdown_export(kb, site):
     assert url in kb.refresh().skipped
 
 
-def test_legacy_sitemap_requires_explicit_migration(kb, site):
-    from agno.knowledge.document import Document
-    from agno.knowledge.reader.sitemap_reader import SitemapReader
-
-    pages = [f"{SITE}/teams/overview", f"{SITE}/teams/quickstart"]
-    site.update({url: "<main>Updated instructions for people.</main>" for url in pages})
-    docs = [Document(content="old page", meta_data={"url": url, "source": "sitemap"}) for url in pages]
-    with patch.object(SitemapReader, "read", return_value=docs):
-        kb.insert(url=SITE, reader=SitemapReader())
-    rows, total = kb.get_content()
-    assert total == 3
-    tools = KnowledgeManagementTools(kb)
-    ctx = RunContext(run_id="r", session_id="s")
-    for row in rows:
-        assert "original reader" in tools.refresh_content(ctx, [row.id])
-    full = json.loads(tools.refresh_knowledge(ctx))
-    assert full["ok"] and "original reader" in full["warnings"][0]
-    listing = json.loads(tools.list_content(ctx))["content"]
-    parent = next(item for item in listing if item["kind"] == "site")
-    assert parent["child_count"] == 2
-    assert [item["parent_id"] for item in listing if item["kind"] == "page"] == [parent["id"]] * 2
-    notice = tools.refresh_content(ctx, [parent["id"]])
-    assert "remove_content" in notice and "ingest_url" in notice and "confirmation" in notice
-    assert "original reader" in tools.ingest_url(ctx, SITE)
-    assert "original reader" in tools.ingest_pages(ctx, pages)
-    discovered = {p.url: p.indexed for p in kb.discover(url=SITE)}
-    for page in pages:
-        assert discovered[page + ".md"]
-        assert "original reader" in tools.ingest_pages(ctx, [page + ".md"])
-        assert "original reader" in tools.ingest_url(ctx, page + "/index.md", max_pages=1)
-    assert kb.get_content()[1] == total
-    assert kb.ingest(urls=pages, user_id="alice").indexed == pages
-
-    site[SITE] = "<main>Documentation home</main>"
-    assert json.loads(tools.remove_content(ctx, parent["id"]))["ok"]
-    assert json.loads(tools.ingest_url(ctx, SITE, max_pages=3))["ok"]
-    assert json.loads(tools.refresh_knowledge(ctx))["skipped_count"] == 3
-
-
-def test_single_page_legacy_url_is_not_reimported(kb, site):
-    from agno.knowledge.document import Document
-    from agno.knowledge.reader.sitemap_reader import SitemapReader
-
-    url = SITE + "/teams/overview"
-    with patch.object(SitemapReader, "read", return_value=[Document(content="Original", meta_data={"url": url})]):
-        kb.insert(url=url, reader=SitemapReader())
-    (row,) = kb.get_content()[0]
-    assert row.metadata["_agno"]["source_type"] == "url"
-    result = kb.refresh()
-    assert not result.failed and "original reader" in result.warnings[0]
-    assert "original reader" in kb.refresh(content_ids=[row.id]).failed[url]
-    assert "original reader" in kb.ingest(urls=[url + ".md"]).failed[url + ".md"]
-    assert kb.get_content()[1] == 1
-
-
-def test_refresh_shows_failed_page_before_legacy_notices(kb, site):
-    from agno.knowledge.document import Document
-    from agno.knowledge.reader.sitemap_reader import SitemapReader
-
-    docs = [Document(content="legacy", meta_data={"url": f"{SITE}/old/{i}", "source": "sitemap"}) for i in range(30)]
-    with patch.object(SitemapReader, "read", return_value=docs):
-        kb.insert(url=SITE, reader=SitemapReader())
-    page = SITE + "/teams/overview.md"
-    assert kb.ingest(urls=[page]).indexed
-    site.pop(page)
-    ctx = RunContext(run_id="r", session_id="s")
-    result = json.loads(KnowledgeManagementTools(kb).refresh_knowledge(ctx))
-    assert result["failed_count"] == 1 and result["warnings_count"] == 1
-    assert page in result["failed"]
-
-
 def test_full_refresh_ignores_downloaded_files(kb, site):
     with patch("agno.utils.http.fetch_with_retry", return_value=SimpleNamespace(content=b"ordinary notes")):
         kb.insert(url=SITE + "/notes.txt")
@@ -1205,16 +1134,3 @@ def test_full_refresh_ignores_downloaded_files(kb, site):
     result = json.loads(KnowledgeManagementTools(kb).refresh_knowledge(ctx))
     assert result["ok"] and result["updated"] == [page]
     assert not result["warnings"]
-
-
-def test_site_selection_skips_an_existing_reader_page(kb, site):
-    from agno.knowledge.document import Document
-
-    url = SITE + "/teams/overview"
-    with patch.object(kb.website_reader, "read", return_value=[Document(content="Original", meta_data={"url": url})]):
-        kb.insert(url=url)
-    site[SITE] = "<main>Documentation home</main>"
-    report = kb.ingest(url=SITE, max_pages=4)
-    assert not report.failed and len(report.indexed) == 4
-    assert url in report.skipped
-    assert "original reader" in kb.ingest(urls=[url]).failed[url]
