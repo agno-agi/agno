@@ -85,9 +85,8 @@ The default `feedback` limits are 3 per client and 30 globally per minute,
 10 per client and 500 globally per day. This demo overrides them with minute
 limits only.
 
-Both helpers reuse the identity resolved at admission from the peer address or
-your trusted `PublicSurface.client_id` callback. Unresolved clients share the
-`"unknown"` quota. Never take the identity from model arguments.
+Both helpers reuse the [client identity](#client-identity-behind-a-reverse-proxy)
+resolved at admission. Never take the identity from model arguments.
 
 The helpers work during admitted HTTP runs, including streaming, supported
 worker threads, service-account runs subject to public admission, and public
@@ -118,6 +117,27 @@ def submit_feedback(run_context: RunContext, message: str) -> ToolResult:
 An unprepared limiter, invalid arguments, timeouts and database failures raise
 exceptions. Stop the write on any error. Keep any development opt-out explicit
 in your application.
+
+## Client identity behind a reverse proxy
+
+By default, `PublicSurface` uses `request.client.host` for rate limits and
+ignores forwarding headers. If a trusted proxy sets or overwrites a header
+with the client's IP on every request and blocks direct access to the
+application, you can name that header explicitly.
+
+```python
+public_surface = PublicSurface(
+    agents=[docs_agent],
+    mcp=True,
+    client_ip_header="True-Client-IP",
+)
+```
+
+Only that header is read. It must contain one global IP address. Missing,
+duplicate, malformed or non-global values and forwarding chains all share
+the `"unknown"` quota. There is no fallback to the proxy address.
+Both paths count IPv4-mapped IPv6 as IPv4 and group other IPv6 addresses
+by /64. For custom identities, use `client_id` instead of `client_ip_header`.
 
 ## Run a private workflow from a deployment hook
 

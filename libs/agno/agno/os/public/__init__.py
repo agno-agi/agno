@@ -73,6 +73,12 @@ class PublicSurface:
     on same-origin POSTs and WebSockets, so a page served from the AgentOS's own
     domain is rejected unless that origin is listed too. Requests without Origin
     retain their native authentication and quotas. It does not trust client IPs.
+
+    Rate limits use ``request.client.host`` by default. Set ``client_ip_header``
+    only behind a trusted proxy that sets or overwrites the named header and
+    prevents direct access to the application. It must supply a single global
+    IP address. Missing or invalid values share the ``"unknown"`` identity.
+    For custom identification, supply a ``client_id`` callback instead.
     """
 
     agents: List[Any] = field(default_factory=list)
@@ -89,7 +95,20 @@ class PublicSurface:
     max_run_seconds: float = 240
     max_output_bytes: int = 1024 * 1024
     max_active_runs: int = 8
+    client_ip_header: Optional[str] = None
     _limiter: Optional[PublicLimiter] = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._validate_client_identity()
+
+    def _validate_client_identity(self) -> None:
+        header = self.client_ip_header
+        if header is None:
+            return
+        if self.client_id is not None:
+            raise ValueError("PublicSurface client_id and client_ip_header are mutually exclusive")
+        if not isinstance(header, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", header):
+            raise ValueError("PublicSurface client_ip_header must be a valid HTTP header name")
 
     @property
     def limiter(self) -> PublicLimiter:
@@ -103,6 +122,7 @@ class PublicSurface:
         from agno.team import Team
         from agno.workflow import Workflow
 
+        self._validate_client_identity()
         if not isinstance(agent_os.db, PostgresDb):
             raise ValueError("PublicSurface requires a synchronous PostgreSQL AgentOS db")
         namespace = self.namespace if self.namespace is not None else agent_os._explicit_id
