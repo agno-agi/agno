@@ -35,14 +35,35 @@ AgentOS, independent of the mount prefix, including without a public surface.
 Without `authorization=True`, the public surface continues to close management
 routes and WebSockets.
 
+## Sharing rate limits across replicas
+
+If your application has its own PostgreSQL database, you can omit both the
+namespace and the AgentOS ID.
+
+```python
+agent_os = AgentOS(
+    db=db,
+    agents=[agent],
+    public=PublicSurface(agents=[agent], mcp=True),
+    mcp=mcp,
+)
+```
+
+Replicas using the same database and namespace share counters across restarts.
+AgentOS uses `PublicSurface.namespace` first, then an explicitly supplied
+`AgentOS.id`, then `"default"`. Generated IDs never affect rate limits.
+After startup, `agent_os.public.limiter.namespace` shows the resolved value.
+
+Separate `db_schema` settings still share the `public.agno_public_limits` table.
+If independent applications share a database, give each a distinct namespace
+such as `PublicSurface(agents=[agent], namespace="support")` or a distinct AgentOS ID.
+
 ## Limit writes across chat and MCP
 
 [public_feedback.py](public_feedback.py) gives an Agent and a native MCP server
 the same `submit_feedback` tool. It validates the message, charges one unit of
 `feedback`, then appends one line to `feedback.jsonl` in the current directory.
-The file is local to the demo. Replicas that use the same PostgreSQL database
-and `PublicSurface.namespace` share counters. Choose a different namespace to
-isolate another application.
+The file is local to the demo. The quota uses the default namespace.
 
 Start with an empty PostgreSQL database and the demo environment. Only chat
 needs an OpenAI key. You can test MCP without a model call.
@@ -287,7 +308,7 @@ Visitors can use the selected Agent and native MCP. Sessions and configuration s
 
 For custom functions such as this example's MCP tools, use `MCPConfig(tools=[...], stateless=True)`. Both default and lifecycle tools are disabled by default, including when exposing agents, teams or workflows. Keep these defaults: the public surface does not allow the built-in `continue_run` and `cancel_run` tools.
 
-Public chat defaults to 10 requests/client/minute, 50 globally/minute, 80/client/day and 3,000 globally/day. Cancel and MCP use separate shared buckets. PostgreSQL counters use the stable AgentOS ID across replicas. Default identity ignores arbitrary forwarded headers; customize `PublicSurface.client_id` only for an edge-overwritten trusted header. Request bodies, output, duration and concurrency are bounded; uploads are disabled here. CORS includes admission failures and readiness checks table preparation.
+Public chat defaults to 10 requests/client/minute, 50 globally/minute, 80/client/day and 3,000 globally/day. Cancel and MCP use separate shared buckets. Default identity ignores arbitrary forwarded headers; customize `PublicSurface.client_id` only for an edge-overwritten trusted header. Request bodies, output, duration and concurrency are bounded; uploads are disabled here. CORS includes admission failures and readiness checks table preparation.
 
 Successful non-SSE responses are buffered up to `PublicSurface.max_output_bytes` (1 MiB by default) before sending headers. Overflow returns a complete `503` JSON response with `error.code="output_limit"`. The limit applies to the entire serialized response, including any attached input or run metadata, not just the model's answer. Accepted response headers and body are preserved; SSE retains its existing streaming behavior.
 
