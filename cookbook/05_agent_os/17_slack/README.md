@@ -23,7 +23,7 @@ hands each event to the interface. The demo environment installs both.
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
-| `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
+| `streaming_ux.py` | Loading messages, suggested prompts, task cards, run reactions, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
 | `team.py` | A specialist support Team with workspace search |
@@ -116,6 +116,7 @@ The manifest asks for these bot scopes:
 | `channels:history`, `groups:history` | Read public and private channel threads |
 | `channels:read`, `groups:read` | Resolve public and private channel names |
 | `files:read`, `files:write` | Download incoming files and upload results |
+| `reactions:write` | React on the message that starts a run; without it there are no reactions |
 | `users:read` | Resolve Slack users and bots |
 | `users:read.email` | Resolve an email identity (`resolve_user_identity=True`, `user_memory.py`) |
 
@@ -261,6 +262,21 @@ Streaming is on by default. `streaming_ux.py` shows the controls:
   assistant view, on new threads. The default is one prompt, "Get started" /
   "What can you help me with?".
 - `task_display_mode="plan"` shows tool calls as plan cards.
+
+The run's state shows on the message that started it, so it reads from the
+channel without opening the thread: `:eyes:` while the run works, then
+`:white_check_mark:` when it completes or `:x:` when it fails. Reactions go on
+a message sent to the bot: a mention or a DM; an untagged message gets none,
+whether a thread reply (`reply_to_thread_after_mention=True`) or a channel
+message (`reply_to_mentions_only=False`). A run waiting on an approval keeps
+`:eyes:`, also when it is then decided in AgentOS instead of Slack, until
+someone presses a button on its card. A workflow paused for a decision has no
+card in Slack, so it ends with no reaction, as do a stopped run and a message
+refused because the thread is busy. A workflow whose last step failed ends
+with `:x:`, though it completes. Reactions show when the app has the
+`reactions:write` scope, which agno's manifest asks for; an app made from an
+older manifest gets them by adding the scope and reinstalling the app.
+Removing the scope turns them off: the reply is unchanged.
 
 A reply longer than one Slack message, or a run longer than nine minutes,
 continues in a new message in the same thread; open task cards move with it.

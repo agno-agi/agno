@@ -31,6 +31,7 @@
                 "groups:read",
                 "im:history",
                 "mpim:history",
+                "reactions:write",
                 "users:read",
                 "users:read.email"
             ]

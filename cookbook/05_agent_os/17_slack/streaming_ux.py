@@ -3,12 +3,13 @@ Configure Slack Streaming UX
 =============================
 
 Stream a reply into Slack with loading messages, suggested prompts, plan-mode
-task cards for tool calls, and the Stop button.
+task cards for tool calls, reactions that show the run's state on the asker's
+message, and the Stop button.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/streaming_ux.py
 Try in Slack: Ask "Write a detailed report on what changed in Python packaging this year, with sources", then press Stop while it streams
-Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
+Slack scopes: app_mentions:read, assistant:write, chat:write, im:history, reactions:write
 """
 
 from agno.agent import Agent

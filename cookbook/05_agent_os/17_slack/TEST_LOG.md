@@ -112,6 +112,11 @@ the streaming paths it teaches on a test server.
   view, `loading_messages` rotated and Slack drew its own "is working" in place
   of the status text; in the assistant view, Slack answered the Messages-tab
   prompt call with `not_agent_app` and the interface logged one warning.
+- Reactions, live: a mention showed `:eyes:` while it ran, then
+  `:white_check_mark:`; a run whose model failed ended with `:x:`; an untagged
+  channel message under `reply_to_mentions_only=False` was answered with no
+  reaction. On an app without `reactions:write`, two mentions were answered
+  with no reactions.
 
 ---
 

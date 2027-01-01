@@ -1,7 +1,7 @@
 import time
 from collections import OrderedDict
 from ssl import SSLContext
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -10,12 +10,17 @@ from slack_sdk.errors import SlackApiError
 from agno.exceptions import InputCheckError, UnsupportedMediaError
 from agno.media import Audio, File, Image, Video
 from agno.os.interfaces.slack.builders import build_dismissible_blocks
-from agno.utils.log import log_error, log_warning
+from agno.utils.log import log_debug, log_error, log_warning
+
+if TYPE_CHECKING:
+    from agno.os.interfaces.slack.context import SlackContext
 
 DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "message": "What can you help me with?"}]
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
 # no such user, no such bot, or a token whose own user or workspace is deactivated
 _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_not_found", "account_inactive"})
+# Codes Slack gives a reaction that is already as asked: added twice, or removed after it was gone
+_REACTION_IN_PLACE = frozenset({"already_reacted", "no_reaction"})
 # Codes Slack gives a layout it refuses; the message is then posted again as text
 REJECTED_LAYOUT_CODES = frozenset(
     {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "invalid_arguments"}
@@ -143,6 +148,8 @@ def build_run_metadata(
         metadata["slack_message_ts"] = ctx["message_ts"]
     if ctx.get("choice") is not None:
         metadata["slack_choice"] = ctx["choice"]
+    if ctx.get("untagged"):
+        metadata["slack_untagged"] = True
     if ctx.get("team_id"):
         metadata["slack_team_id"] = ctx["team_id"]
     return metadata or None
@@ -646,6 +653,41 @@ async def clear_status(async_client: Any, channel: str, thread_ts: str) -> None:
         await async_client.assistant_threads_setStatus(channel_id=channel, thread_ts=thread_ts, status="")
     except Exception:
         pass
+
+
+async def set_reaction(
+    async_client: Any, ctx: "SlackContext", channel: str, timestamp: str, name: str, remove: bool = False
+) -> None:
+    """Add or remove the bot's reaction on a message; a failure is logged, never raised."""
+    # An app without reactions:write is refused every time, so reactions stop after its first refusal
+    if "reactions_scope" in ctx.failing:
+        return
+    try:
+        if remove:
+            await async_client.reactions_remove(channel=channel, timestamp=timestamp, name=name)
+        else:
+            await async_client.reactions_add(channel=channel, timestamp=timestamp, name=name)
+    except Exception as e:
+        code = slack_error_code(e)
+        if code == "missing_scope":
+            # Logged once, also when runs in flight are refused together; an app may leave reactions off on purpose
+            if "reactions_scope" not in ctx.failing:
+                log_debug(f"Slack reactions are off, the app lacks the reactions:write scope: {str(e)}")
+            ctx.failing.add("reactions_scope")
+            return
+        if code not in _REACTION_IN_PLACE:
+            # Warned once until a reaction succeeds again, not per message
+            if "reactions" not in ctx.failing:
+                log_warning(f"Failed to {'remove' if remove else 'add'} the {name} reaction: {str(e)}")
+            ctx.failing.add("reactions")
+            return
+    ctx.failing.discard("reactions")
+
+
+def failed_last_step(run: Any) -> bool:
+    """Whether a completed workflow ended on a failed step, which the default error policy skips."""
+    results = getattr(run, "step_results", None)
+    return isinstance(results, list) and bool(results) and getattr(results[-1], "success", None) is False
 
 
 async def streaming_messages(async_client: Any, channel: str, thread_ts: str, oldest: str) -> List[Dict[str, Any]]:

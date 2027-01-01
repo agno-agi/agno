@@ -937,6 +937,21 @@ class TestReplyDelivery:
         assert _posted(harness.client) == ["final answer"]
 
     @pytest.mark.asyncio
+    async def test_queued_turn_keeps_its_eyes_until_its_reply_is_delivered(self, durable, no_grace):
+        harness = durable()
+        event_context = await _abandoned_turn(harness)
+        harness.client.reactions_remove.assert_not_awaited()
+        await harness.worker.start()
+        await harness.wait_for_ticket(event_context.run_id, "completed")
+        await _sweeper(harness, harness.client).sweep()
+        assert harness.client.reactions_add.await_args.kwargs == {
+            "channel": "C123",
+            "timestamp": event_context.message_ts,
+            "name": "white_check_mark",
+        }
+        harness.client.reactions_remove.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_reply_is_posted_when_the_messages_left_streaming_cannot_be_read(self, durable, no_grace):
         harness = durable()
         event_context = await _abandoned_turn(harness)
