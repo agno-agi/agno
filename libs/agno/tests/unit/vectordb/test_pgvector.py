@@ -1434,8 +1434,9 @@ def test_direct_searches_skip_content_id_on_legacy_tables(method, mock_engine):
     assert "content_id" not in str(session.execute.call_args.args[0])
 
 
-def test_vector_search_l2_with_zero_similarity_threshold_has_no_distance_cutoff(mock_engine):
-    """A threshold of 0.0 means no cutoff; L2 cannot convert 0.0 to a distance bound."""
+@pytest.mark.parametrize("distance", list(Distance))
+def test_vector_search_with_zero_similarity_threshold_has_no_distance_cutoff(mock_engine, distance):
+    """A threshold of 0.0 means no cutoff for every distance metric."""
     from types import SimpleNamespace
 
     from pgvector.sqlalchemy import Vector
@@ -1457,7 +1458,7 @@ def test_vector_search_l2_with_zero_similarity_threshold_has_no_distance_cutoff(
         table_name="docs",
         db_engine=mock_engine,
         embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
-        distance=Distance.l2,
+        distance=distance,
         similarity_threshold=0.0,
     )
     db.table = table
