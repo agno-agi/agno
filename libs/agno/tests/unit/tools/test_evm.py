@@ -316,6 +316,44 @@ class TestTransactionParameters:
         call_args = mock_web3_client.eth.account.sign_transaction.call_args[0][0]
         assert call_args["gas"] == 27674
 
+    @pytest.mark.parametrize(
+        "kwargs, estimated_gas, is_sent",
+        [
+            ({}, 500_000, True),
+            ({}, 500_001, False),
+            ({"max_gas": 30_000}, 30_000, True),
+            ({"max_gas": 30_000}, 30_001, False),
+            ({"max_gas": None}, 5_000_000, True),
+        ],
+    )
+    def test_max_gas_limits_estimated_gas(
+        self, mock_web3_constructor, mock_web3_client, kwargs, estimated_gas, is_sent
+    ):
+        """Test that a transfer is refused before signing when the estimate exceeds max_gas."""
+        mock_web3_class, mock_http_provider = mock_web3_constructor
+        mock_web3_client.eth.estimate_gas = Mock(return_value=estimated_gas)
+        mock_web3_class.return_value = mock_web3_client
+
+        tools = EvmTools(
+            private_key="0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+            rpc_url="https://0xrpc.io/sep",
+            **kwargs,
+        )
+
+        result = tools.send_transaction(
+            to_address="0x3Dfc53E3C77bb4e30Ce333Be1a66Ce62558bE395", amount_in_wei=1000000000000000
+        )
+
+        if is_sent:
+            call_args = mock_web3_client.eth.account.sign_transaction.call_args[0][0]
+            assert call_args["gas"] == estimated_gas
+            mock_web3_client.eth.send_raw_transaction.assert_called_once()
+        else:
+            assert result.startswith("error:")
+            assert "exceeds max_gas" in result
+            mock_web3_client.eth.account.sign_transaction.assert_not_called()
+            mock_web3_client.eth.send_raw_transaction.assert_not_called()
+
 
 class TestToolkitIntegration:
     """Test cases for toolkit integration."""
