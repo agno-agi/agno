@@ -1,22 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional
+from typing import List, Optional
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings
-
-
-def _resolve_api_docs_enabled(api_docs_enabled: Optional[bool], docs_enabled: Optional[bool]) -> Optional[bool]:
-    if api_docs_enabled is not None and docs_enabled is not None and api_docs_enabled != docs_enabled:
-        raise ValueError("Received different values for api_docs_enabled and its deprecated alias docs_enabled.")
-    return api_docs_enabled if api_docs_enabled is not None else docs_enabled
-
-
-def _normalize_docs_setting(values: Mapping[str, Any]) -> Dict[str, Any]:
-    data = dict(values)
-    if "docs_enabled" in data:
-        data["api_docs_enabled"] = _resolve_api_docs_enabled(data.get("api_docs_enabled"), data.pop("docs_enabled"))
-    return data
 
 
 class AgentOSSettings(BaseSettings):
@@ -57,23 +44,6 @@ class AgentOSSettings(BaseSettings):
     # Cors origin list to allow requests from.
     # This list is set using the set_cors_origin_list validator
     cors_origin_list: Optional[List[str]] = Field(default=None, validate_default=True)
-
-    def __init__(self, **values: Any) -> None:
-        # Resolve explicit aliases before BaseSettings merges the environment.
-        super().__init__(**_normalize_docs_setting(values))
-
-    def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> "AgentOSSettings":
-        # Pydantic copies updates without resolving validation aliases.
-        return super().model_copy(update=_normalize_docs_setting(update) if update else None, deep=deep)
-
-    @property
-    def docs_enabled(self) -> bool:
-        """Deprecated alias for ``api_docs_enabled``."""
-        return self.api_docs_enabled
-
-    @docs_enabled.setter
-    def docs_enabled(self, value: bool) -> None:
-        self.api_docs_enabled = value
 
     @field_validator("cors_origin_list", mode="before")
     def set_cors_origin_list(cls, cors_origin_list):

@@ -79,7 +79,7 @@ from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
 from agno.os.routers.workflows import get_workflow_router
-from agno.os.settings import AgentOSSettings, _resolve_api_docs_enabled
+from agno.os.settings import AgentOSSettings
 from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _generate_knowledge_id,
@@ -614,7 +614,7 @@ class AgentOS:
                 then ``True``.
                 Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app`` and puts
                 those paths behind authentication.
-            docs_enabled: Deprecated alias for ``api_docs_enabled``. Passing both with different values is an error.
+            docs_enabled: Deprecated alias for ``api_docs_enabled``. An explicit ``api_docs_enabled`` takes precedence.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -728,7 +728,7 @@ class AgentOS:
         self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
-        self._api_docs_enabled = _resolve_api_docs_enabled(api_docs_enabled, docs_enabled)
+        self._api_docs_enabled = api_docs_enabled if api_docs_enabled is not None else docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 

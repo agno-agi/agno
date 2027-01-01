@@ -58,8 +58,10 @@ agent_os = AgentOS(
 A direct `api_docs_enabled` argument overrides `settings.api_docs_enabled`
 for this instance and leaves the supplied settings unchanged. Settings use
 `API_DOCS_ENABLED`, then `DOCS_ENABLED`, then `True` unless explicitly set.
-The deprecated `docs_enabled` argument still works on both `AgentOS` and
-`AgentOSSettings`. Passing both names with different values raises an error.
+Both constructors still accept `docs_enabled`. If you pass both names to
+`AgentOS`, `api_docs_enabled` takes precedence. Use `api_docs_enabled` for
+settings attributes, subclass defaults and `model_copy` updates. The environment
+aliases use the unprefixed names even when you configure an environment prefix.
 Existing imports of `AgnoAPISettings` from `agno.os.settings` still work.
 
 Use `OSManager(access_docs=True)` separately to give Super Agent access to

@@ -47,7 +47,8 @@ def test_existing_positional_arguments_keep_their_positions():
         (None, {}, True),
         (None, {"api_docs_enabled": False}, False),
         (True, {"docs_enabled": False}, False),
-        (True, {"api_docs_enabled": False, "docs_enabled": False}, False),
+        (True, {"api_docs_enabled": False, "docs_enabled": True}, False),
+        (False, {"api_docs_enabled": True, "docs_enabled": False}, True),
         (False, {}, False),
         (False, {"api_docs_enabled": True}, True),
         (True, {"api_docs_enabled": False}, False),
@@ -63,23 +64,9 @@ def test_docs_routes(settings_value, options, enabled):
     assert client.get("/agents").status_code == 200
 
 
-def test_conflicting_docs_arguments():
-    with pytest.raises(ValueError, match="api_docs_enabled.*docs_enabled"):
-        _os(api_docs_enabled=True, docs_enabled=False)
-    with pytest.raises(ValueError, match="api_docs_enabled.*docs_enabled"):
-        AgentOSSettings(api_docs_enabled=False, docs_enabled=True)
-
-
-def test_legacy_settings_alias():
+def test_legacy_settings_input():
     settings = AgnoAPISettings(docs_enabled=False)
     assert settings.api_docs_enabled is False
-    settings.docs_enabled = True
-    assert settings.api_docs_enabled is True
-    update = {"docs_enabled": False}
-    copied = settings.model_copy(update=update)
-    assert copied.api_docs_enabled is copied.docs_enabled is False
-    assert settings.docs_enabled is True
-    assert update == {"docs_enabled": False}
     assert "docs_enabled" not in settings.model_dump()
 
 

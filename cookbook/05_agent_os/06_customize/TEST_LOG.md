@@ -143,11 +143,23 @@ returned 200; config listed `secured-agent`.
 
 **Status:** PASS
 
-**Description:** Verified `api_docs_enabled` in `06_customize/cors_and_security_key.py`
-with FastAPI TestClient under `RUNTIME_ENV=dev` and `RUNTIME_ENV=prod`.
+**Description:** Used FastAPI TestClient with `RUNTIME_ENV=dev` and `RUNTIME_ENV=prod`.
 
 **Result:** `/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect`
 returned 200 in development. In production mode, they returned 401 without
 a key and 404 with the key. In both modes, `/config` returned 401 without
-a key and 200 with the key. Authenticated requests to `/agents` and `/health`
-returned 200. The CORS preflight allowed the configured origin.
+a key and 200 with the key. The CORS preflight allowed the configured origin.
+
+## 2027-01-01
+
+### cors_and_security_key.py
+
+**Status:** PASS
+
+**Description:** Tested `api_docs_enabled` in `06_customize/cors_and_security_key.py`
+with FastAPI TestClient in development and production.
+
+**Result:** Authenticated requests to `/docs`, `/redoc`, `/openapi.json` and
+`/docs/oauth2-redirect` returned 200 in development and 404 in production.
+Authenticated `/agents`, `/health` and `/config` requests and the CORS preflight
+succeeded in both modes.
