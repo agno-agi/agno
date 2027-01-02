@@ -1,5 +1,13 @@
 # Test log
 
+### manager_evals.py
+
+**Status:** PASS
+
+**Description:** Ran the Docs Agent conversation on SQLite with offline models and repeated the full flow on SQLite and PostgreSQL with history and versioned targets installed.
+
+**Result:** Super Agent delegated suite creation and execution, found the saved suite after a restart, reproduced the follow-up failure and verified the improvement on v2. Both drafts stayed unpublished.
+
 ## Goals in AgentOS, 2026-12-19
 
 ### basic_manager.py

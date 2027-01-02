@@ -1,0 +1,171 @@
+"""EvalTools uses the saved suite catalog and the caller's authority."""
+
+import json
+import os
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agno.agent import Agent
+from agno.db.sqlite import SqliteDb
+from agno.models.base import Model
+from agno.models.response import ModelResponse
+from agno.os import AgentOS, OSManager
+from agno.os.authz.provider import AuthorizationContext
+from agno.os.authz.scope_provider import ScopeAuthorizationProvider
+from agno.run import RunContext
+from agno.run.authorization import RunAuthorization
+from agno.tools.eval import EvalTools
+
+CASES = [{"name": "lookup", "input": "Find the guide", "expected_tool_calls": ["lookup"]}]
+GRANTS = ["evals:read", "evals:write", "agents:docs:run"]
+
+
+def lookup() -> str:
+    return "The guide"
+
+
+class LocalModel(Model):
+    def invoke(self, messages, **kwargs):
+        if messages[-1].role == "tool":
+            return ModelResponse(role="assistant", content=messages[-1].content)
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[{"id": "a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+        )
+
+    async def ainvoke(self, **kwargs):
+        return self.invoke(**kwargs)
+
+    def invoke_stream(self, **kwargs):
+        yield self.invoke(**kwargs)
+
+    async def ainvoke_stream(self, **kwargs):
+        yield self.invoke(**kwargs)
+
+    def _parse_provider_response(self, response, **kwargs):
+        return response
+
+    def _parse_provider_response_delta(self, response, **kwargs):
+        return response
+
+
+def actor(user="alice", grants=None):
+    auth = RunAuthorization(
+        provider=ScopeAuthorizationProvider(),
+        context=AuthorizationContext(principal_id=user, scopes=GRANTS if grants is None else grants),
+    )
+    return RunContext(run_id="r", session_id="chat", user_id=user, authorization=auth)
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def server(request, tmp_path):
+    if request.param == "postgres":
+        if not os.getenv("TEST_DB_URL"):
+            pytest.skip("Set TEST_DB_URL for the Postgres variant")
+        from agno.db.postgres import PostgresDb
+
+        db = PostgresDb(db_url=os.environ["TEST_DB_URL"], db_schema="evaltools_" + uuid4().hex)
+    else:
+        db = SqliteDb(db_file=str(tmp_path / "evals.db"))
+    model = LocalModel(id="offline", provider="local")
+    docs = Agent(id="docs", db=db, model=model, tools=[lookup], telemetry=False)
+    service = AgentOS(
+        db=db,
+        agents=[docs],
+        id="app",
+        telemetry=False,
+        goals=False,
+        user_isolation=True,
+        manager=OSManager(model=model, manage_evals=True, access_docs=False),
+    )
+    with TestClient(service.get_app()):
+        yield service
+    if request.param == "postgres":
+        from sqlalchemy.schema import DropSchema
+
+        with db.db_engine.begin() as conn:
+            conn.execute(DropSchema(db.db_schema, cascade=True))
+
+
+def test_tool_surface_and_parity(server):
+    builder = next(m for m in server.manager.members if m.id == "platform-builder")
+    assert not any(isinstance(t, EvalTools) for t in server.manager.tools)
+    tools = next(t for t in builder.tools if isinstance(t, EvalTools))
+    assert set(tools.functions) == set(tools.async_functions) == {"get_evals", "save_eval_suite", "run_eval_suite"}
+    for name, fn in tools.functions.items():
+        fn.process_entrypoint()
+        other = tools.async_functions[name]
+        other.process_entrypoint()
+        assert fn.parameters == other.parameters
+        assert "_agno_run_context" not in str(fn.parameters)
+
+
+def test_opt_in_only(tmp_path):
+    model = LocalModel(id="offline", provider="local")
+    app = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "opt.db")), goals=False, manager=OSManager(model=model, access_docs=False)
+    )
+    builder = next(m for m in app.manager.members if m.id == "platform-builder")
+    assert not any(isinstance(t, EvalTools) for t in builder.tools)
+
+
+def test_save_update_discover_and_scope(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    saved = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))
+    assert saved["ok"], saved
+    sid = saved["suite_id"]
+    assert json.loads(tools.get_evals(_agno_run_context=ctx))["suites"][0]["id"] == sid
+    assert not json.loads(tools.get_evals(suite_id=sid, _agno_run_context=actor("bob")))["ok"]
+    assert not json.loads(tools.save_eval_suite("Wrong", CASES, sid, 1, actor("bob")))["ok"]
+    assert json.loads(tools.save_eval_suite("New", CASES, sid, 1, ctx))["revision"] == 2
+    assert not json.loads(tools.save_eval_suite("Stale", CASES, sid, 1, ctx))["ok"]
+    assert not json.loads(tools.save_eval_suite("Stale", CASES, sid, None, ctx))["ok"]
+    assert not json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
+    assert not json.loads(
+        tools.save_eval_suite("Unsafe", [{**CASES[0], "session_id": "private"}], _agno_run_context=ctx)
+    )["ok"]
+
+
+@pytest.mark.asyncio
+async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    saved = json.loads(await tools.asave_eval_suite("Guide", CASES, _agno_run_context=ctx))
+    sid = saved["suite_id"]
+
+    async def run(revision=1, **kwargs):
+        return json.loads(await tools.arun_eval_suite(sid, revision, agent_id="docs", _agno_run_context=ctx, **kwargs))
+
+    baseline = await run()
+    assert baseline["ok"] and baseline["summary"]["passed"] == 1, baseline
+    assert "output" not in baseline["cases"][0]
+    candidate = await run(compare_with=baseline["run_id"])
+    assert candidate["comparison"]["cases"][0]["outcome"] == "unchanged"
+    detail = json.loads(
+        await tools.aget_evals(run_id=candidate["run_id"], compare_with=baseline["run_id"], _agno_run_context=ctx)
+    )
+    assert detail["cases"][0]["output"] == "The guide"
+    assert not json.loads(await tools.aget_evals(run_id=candidate["run_id"], _agno_run_context=actor("bob")))["ok"]
+    assert json.loads(await tools.aget_evals(agent_id="docs", _agno_run_context=ctx))["total"] == 2
+    assert not (await run(version=42))["ok"]
+    assert json.loads(await tools.asave_eval_suite("Updated", CASES, sid, 1, ctx))["ok"]
+    assert not (await run(2, compare_with=baseline["run_id"]))["ok"]
+    assert json.loads(await tools.aget_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 2
+
+
+def test_permissions_and_limit_precede_execution(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    for grant in GRANTS:
+        with pytest.raises(PermissionError):
+            tools.run_eval_suite(sid, 1, "docs", _agno_run_context=actor(grants=[g for g in GRANTS if g != grant]))
+    with pytest.raises(PermissionError):
+        tools.get_evals(_agno_run_context=actor(grants=[]))
+    with pytest.raises(PermissionError):
+        tools.save_eval_suite("Denied", CASES, _agno_run_context=actor(grants=[]))
+    assert not json.loads(EvalTools(server, max_cases=0).run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
+    assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0

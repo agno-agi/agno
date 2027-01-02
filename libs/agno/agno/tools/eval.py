@@ -1,0 +1,335 @@
+"""Save, run and compare reusable AgentOS eval suites in conversation."""
+
+import asyncio
+import json
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
+from weakref import ref
+
+from fastapi import HTTPException, Request, Response
+from pydantic import ValidationError
+
+from agno.db.schemas.evals import EvalType
+from agno.eval.comparison import compare_runs
+from agno.os.middleware.user_scope import get_scoped_user_id
+from agno.os.routers.evals.saved import _call, _suite
+from agno.os.routers.evals.schemas import SavedEvalCase, SavedEvalSuiteDefinition, SavedEvalSuiteRunInput
+from agno.run import RunContext
+from agno.run.authorization import requires_permission
+from agno.tools.toolkit import Toolkit
+from agno.utils.log import log_error
+
+if TYPE_CHECKING:
+    from agno.os import AgentOS
+
+
+@dataclass
+class _Access:
+    db: Any
+    request: Request
+    owner: Optional[str]
+
+    async def call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return await _call(self.db, method, *args, user_id=self.owner, **kwargs)
+
+    async def run(self, run_id: str) -> Dict[str, Any]:
+        row = await self.call(self.db.get_eval_run, eval_run_id=run_id, deserialize=False)
+        if not row or row["eval_type"] != EvalType.SUITE:
+            raise ValueError("Suite run not found.")
+        return row
+
+
+def _summary(row: Dict[str, Any]) -> Dict[str, Any]:
+    inputs = row.get("eval_input") or {}
+    data = row["eval_data"]
+    return {
+        "run_id": row["run_id"],
+        "name": row.get("name"),
+        "suite_id": inputs.get("suite_id"),
+        "revision": inputs.get("suite_revision"),
+        "agent_id": row.get("agent_id"),
+        "team_id": row.get("team_id"),
+        "version": inputs.get("version"),
+        "summary": data["summary"],
+    }
+
+
+def _check_baseline(row: Dict[str, Any], suite_id: str, revision: int) -> None:
+    info = _summary(row)
+    if not revision or (info["suite_id"], info["revision"]) != (suite_id, revision):
+        raise ValueError("Compare runs of the same saved suite and revision.")
+    if info["summary"]["status"] not in ("PASS", "FAIL"):
+        raise ValueError("Choose a completed baseline.")
+
+
+def _compare(row: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
+    info = _summary(row)
+    _check_baseline(baseline, info["suite_id"], info["revision"])
+    diff = compare_runs(
+        row["run_id"], row["eval_data"], baseline["run_id"], baseline["eval_data"], suite_id=info["suite_id"]
+    )
+    return {
+        "baseline": _summary(baseline),
+        "summary": diff.summary.model_dump(),
+        "cases": [{"name": case.name, "outcome": case.outcome} for case in diff.cases],
+    }
+
+
+async def _answer(action: Awaitable[Dict[str, Any]]) -> str:
+    try:
+        return json.dumps({"ok": True, **await action}, default=str)
+    except PermissionError:
+        raise
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise PermissionError("Access denied for this evaluation.") from exc
+        message = str(exc.detail) if exc.status_code < 500 else "Evaluation service unavailable."
+    except ValidationError as exc:
+        message = str(exc.errors(include_input=False, include_url=False, include_context=False))
+    except ValueError as exc:
+        message = str(exc)
+    except Exception as exc:
+        log_error(f"Eval operation failed: {type(exc).__name__}")
+        message = "Evaluation failed. Check the AgentOS logs."
+    return json.dumps({"ok": False, "error": message})
+
+
+class EvalTools(Toolkit):
+    """Give a builder access to saved suites on a local AgentOS. Use targets safe for test traffic.
+
+    The case limit bounds work per run. A fresh session does not prevent a target's tools from making writes.
+    """
+
+    def __init__(self, agent_os: "AgentOS", *, max_cases: int = 20, **kwargs: Any):
+        self._os = ref(agent_os)
+        self.max_cases = max_cases
+        super().__init__(
+            name="evals",
+            tools=[self.get_evals, self.save_eval_suite, self.run_eval_suite],
+            async_tools=[
+                (self.aget_evals, "get_evals"),
+                (self.asave_eval_suite, "save_eval_suite"),
+                (self.arun_eval_suite, "run_eval_suite"),
+            ],
+            **kwargs,
+        )
+
+    async def _access(self, ctx: Optional[RunContext], method: str, path: str, *actions: str) -> _Access:
+        from agno.company.routines import _person_request
+        from agno.os._public_context import _public_request
+        from agno.os.auth import _authorization_enforced
+        from agno.os.manager.company_tasks import _run_context_identity, _unsigned
+        from agno.tools.company import _require_human_creation
+
+        server = self._os()
+        if server is None or server.db is None:
+            raise ValueError("A local AgentOS database is required.")
+        if _public_request.get() is not None:
+            raise PermissionError("Public runs cannot manage evals.")
+        _require_human_creation(ctx, "manage evals")
+        authority, user = _run_context_identity(ctx)
+        app = server._manager_app or server._schedule_app or server.get_app()
+        if _unsigned(server, authority, user) or (authority is None and _authorization_enforced(app)):
+            raise PermissionError("Sign in to manage evals.")
+        if authority:
+            for action in actions:
+                await authority.arequire("evals", action)
+        request = _person_request(app, authority, user, method, path)
+        return _Access(server.db, request, get_scoped_user_id(request))
+
+    @requires_permission()
+    def get_evals(
+        self,
+        suite_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+        compare_with: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        limit: int = 10,
+        page: int = 1,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        """List saved suites, read a suite and recent runs by suite_id, or filter runs by agent_id. Pass run_id for answers and compare_with for a baseline run ID. Pages start at 1."""
+        return asyncio.run(self.aget_evals(suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context))
+
+    @requires_permission()
+    async def aget_evals(
+        self,
+        suite_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+        compare_with: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        limit: int = 10,
+        page: int = 1,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        return await _answer(self._get(suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context))
+
+    async def _get(
+        self,
+        suite_id: Optional[str],
+        run_id: Optional[str],
+        compare_with: Optional[str],
+        agent_id: Optional[str],
+        limit: int,
+        page: int,
+        ctx: Optional[RunContext],
+    ) -> Dict[str, Any]:
+        access = await self._access(ctx, "GET", "/eval-runs" if run_id or agent_id else "/saved-eval-suites", "read")
+        db = access.db
+        if run_id:
+            if suite_id or agent_id:
+                raise ValueError("Use run_id alone or with compare_with.")
+            row = await access.run(run_id)
+            result = _summary(row)
+            result["cases"] = [
+                {
+                    k: c[k]
+                    for k in ("name", "passed", "error", "output", "reason", "tools_called", "timed_out", "skipped")
+                    if k in c
+                }
+                for c in row["eval_data"]["cases"]
+            ]
+            if compare_with:
+                result["comparison"] = _compare(row, await access.run(compare_with))
+            return result
+        if compare_with or not 1 <= limit <= 50 or page < 1:
+            raise ValueError("compare_with requires run_id. Use limit 1–50 and page >= 1.")
+        if not suite_id and not agent_id:
+            suites, total = await access.call(db.get_eval_suites, limit=limit, page=page)
+            return {"suites": suites, "total": total}
+        result = {}
+        if suite_id:
+            saved = _suite(await access.call(db.get_eval_suite, suite_id))
+            result["suite"] = saved.model_dump(exclude={"user_id"}, exclude_defaults=True)
+        rows, total = await access.call(
+            db.get_eval_runs,
+            suite_id=suite_id,
+            agent_id=agent_id,
+            eval_type=[EvalType.SUITE],
+            limit=limit,
+            page=page,
+            deserialize=False,
+        )
+        return {**result, "runs": [_summary(row) for row in rows], "total": total}
+
+    @requires_permission()
+    def save_eval_suite(
+        self,
+        name: str,
+        cases: List[SavedEvalCase],
+        suite_id: Optional[str] = None,
+        expected_revision: Optional[int] = None,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        """Create a saved suite or replace all cases using suite_id and expected_revision. Each case needs a name, input and criteria or expected_tool_calls. Give consecutive turns the same conversation label."""
+        return asyncio.run(self.asave_eval_suite(name, cases, suite_id, expected_revision, _agno_run_context))
+
+    @requires_permission()
+    async def asave_eval_suite(
+        self,
+        name: str,
+        cases: List[SavedEvalCase],
+        suite_id: Optional[str] = None,
+        expected_revision: Optional[int] = None,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        return await _answer(self._save(name, cases, suite_id, expected_revision, _agno_run_context))
+
+    async def _save(
+        self,
+        name: str,
+        cases: List[SavedEvalCase],
+        suite_id: Optional[str],
+        expected_revision: Optional[int],
+        ctx: Optional[RunContext],
+    ) -> Dict[str, Any]:
+        if (suite_id is None) != (expected_revision is None) or suite_id == "":
+            raise ValueError("Provide both suite_id and expected_revision to edit an existing suite.")
+        definition = SavedEvalSuiteDefinition(name=name, cases=cases)
+        if suite_id:
+            access = await self._access(ctx, "PUT", f"/saved-eval-suites/{suite_id}", "read", "write")
+            current = _suite(await access.call(access.db.get_eval_suite, suite_id))
+            definition.default_timeout = current.default_timeout
+            row = await access.call(
+                access.db.update_eval_suite, suite_id, definition.model_dump(), expected_revision=expected_revision
+            )
+        else:
+            access = await self._access(ctx, "POST", "/saved-eval-suites", "write")
+            row = await _call(
+                access.db, access.db.create_eval_suite, definition.model_dump(), user_id=access.request.state.user_id
+            )
+        saved = _suite(row)
+        return {"suite_id": saved.id, "revision": saved.revision, "name": saved.name, "case_count": len(saved.cases)}
+
+    @requires_permission()
+    def run_eval_suite(
+        self,
+        suite_id: str,
+        revision: int,
+        agent_id: Optional[str] = None,
+        version: Optional[int] = None,
+        compare_with: Optional[str] = None,
+        team_id: Optional[str] = None,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        """Run the exact saved revision on one agent_id or team_id. Pin version for Studio. compare_with is an optional baseline run ID from this revision. The target's tools really execute."""
+        return asyncio.run(
+            self.arun_eval_suite(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
+        )
+
+    @requires_permission()
+    async def arun_eval_suite(
+        self,
+        suite_id: str,
+        revision: int,
+        agent_id: Optional[str] = None,
+        version: Optional[int] = None,
+        compare_with: Optional[str] = None,
+        team_id: Optional[str] = None,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        return await _answer(self._run(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context))
+
+    async def _run(
+        self,
+        suite_id: str,
+        revision: int,
+        agent_id: Optional[str],
+        version: Optional[int],
+        compare_with: Optional[str],
+        team_id: Optional[str],
+        ctx: Optional[RunContext],
+    ) -> Dict[str, Any]:
+        from agno.os.utils import flatten_routes
+        from agno.registry._reserved import RESERVED_MANAGER_IDS
+
+        access = await self._access(ctx, "POST", f"/saved-eval-suites/{suite_id}/runs", "read", "write")
+        target = SavedEvalSuiteRunInput(agent_id=agent_id, team_id=team_id, revision=revision, version=version)
+        if (agent_id or team_id) in RESERVED_MANAGER_IDS:
+            raise ValueError("Choose a user agent or team.")
+        suite = _suite(await access.call(access.db.get_eval_suite, suite_id))
+        if len(suite.cases) > self.max_cases:
+            raise ValueError(f"This chat can run up to {self.max_cases} cases at once.")
+        baseline = await access.run(compare_with) if compare_with else None
+        if baseline:
+            _check_baseline(baseline, suite_id, revision)
+        # Use the local route's target checks, fresh sessions, exact version resolution and persistence.
+        for route in flatten_routes(access.request.app.routes):
+            if getattr(route, "operation_id", None) == "run_saved_eval_suite":
+                report = await route.endpoint(
+                    request=access.request, response=Response(), suite_id=suite_id, target=target, db_id=access.db.id
+                )
+                break
+        else:
+            raise ValueError("Saved eval runs are unavailable on this AgentOS.")
+        row = await access.run(report.id)
+        result = _summary(row)
+        result["cases"] = [{"name": c["name"], "passed": c.get("passed")} for c in row["eval_data"]["cases"]]
+        if baseline:
+            result["comparison"] = _compare(row, baseline)
+        return result
+
+
+EvalTools.aget_evals.__doc__ = EvalTools.get_evals.__doc__
+EvalTools.asave_eval_suite.__doc__ = EvalTools.save_eval_suite.__doc__
+EvalTools.arun_eval_suite.__doc__ = EvalTools.run_eval_suite.__doc__

@@ -117,6 +117,32 @@ To try the notebook and memory tools:
 Each serving example uses its own SQLite file under `tmp/`, so conversations,
 notes and published components persist between runs. Use PostgreSQL in production.
 
+## Manage saved evals in chat
+
+Enable `OSManager(manage_evals=True)` on an AgentOS with a local SQLite or
+PostgreSQL database. This adds three tools to Platform Builder. Super Agent
+delegates eval work to it. To give the same tools to another agent, use
+`from agno.tools.eval import EvalTools` and pass `EvalTools(agent_os)`.
+
+- “Save an eval for preferences across sessions. Include a same-session control.”
+  The builder can find an existing suite with `get_evals` and create or replace
+  its cases with `save_eval_suite`. An edit requires the revision it read.
+- “Run that suite against Docs Agent.” `run_eval_suite` runs the selected
+  revision in the foreground and returns a summary and run ID. A conversation
+  label links turns inside one execution.
+- “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
+  `compare_with` when running. Both runs must use the same suite revision.
+
+Give maintainers `evals:read`, `evals:write` and run permission for each target.
+Use synthetic cases and test-safe targets. Test sessions are fresh, but real
+tools can still write to external services and model calls can incur charges.
+Each chat execution runs at most 20 cases by default.
+
+Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
+models drive real manager chat requests and database operations. With private
+history, Studio copy and pinned eval targets available it also reviews a
+synthetic reader conversation and compares two unpublished drafts.
+
 ## Check regular-user access without a model call
 
 Set `JWT_VERIFICATION_KEY` to a local development signing key of at least 32

@@ -14,11 +14,13 @@ from agno.os.manager.prompts import (
     ATTENTION_INSTRUCTIONS,
     BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS,
     BACKGROUND_RUNS_SHOWN_INSTRUCTIONS,
+    BUILDER_EVAL_INSTRUCTIONS,
     BUILDER_INSTRUCTIONS,
     COMPANY_FILES_INSTRUCTIONS,
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
     EARLIER_TURNS_INSTRUCTIONS,
+    EVAL_INSTRUCTIONS,
     FINDING_ROUTINE_INSTRUCTIONS,
     FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
     FINISHED_WORK_REPORTS_INSTRUCTIONS,
@@ -197,6 +199,8 @@ class _ManagerInstructions:
             else:
                 said.append(part)
             in_list = listed
+        if self.config.manage_evals:
+            said.append(EVAL_INSTRUCTIONS)
         return said
 
     def __copy__(self) -> "_ManagerInstructions":
@@ -614,6 +618,12 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         app = (os._manager_app or os._schedule_app or os.base_app) if os is not None else None
         return configured_isolation or (app is not None and resolve_ws_deployment_scope_config(app)[1])
 
+    eval_tools = []
+    if config.manage_evals:
+        from agno.tools.eval import EvalTools
+
+        eval_tools.append(EvalTools(agent_os))
+
     builder = Agent(
         id=BUILDER_ID,
         metadata={"_agno": {"internal": True, "id": BUILDER_ID}},
@@ -636,8 +646,10 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
                 # operations remove access or data, so they require confirmation.
                 requires_confirmation_tools=["archive_component", "delete_version", "delete_schedule"],
             ),
+            *eval_tools,
         ],
-        instructions=[BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS],
+        instructions=[BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS]
+        + ([BUILDER_EVAL_INSTRUCTIONS] if eval_tools else []),
         tool_call_limit=config.member_tool_call_limit,
         add_datetime_to_context=True,
         add_history_to_context=True,
