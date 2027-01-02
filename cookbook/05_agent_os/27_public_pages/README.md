@@ -106,9 +106,8 @@ The default `feedback` limits are 3 per client and 30 globally per minute,
 10 per client and 500 globally per day. This demo overrides them with minute
 limits only.
 
-Both helpers reuse the identity resolved at admission from the peer address or
-your trusted `PublicSurface.client_id` callback. Unresolved clients share the
-`"unknown"` quota. Never take the identity from model arguments.
+Both helpers reuse the [client identity](#client-identity-behind-a-reverse-proxy)
+resolved at admission. Never take the identity from model arguments.
 
 The helpers work during admitted HTTP runs, including streaming, supported
 worker threads, service-account runs subject to public admission, and public
@@ -139,6 +138,36 @@ def submit_feedback(run_context: RunContext, message: str) -> ToolResult:
 An unprepared limiter, invalid arguments, timeouts and database failures raise
 exceptions. Stop the write on any error. Keep any development opt-out explicit
 in your application.
+
+## Client identity behind a reverse proxy
+
+By default, `PublicSurface` uses the address the ASGI server supplies in
+`request.client.host`. The server may already have applied forwarding
+headers, so check which proxies it trusts.
+
+To use a specific header for rate limits, set `client_ip_header`. Only do
+this behind a trusted proxy that sets or overwrites the header on every
+request and blocks direct access to the application.
+
+```python
+public_surface = PublicSurface(
+    agents=[docs_agent],
+    mcp=True,
+    # This example uses Render's header. Use the header your proxy sets or overwrites.
+    client_ip_header="True-Client-IP",
+)
+```
+
+Only the named header supplies the identity. It must appear once and
+contain one global IP address. Header names are case-insensitive. Missing,
+duplicate, malformed or non-global values and forwarding chains all share
+the `"unknown"` quota. There is no fallback to the proxy address.
+Both paths count IPv4-mapped IPv6 as IPv4 and group other IPv6 addresses
+by /64.
+
+If your `client_id` callback only reads a proxy IP header, replace it with
+`client_ip_header` and keep your existing rate-limit namespace. For custom
+identities, keep the callback. Configuring both raises `ValueError`.
 
 ## Run a private workflow from a deployment hook
 
@@ -308,7 +337,7 @@ Visitors can use the selected Agent and native MCP. Sessions and configuration s
 
 For custom functions such as this example's MCP tools, use `MCPConfig(tools=[...], stateless=True)`. Both default and lifecycle tools are disabled by default, including when exposing agents, teams or workflows. Keep these defaults: the public surface does not allow the built-in `continue_run` and `cancel_run` tools.
 
-Public chat defaults to 10 requests/client/minute, 50 globally/minute, 80/client/day and 3,000 globally/day. Cancel and MCP use separate shared buckets. Default identity ignores arbitrary forwarded headers; customize `PublicSurface.client_id` only for an edge-overwritten trusted header. Request bodies, output, duration and concurrency are bounded; uploads are disabled here. CORS includes admission failures and readiness checks table preparation.
+Public chat defaults to 10 requests/client/minute, 50 globally/minute, 80/client/day and 3,000 globally/day. Cancel and MCP use separate shared buckets. For deployments behind a trusted proxy, see [Client identity behind a reverse proxy](#client-identity-behind-a-reverse-proxy). Request bodies, output, duration and concurrency are bounded; uploads are disabled here. CORS includes admission failures and readiness checks table preparation.
 
 Successful non-SSE responses are buffered up to `PublicSurface.max_output_bytes` (1 MiB by default) before sending headers. Overflow returns a complete `503` JSON response with `error.code="output_limit"`. The limit applies to the entire serialized response, including any attached input or run metadata, not just the model's answer. Accepted response headers and body are preserved; SSE retains its existing streaming behavior.
 
