@@ -179,6 +179,23 @@ async def test_delete_runs_raises_on_a_backend_failure(async_postgres_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exists", [True, False])
+async def test_duplicate_row_type_requires_a_winning_table(async_postgres_db, exists):
+    class DuplicateObject(Exception):
+        sqlstate = "42710"
+
+    winner = Mock()
+    async_postgres_db._get_table = AsyncMock(side_effect=[DuplicateObject(), winner])
+    async_postgres_db.table_exists = AsyncMock(return_value=exists)
+    if not exists:
+        with pytest.raises(DuplicateObject):
+            await async_postgres_db._get_table_on_first_use("sessions", async_postgres_db.session_table_name)
+        return
+    assert await async_postgres_db._get_table_on_first_use("sessions", async_postgres_db.session_table_name) is winner
+    async_postgres_db._get_table.assert_awaited_with(table_type="sessions")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost_race_probe", [False, True])
 async def test_cancelled_table_creation_can_be_retried(async_postgres_db, lost_race_probe):
     """Cancellation during creation, or during the lost-race probe, must unregister the table."""

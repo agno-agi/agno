@@ -79,6 +79,22 @@ def test_invalid_roots(db, url):
         WebsiteKnowledge(db=db, url=url)
 
 
+@pytest.mark.parametrize("index_only", [True, False])
+def test_section_index_skips_relative_snippets(serve, index_only):
+    source, seen = serve(
+        {
+            "/llms.txt": "- [SDK](_llms/sdk.md)",
+            "/_llms/sdk.md": "- [Setup](/setup.md)\n- [Example](_snippets/example.md)\n- [Export](llms-full.txt)",
+            "/_llms/_snippets/example.md": "# Example",
+        }
+    )
+    source.index_only = index_only
+    pages = source.discover()
+    assert ("/_llms/sdk.md", False) in seen
+    assert not any("/_snippets/" in path or path == "/_llms/llms-full.txt" for path, _ in seen)
+    assert source.complete and any(page.url == ROOT + "/setup.md" for page in pages.values())
+
+
 def test_union_nested_indexes_dedup_and_markdown_only(serve):
     source, seen = serve(
         {

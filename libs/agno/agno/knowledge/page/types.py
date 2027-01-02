@@ -212,6 +212,34 @@ class GrepResult(PageResult):
     stop_reason: Optional[Literal["limit", "output_limit", "deadline"]] = None
 
 
+def _discovery_block(discovered: int, published: int, *, force: bool = False) -> Optional[str]:
+    if not discovered:
+        return f"Refresh would keep no pages (previously {published}). Check the index and redirects to sign-in pages."
+    if not force and published and discovered * 2 < published:
+        unit = "page" if discovered == 1 else "pages"
+        return (
+            f"Refresh would keep {discovered} {unit}, less than half of {published} published pages. "
+            "Check the index and page redirects."
+        )
+    return None
+
+
+class PageRefreshPreview(PageResult):
+    """Index links compared with one published snapshot. Matching paths still need inspection."""
+
+    published: int
+    discovered: int
+    new: int
+    potentially_removed: Optional[int]
+    needs_inspection: int
+    complete: bool
+    issue_count: int
+    errors: Tuple[str, ...] = ()
+    force: bool
+    reindex: bool
+    shrink_blocked: Optional[bool]
+
+
 class PageSyncProgress(PageResult):
     """Observer snapshot; terminal success/partial status is carried by SyncReport."""
 

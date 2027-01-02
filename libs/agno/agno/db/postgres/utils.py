@@ -80,6 +80,12 @@ _METRICS_NESTED_RUNS_PATH: Any = literal_column("""'$[*] ? (@.type() == "object"
 
 
 # -- DB util methods --
+def _is_table_creation_conflict(error: Exception) -> bool:
+    """Concurrent CREATE can conflict on the relation, its row type, or a catalog unique index."""
+    cause = getattr(error, "orig", error)
+    return getattr(cause, "sqlstate", getattr(cause, "pgcode", None)) in ("42P07", "42710", "23505")
+
+
 def is_foreign_key_violation(error: Exception) -> bool:
     """Whether a database error is PostgreSQL's foreign_key_violation (SQLSTATE 23503)."""
     cause = getattr(error, "orig", error)

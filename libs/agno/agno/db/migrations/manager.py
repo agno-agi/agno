@@ -39,6 +39,22 @@ _COMPANY_RENAME_VERSION = packaging_version.parse("3.3.0")
 _BEFORE_COMPANY_RENAME = packaging_version.parse("3.0.0")
 
 
+def _can_migrate_knowledge_catalog(db: Optional[Union[BaseDb, AsyncBaseDb]]) -> bool:
+    """Only the 3.0.0 migration adds a missing column to the PostgreSQL knowledge catalog."""
+    from agno.db.postgres import PostgresDb
+    from agno.db.postgres.schemas import KNOWLEDGE_TABLE_SCHEMA
+    from agno.db.postgres.utils import _get_table_columns
+
+    if not isinstance(db, PostgresDb):
+        return False
+    version = db.get_latest_schema_version(db.knowledge_table_name)
+    if not version or Version(version) >= Version("3.0.0"):
+        return False
+    columns = _get_table_columns(db.db_engine, db.knowledge_table_name, db.db_schema)
+    expected = {name for name in KNOWLEDGE_TABLE_SCHEMA if not name.startswith("_")}
+    return expected - columns == {"user_id"}
+
+
 class MigrationManager:
     """Manager class to handle database migrations"""
 
