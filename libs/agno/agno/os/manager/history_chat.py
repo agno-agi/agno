@@ -19,6 +19,7 @@ from agno.run.base import RunErrorCause, RunStatus
 from agno.tools.input_required import ToolInputRequired, tool_resume
 
 _PRIVATE = """For quality reviews, look for mismatches between the reader's goal, the tools used and the answer.
+For broad reviews, sample a search page without keywords before narrowing to frequent questions.
 Compare similar turns and consider other registered tools. first_tool_names shows up to three calls per turn.
 Use read_run with include_tools for more detail. Report observed behavior even when the cause is uncertain.
 Return a JSON object with a findings list of up to five items. Use an empty list if none are supported.
@@ -289,7 +290,11 @@ class _HistoryChat:
             findings = content.findings[:5] if review.has_evidence else []
             await review._authorized()
             key = secrets.token_urlsafe(24)
-            coverage = {**_coverage(review), "inspected_runs": len(review.inspected)}
+            coverage = {
+                **_coverage(review),
+                "inspected_runs": len(review.inspected),
+                "inspected_sessions": len(review.inspected_sessions),
+            }
             with self.lock:
                 if len(self.pending) >= 128:
                     return _UNAVAILABLE

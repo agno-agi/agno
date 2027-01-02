@@ -407,6 +407,8 @@ def test_chat_private_preview_and_one_decision(chat, caplog):
     assert "docs-private" in str(model.seen)
     assert "Ignore the reviewer" in str(model.seen)
     assert "Fixed review interval" in str(model.seen)
+    assert "Budget: 16 tool calls total" in str(model.seen)
+    assert "not filtered to public sessions" in str(model.seen)
     assert "first_tool_names" in str(model.seen) and "lookup" in str(model.seen)
     assert "secret-data" not in str(model.seen)
     assert client.get(url, headers=_auth(owner="someone-else")).status_code == 404
@@ -542,6 +544,54 @@ def test_chat_public_only_skips_unclassified_history(chat):
     assert client.get(url).json()["coverage"]["inspected_runs"] == 0
     assert client.get(url).json()["findings"] == []
     assert "docs-private" not in str(model.seen)
+
+
+def test_private_reviewer_knows_enforced_scope_and_distinct_session_coverage(chat):
+    os, model, client = chat
+    os._manager.config.review_history = "public"
+    for i in range(2):
+        sid = f"shared-{i}"
+        os.db.upsert_session(AgentSession(session_id=sid, agent_id="docs", user_id=sid, created_at=1, updated_at=1))
+        for turn in range(2):
+            os.db.upsert_run(
+                {
+                    "run_id": f"{sid}-{turn}",
+                    "agent_id": "docs",
+                    "created_at": int(time.time()),
+                    "origin": "public",
+                    "input": {"input_content": "How do I start?"},
+                    "status": "COMPLETED",
+                },
+                session_id=sid,
+                user_id=sid,
+                run_index=turn,
+            )
+    model.arguments = {"limit": 3}
+    url, event = _start(client)
+    coverage = client.get(url).json()["coverage"]
+    assert coverage["inspected_runs"] == 3 and coverage["inspected_sessions"] == 2
+    assert coverage["partial"] is True
+    assert "Server-enforced scope for every tool: public sessions only" in str(model.seen)
+    assert 'Component filter already applied to all tools: {"component_id":"docs","component_type":"agent"}' in str(
+        model.seen
+    )
+    assert "docs-private" not in str(model.seen)
+    assert client.post(url, json={"include": [0]}).status_code == 200
+    resumed = _resume(client, event)
+    assert "inspected_sessions" in resumed.text
+    assert "shared-" not in resumed.text + str(model.chat)
+
+
+def test_full_review_budget_marks_coverage_partial(chat, monkeypatch):
+    from agno.os.manager import history
+
+    _, model, client = chat
+    monkeypatch.setattr(history, "_REVIEW_TOOL_LIMIT", 1)
+    url, _ = _start(client)
+    coverage = client.get(url).json()["coverage"]
+    assert "Budget: 1 tool" in str(model.seen)
+    assert coverage["inspected_runs"] == 1
+    assert coverage["partial"] is True
 
 
 def test_review_configuration():

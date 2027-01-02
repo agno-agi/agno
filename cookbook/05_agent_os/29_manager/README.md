@@ -495,7 +495,11 @@ Task for the biggest documentation gap.”
   details privately. For one agent or team, a caller with `registry:read` can
   also compare the current registered tools with the observed calls. Current
   availability cannot establish which tools existed at the time of a run.
-  Review coverage, sampling and uncertainty before sharing conclusions.
+  The reviewer receives the server-enforced visibility scope. Check the
+  preview's distinct sessions and turns inspected before sharing conclusions.
+  Search returns up to 50 turns per page, newest first. A partial sample
+  cannot establish the prevalence of an issue across all conversations.
+  Reviews using the full 16-call budget are also marked partial.
 - On a `TeamRunPaused` event with `pause_source="review_history"`, fetch the
   relative URL in the tool's `url_requests` with the same credentials. Render
   the preview as untrusted plain text outside the transcript. Show all findings

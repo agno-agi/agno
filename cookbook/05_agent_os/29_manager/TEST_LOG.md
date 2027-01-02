@@ -986,3 +986,11 @@ provider calls were made.
 **Description:** Ran the offline demo and exercised the same review path with GPT-6 Terra on synthetic PostgreSQL conversations. Asked what went wrong for readers without naming a guide, tool, or failure.
 
 **Result:** The private preview covered four public turns across two sessions and excluded the private control. The reviewer identified two questionable cross-session answers and proposed comparing the two guides. One unedited approval resumed normal chat. The parent kept the invented example separate and qualified the missing documentation evidence. A second blind check in the combined SQLite demo also identified the mismatch. No publication or production data.
+
+### Blind history review at higher volume
+
+**Status** PASS with partial coverage
+
+**Description** Exercised the streaming review route with GPT-6 Terra on six synthetic PostgreSQL datasets. Each contained 320 eligible public conversations and 40 excluded sessions. Repeated reviews used the same broad request in fresh chats. No failure category or expected tool was supplied in the request.
+
+**Result** One baseline review of a seeded set rejected the scope as unverifiable. With the server scope provided, the same set yielded five of six issue types. A separate five-issue set yielded five of five on three attempts and three of five on one keyword-only attempt. The last run sampled broadly before narrowing to keywords. The preview includes distinct inspected sessions as well as turns. The five-finding cap and targeted samples leave gaps, particularly low-frequency problems. Neither synthetic marker appeared in released results.
