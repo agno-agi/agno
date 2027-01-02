@@ -23,7 +23,7 @@ agent = Agent(
     name="Website Agent",
     model="openai:gpt-6.1-terra",
     db=db,
-    context=website.context(include_previous_query=True),
+    context=website.context(),
     tools=[search, read],
     instructions="Answer from the published pages and cite their exact URLs.",
 )

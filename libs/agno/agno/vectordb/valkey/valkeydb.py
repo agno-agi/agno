@@ -36,7 +36,7 @@ from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
-from agno.vectordb.base import VectorDb, embed_before_replace, raise_search_errors
+from agno.vectordb.base import VectorDb, embed_before_replace, exact_owner_search, raise_search_errors
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -672,6 +672,9 @@ class ValkeyDb(VectorDb):
         (which store the sentinel owner tag).
         user_id None -> empty string (no scope; admin sees everything).
         """
+        if exact_owner_search.get() and self._require_owner_field(user_id):
+            owner = _escape_tag_value(user_id) if user_id is not None else self.SHARED_OWNER_TAG
+            return f"@{self.USER_ID_FIELD}:{{{owner}}}"
         if user_id is None:
             return ""
         return f"@{self.USER_ID_FIELD}:{{{_escape_tag_value(user_id)}|{self.SHARED_OWNER_TAG}}}"
@@ -783,6 +786,7 @@ class ValkeyDb(VectorDb):
                     ReturnField("id"),
                     ReturnField("name"),
                     ReturnField("content"),
+                    ReturnField("content_id"),
                 ],
                 limit=FtSearchLimit(0, limit),
             )
@@ -844,6 +848,7 @@ class ValkeyDb(VectorDb):
                     ReturnField("id"),
                     ReturnField("name"),
                     ReturnField("content"),
+                    ReturnField("content_id"),
                 ],
                 limit=FtSearchLimit(0, limit),
             )

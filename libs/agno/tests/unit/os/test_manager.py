@@ -799,11 +799,13 @@ def test_manager_knowledge_requires_an_independent_build_declaration(db, declara
         registry=registry,
         agents=[app_agent],
         knowledge=[knowledge] if declaration == "os" else None,
-        manager=OSManager(knowledge=knowledge, learning=learning),
+        manager=OSManager(manage_knowledge=True, learning=learning),
         telemetry=False,
     )
     os.resync(os.get_app())
-    assert knowledge in os.knowledge_instances  # still served as an ordinary team's resource
+    assert (knowledge in os.knowledge_instances) == (declaration is not None)
+    assert os.manager.knowledge is None
+    assert all(w.id != "manage-knowledge" for w in registry.workflows)
     assert (knowledge in registry.knowledge) == (declaration is not None)
     assert learning not in registry.learning
     studio = manager_member(os, BUILDER_ID).tools[0]

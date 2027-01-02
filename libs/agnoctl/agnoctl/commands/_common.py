@@ -77,7 +77,7 @@ def validate_project_name(name: str) -> None:
         )
 
 
-def require_secure_url(url: str, *, allow_http: bool, what: str = "a credential") -> None:
+def require_secure_url(url: str, *, allow_http: bool, what: str = "a credential", offer_override: bool = True) -> None:
     """Refuse to attach a bearer credential over plaintext HTTP to a non-loopback host.
 
     The admin token and freshly minted PATs are sent as ``Authorization: Bearer`` headers;
@@ -94,7 +94,9 @@ def require_secure_url(url: str, *, allow_http: bool, what: str = "a credential"
         return
     raise CLIError(
         "Refusing to send " + what + " to " + url + " over plaintext HTTP.",
-        hint="Use an https:// URL, or pass --allow-http to override on a trusted private network.",
+        hint="Use an https:// URL, or pass --allow-http to override on a trusted private network."
+        if offer_override
+        else "Use an https:// URL.",
     )
 
 

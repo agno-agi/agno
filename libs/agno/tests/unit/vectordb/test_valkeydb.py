@@ -1,7 +1,7 @@
 import sys
 import types
 from typing import List
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -214,7 +214,9 @@ def test_search_vector(valkey_db):
         },
     ]
 
-    docs = db.search("q", limit=2)
+    with patch("agno.vectordb.valkey.valkeydb.ReturnField") as field:
+        docs = db.search("q", limit=2)
+        field.assert_any_call("content_id")
     assert len(docs) == 2 and all(isinstance(d, Document) for d in docs)
 
 

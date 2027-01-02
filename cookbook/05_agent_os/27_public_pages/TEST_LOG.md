@@ -600,3 +600,17 @@ a title. Sending a page without a path returned HTTP 400 during validation.
 No model call was needed.
 
 ---
+
+### public_feedback.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/27_public_pages/public_feedback.py` with
+two replicas on a fresh PostgreSQL database, then restarted with a third generated
+AgentOS ID. All three used the default namespace.
+
+**Result:** Each replica recorded one MCP submission. The next submission hit
+the shared limit, and the restarted app still rejected it in the same minute.
+The file contained exactly two entries.
+
+---

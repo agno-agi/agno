@@ -4,6 +4,7 @@ import json
 import time
 from contextlib import ExitStack
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import jwt
 import pytest
@@ -367,12 +368,16 @@ def test_public_info_counts_only_selected_components_and_preserves_discovery_sch
     public_info = anonymous.json()
     native_info = authenticated.json()
     assert public_info.keys() == native_info.keys()
+    assert public_info["readiness_path"] == native_info["readiness_path"] == "/readyz"
     for kind in ("agent", "team", "workflow"):
         assert public_info[kind + "_count"] == 1
         assert native_info[kind + "_count"] == 2
-    for field in ("os_id", "name", "os_version", "agno_version", "auth_mode", "mcp"):
+    for field in ("os_id", "name", "os_version", "agno_version", "auth_mode"):
         assert public_info[field] == native_info[field]
     assert public_info["auth_mode"] == "jwt"
+    assert public_info["mcp"]["enabled"] is True
+    assert native_info["mcp"]["tool_run_endpoint"] is True
+    assert public_info["mcp"] == dict(native_info["mcp"], tool_run_endpoint=False)
     assert "Authorization" in anonymous.headers["vary"]
     assert authenticated.headers["cache-control"] == "private, no-store"
 
@@ -484,6 +489,42 @@ def test_unverified_development_middleware_cannot_open_the_public_api(runtime):
     app.add_middleware(AuthMiddleware, validate=False, authorization=True)
     response = TestClient(app).get("/config", headers=auth(token(key="untrusted-signature-key-at-least-32-bytes")))
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("path, runner", [("/mcp", True), ("/custom", True), ("/custom", False)])
+def test_mixed_api_distinguishes_blocked_transport_from_operator_runner(runtime, path, runner):
+    runtime.surface.mcp = False
+    runtime.os.mcp_config.path = path
+    runtime.os.mcp_config.tool_run_endpoint = runner
+    client = TestClient(runtime.os.get_app(), base_url="http://localhost")
+    anonymous = client.get("/info").json()["mcp"]
+    operator = client.get("/info", headers=auth()).json()["mcp"]
+    assert client.post(path, headers=auth(), json={}).status_code == 404
+    run = client.post(path + "/server/tools/echo/run", headers=auth(), json={"arguments": {"message": "hello"}})
+    assert run.status_code == (200 if runner else 404), run.text
+    assert anonymous == {"enabled": False, "path": None, "oauth": None, "tool_run_endpoint": False}
+    assert operator == dict(anonymous, tool_run_endpoint=runner, path=path if runner else None)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_public_readiness_advertises_only_the_public_mcp_transport(runtime, enabled):
+    runtime.os.authorization = False
+    runtime.os.authorization_config = None
+    runtime.surface.mcp = enabled
+    runtime.limiter.engine = MagicMock()
+    client = TestClient(runtime.os.get_app())
+    assert client.get("/info").status_code == 404
+    assert client.get("/readyz").json() == {
+        "status": "ok",
+        "database": "ok",
+        "request_limits": "ok",
+        "agentos_mcp": {
+            "enabled": enabled,
+            "path": "/mcp" if enabled else None,
+            "oauth": None,
+            "tool_run_endpoint": False,
+        },
+    }
 
 
 def test_public_only_mode_retains_its_closed_api_and_sockets(runtime):
@@ -887,3 +928,33 @@ def test_private_service_account_http_decisions(runtime):
     assert events[2].metadata["required"] == ["agents:private:read", "agents:private:run"]
     assert events[2].metadata["token"] == token_reference(named, None)
     assert named not in repr(events) and broad not in repr(events)
+
+
+def test_native_refresh_stays_private_on_public_surface(runtime):
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import SyncReport
+    from agno.os.service_accounts import ServiceAccountVerifier
+    from agno.tools.knowledge.management import _knowledge_id
+
+    docs = DocsKnowledge(name="Guide", db=runtime.os.db, url="https://docs.example.org")
+    docs.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
+    runtime.os.knowledge = [docs]
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    app = runtime.os.get_app()
+    runtime.os.db = runtime.db
+    api = TestClient(app)
+    url = "/knowledge/refresh"
+    assert api.post(url).status_code in (401, 404)
+    assert api.post(url, headers=auth(token(["agents:docs:run"]))).status_code == 403
+    headers = auth(_mint_token(runtime.db, [f"knowledge:{_knowledge_id(docs)}:refresh"]))
+    assert api.post(url, json={"force": True}, headers=headers).status_code == 403
+    assert api.get("/config", headers=headers).status_code in (403, 404)
+    result = api.post(url, headers=headers)
+    assert result.status_code == 202, result.text
+    poll = url + "/" + result.json()["run_id"]
+    assert api.get(poll).status_code in (401, 404)
+    assert api.get(poll, headers=headers).status_code == 200
+    assert api.post(poll + "/cancel").status_code in (401, 404)
+    assert api.post(poll + "/cancel", headers=headers).status_code == 200

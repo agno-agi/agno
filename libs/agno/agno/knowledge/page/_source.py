@@ -169,6 +169,7 @@ def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
 
 class PageSource:
     use_published_pages = False
+    verify_removals = True
     max_pages = 20_000
     max_indexes = 100
     max_depth = 3
