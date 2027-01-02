@@ -614,6 +614,7 @@ def get_team_router(
         message: str = Form(..., description="The input message or prompt to send to the team"),
         stream: bool = Form(True, description="Enable streaming responses via Server-Sent Events (SSE)"),
         monitor: bool = Form(True, description="Enable monitoring and logging for this run"),
+        history_review: bool = Form(False, description="Run a private, non-streaming Super Agent history review"),
         session_id: Optional[str] = Form(
             None, description="Session ID for conversation continuity. If not provided, a new session is created"
         ),
@@ -633,6 +634,17 @@ def get_team_router(
             description="JSON object with factory-specific parameters for dynamic team construction",
         ),
     ):
+        if history_review:
+            from agno.os.manager.history import _review_history
+
+            if os.manager is None or team_id != os.manager.id:
+                raise HTTPException(status_code=400, detail="History review requires Super Agent.")
+            if stream or background or session_id or version is not None or files:
+                raise HTTPException(
+                    status_code=400, detail="Use stream=false without background, session, version or files."
+                )
+            return await _review_history(os, request, message)
+
         kwargs = await get_request_kwargs(request, create_team_run)
         if await is_form_field_omitted(request, "stream"):
             stream = True

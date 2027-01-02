@@ -92,6 +92,8 @@ class OSManager:
             notes. Super Agent's tools for it are named with the prefix ``notes_``, and follow
             the FileSystem's ``read_only``, ``allow_delete`` and ``include_tools``.
         learning: Learning machine for remembering users across sessions.
+        history_review: Enable private, one-shot API reviews of persisted runs. Enable only for
+            run stores exclusive to this deployment and a model approved for private inputs.
         manage_knowledge: Enable shared knowledge inspection, background ingestion and refresh, and confirmed deletion.
         root: Directory or WorkspaceContextProvider for the manager to read.
             Default file exclusions apply. Extra exclusions are allowed; custom
@@ -152,8 +154,11 @@ class OSManager:
     decision_model: Optional["DecisionModel"] = None
     # Accept the old keyword only to explain how to migrate without granting write access.
     knowledge: InitVar[Optional[Any]] = None
+    history_review: bool = False
 
     def __post_init__(self, knowledge: Optional[Any] = None) -> None:
+        if type(self.history_review) is not bool:
+            raise TypeError("OSManager.history_review must be a bool.")
         if type(self.manage_knowledge) is not bool:
             raise TypeError("OSManager.manage_knowledge must be a bool. Register knowledge on AgentOS.")
         if knowledge is not None:
