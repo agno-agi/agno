@@ -627,7 +627,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         eval_tools.append(EvalTools(agent_os))
         builder_instructions.append(BUILDER_EVAL_INSTRUCTIONS)
         if "version" in EvalSuiteInput.model_fields:
-            builder_instructions.append("Always pin the exact Studio version when running evals.")
+            builder_instructions.append(
+                "Omit version for code-defined targets. Pin the exact Studio version for drafts."
+            )
         else:
             builder_instructions.append(
                 "Only registered targets support evals here. Omit version. Decline requests for Studio versions."

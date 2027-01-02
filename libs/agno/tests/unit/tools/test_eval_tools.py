@@ -142,6 +142,7 @@ async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
     baseline = await run()
     assert baseline["ok"] and baseline["summary"]["passed"] == 1, baseline
     assert "output" not in baseline["cases"][0]
+    assert baseline["cases"][0]["expected_tool_calls"] == baseline["cases"][0]["tools_called"] == ["lookup"]
     candidate = await run(compare_with=baseline["run_id"])
     assert candidate["comparison"]["cases"][0]["outcome"] == "unchanged"
     detail = json.loads(
@@ -182,6 +183,8 @@ def test_inspection_keeps_the_original_question_and_reason_after_edit(server):
     assert json.loads(tools.save_eval_suite("Changed", edited, sid, 1, ctx))["revision"] == 2
     detail = json.loads(tools.get_evals(run_id=run["run_id"], _agno_run_context=ctx))
     assert detail["cases"][0]["question"] == "Find the guide"
+    assert detail["cases"][0]["expected_tool_calls"] == ["different_tool"]
+    assert detail["cases"][0]["tools_called"] == ["lookup"]
     assert "different_tool" in detail["cases"][0]["reason"]
 
 
@@ -375,3 +378,28 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
         assert result.get("ok"), result
         assert seen[0].dependencies == {"org": "one"}
         assert seen[0].session_state == {"tenant": "A"}
+
+
+def test_chat_demo_reuses_event_loop_and_handles_run_errors(tmp_path, monkeypatch):
+    import asyncio
+    import runpy
+    from pathlib import Path
+
+    from httpx import Response
+
+    demo = runpy.run_path(str(Path(__file__).resolve().parents[5] / "cookbook/05_agent_os/29_manager/manager_evals.py"))
+    loops = []
+
+    class Reader(demo["DocsModel"]):
+        async def ainvoke(self, **kwargs):
+            loops.append(asyncio.get_running_loop())
+            return ModelResponse(role="assistant", content="Reader response")
+
+    monkeypatch.delenv("DEMO_PG", raising=False)
+    monkeypatch.setattr("agno.models.openai.OpenAIResponses", lambda id: Reader(id=id, provider="offline"))
+    commands = iter(["/restart", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(commands))
+    demo["main"](tmp_path, live=True)
+    assert len(loops) == 2 and loops[0] is loops[1]
+    with pytest.raises(RuntimeError, match="Event loop is closed"):
+        demo["checked"](Response(200, json={"status": "ERROR", "content": "Event loop is closed"}))

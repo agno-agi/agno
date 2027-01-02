@@ -85,6 +85,11 @@ def _summary(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _case_checks(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    # Use the run snapshot so subsequent suite edits cannot change the evidence.
+    return {case["name"]: case for case in (row.get("eval_input") or {}).get("cases", [])}
+
+
 def _check_baseline(row: Dict[str, Any], suite_id: str, revision: int) -> None:
     info = _summary(row)
     if not revision or (info["suite_id"], info["revision"]) != (suite_id, revision):
@@ -192,7 +197,7 @@ class EvalTools(Toolkit):
         page: int = 1,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """List saved suites, read a suite and recent runs by suite_id, or filter runs by agent_id. Pass run_id for answers and compare_with for a baseline run ID. Pages start at 1."""
+        """Call without filters to list saved suites. suite_id returns a suite and recent runs. agent_id alone lists runs only. Pass run_id for answers and compare_with for a baseline run ID. Pages start at 1, limit 1 to 50."""
         return asyncio.run(self.aget_evals(suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context))
 
     @requires_permission()
@@ -225,6 +230,7 @@ class EvalTools(Toolkit):
                 raise ValueError("Use run_id alone or with compare_with.")
             row = await access.run(run_id)
             result = _summary(row)
+            checks = _case_checks(row)
             result["cases"] = [
                 {
                     **{
@@ -242,6 +248,7 @@ class EvalTools(Toolkit):
                         )
                         if k in c
                     },
+                    "expected_tool_calls": checks.get(c["name"], {}).get("expected_tool_calls"),
                     "reason": _evidence(c, result["summary"]["status"]).reason,
                 }
                 for c in row["eval_data"]["cases"]
@@ -278,7 +285,7 @@ class EvalTools(Toolkit):
         expected_revision: Optional[int] = None,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Create a saved suite or replace all cases using suite_id and expected_revision. Each case needs a name, input and criteria or expected_tool_calls. Give consecutive turns the same conversation label."""
+        """Create a saved suite or replace all cases using suite_id and expected_revision. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
         return asyncio.run(self.asave_eval_suite(name, cases, suite_id, expected_revision, _agno_run_context))
 
     @requires_permission()
@@ -329,7 +336,7 @@ class EvalTools(Toolkit):
         team_id: Optional[str] = None,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Run the exact saved revision on one agent_id or team_id. Use version only on servers supporting pinned Studio targets. compare_with is an optional baseline run ID from this revision. The target's tools really execute."""
+        """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Returns expected and actual tools per case. The target's tools really execute."""
         return asyncio.run(
             self.arun_eval_suite(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
         )
@@ -390,8 +397,12 @@ class EvalTools(Toolkit):
             raise
         except Exception:
             result["warning"] = "The target ran, but the saved report is unavailable. Do not retry automatically."
+        checks = _case_checks(row)
         result["cases"] = [
-            {k: c[k] for k in ("name", "passed", "judge_score") if c.get(k) is not None}
+            {
+                **{k: c[k] for k in ("name", "passed", "judge_score", "tools_called") if c.get(k) is not None},
+                "expected_tool_calls": checks.get(c["name"], {}).get("expected_tool_calls"),
+            }
             for c in row["eval_data"]["cases"]
         ]
         if baseline:

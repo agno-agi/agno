@@ -15,6 +15,7 @@ import logging
 import os
 import secrets
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -45,12 +46,18 @@ GRANTS = [
     "agents:docs-agent:read_history",
     "agents:docs-agent:run",
     "agents:docs-agent-studio:run",
+    "registry:read",  # Discover the two local guide tools.
     "components:write",
     "components:read",
     "evals:read",
     "evals:write",
 ]
-OLD = "Use conversation history for preferences."
+# The starting prompt has a deliberate bug: it routes all preferences to one guide.
+OLD = (
+    "Call exactly one guide on every turn, even for follow-ups. Answer briefly and cite it as [History] or [Memory]. "
+    "Use history_guide for current chat history and all questions about preferences. "
+    "Use memory_guide only for explicit requests about the memory API."
+)
 NEW = "Use persistent memory across sessions. For the current chat, use conversation history."
 
 
@@ -312,7 +319,10 @@ def checked(response):
         response.status_code,
         response.text[:900],
     )
-    return response.json()
+    result = response.json()
+    if result.get("status") not in (None, "COMPLETED"):
+        raise RuntimeError(f"Run {result.get('status')}: {result.get('content')}")
+    return result
 
 
 def main(folder, live=False):
@@ -341,19 +351,6 @@ def main(folder, live=False):
             )
         )["content"]
 
-    print(
-        "Docs Agent | Live models |"
-        if live
-        else "Docs Agent | Synthetic data and offline models |",
-        "PostgreSQL" if os.environ.get("DEMO_PG") else "SQLite",
-    )
-    first = "How can my agent recall preferences during this chat?"
-    print("Reader  ", first)
-    print("Docs    ", ask(first))
-    follow_up = "What if the reader starts a new session tomorrow?"
-    print("Reader  ", follow_up)
-    print("Docs    ", ask(follow_up))
-
     def chat(message, private=False):
         form = {"message": message, "stream": "false"}
         if private:
@@ -368,73 +365,104 @@ def main(folder, live=False):
         if live and not response.is_success:
             print("Request failed", response.status_code, response.text[:500])
             return
-        reply = checked(response)["content"]
+        try:
+            reply = checked(response)["content"]
+        except RuntimeError as exc:
+            if not live:
+                raise
+            print(exc)
+            return
         print("Super   ", reply)
         return reply
 
-    if live:
-        print("Ask Super Agent to save a synthetic eval and run it against docs-agent.")
-        if HISTORY:
-            print(
-                "Start with /review for an isolated history review. Only share a generalized finding in chat."
-            )
+    # Keep one event loop for the lifetime of each model's async HTTP client.
+    with ExitStack() as clients:
+        clients.enter_context(client)
         print(
-            "Use /quit to exit. This local demo discards its SQLite database on exit."
+            "Docs Agent | Live models |"
+            if live
+            else "Docs Agent | Synthetic data and offline models |",
+            "PostgreSQL" if os.environ.get("DEMO_PG") else "SQLite",
         )
-        try:
-            while True:
-                message = input("You > ").strip()
-                if message == "/quit":
-                    break
-                if message:
-                    if message == "/review" or (
-                        message.startswith("/review ") and not HISTORY
-                    ):
-                        print(
-                            "Use /review followed by a question."
-                            if HISTORY
-                            else "History review is unavailable."
-                        )
-                        continue
-                    private = HISTORY and message.startswith("/review ")
-                    chat(
-                        message[len("/review ") :] if private else message,
-                        private=private,
-                    )
-        except (EOFError, KeyboardInterrupt):
-            pass
-        finally:
-            client.close()
-        return
+        first = "How can my agent recall preferences during this chat?"
+        print("Reader  ", first)
+        print("Docs    ", ask(first))
+        follow_up = "What if the reader starts a new session tomorrow?"
+        print("Reader  ", follow_up)
+        print("Docs    ", ask(follow_up))
 
-    if HISTORY:
-        assert "new session" in chat(
-            "Review last week's Docs Agent follow-ups.", private=True
+        if live:
+            print(
+                "Ask Super Agent to save a synthetic eval and run it against docs-agent."
+            )
+            if HISTORY:
+                print(
+                    "Start with /review for an isolated history review. Only share a generalized finding in chat."
+                )
+            print(
+                "Use /restart to reopen AgentOS with the same database, or /quit to exit. The local SQLite database is temporary."
+            )
+            try:
+                while True:
+                    message = input("You > ").strip()
+                    if message == "/quit":
+                        break
+                    if message == "/restart":
+                        clients.close()
+                        client, server, original = service(database(), live=True)
+                        clients.enter_context(client)
+                        print("Restarted AgentOS with the same database.")
+                        continue
+                    if message:
+                        if message == "/review" or (
+                            message.startswith("/review ") and not HISTORY
+                        ):
+                            print(
+                                "Use /review followed by a question."
+                                if HISTORY
+                                else "History review is unavailable."
+                            )
+                            continue
+                        private = HISTORY and message.startswith("/review ")
+                        chat(
+                            message[len("/review ") :] if private else message,
+                            private=private,
+                        )
+            except (EOFError, KeyboardInterrupt):
+                pass
+            return
+
+        if HISTORY:
+            assert "new session" in chat(
+                "Review last week's Docs Agent follow-ups.", private=True
+            )
+        assert "revision 1" in chat(
+            "Save a synthetic eval for preferences across sessions. Include a same-session control."
         )
-    assert "revision 1" in chat(
-        "Save a synthetic eval for preferences across sessions. Include a same-session control."
-    )
-    client.close()
     db = database()
     client, server, original = service(db)
-    print("Restarted AgentOS. Looking up the saved suite in chat.")
-    baseline = chat("Run Preferences and history against Docs Agent.")
-    assert "follow-up failed" in baseline and "control passed" in baseline
-    if STUDIO_VERSIONS:
-        first_draft = chat(
-            "Copy Docs Agent into Studio and test draft v1 against the baseline."
-        )
-        assert first_draft == baseline
-        second_draft = chat(
-            "Edit v2 to use persistent memory across sessions and test it against v1. Keep it in draft."
-        )
-        assert "follow-up passed" in second_draft and "control passed" in second_draft
-        comparison = chat("Compare v1 and v2 for me.")
-        assert "follow-up improved" in comparison and "control unchanged" in comparison
-        assert db.get_current_config(STUDIO) is None
-        assert original.instructions == OLD and "[History]" in ask(follow_up)
-        print("Both versions remain drafts. Readers still use the original.")
-    client.close()
+    with client:
+        print("Restarted AgentOS. Looking up the saved suite in chat.")
+        baseline = chat("Run Preferences and history against Docs Agent.")
+        assert "follow-up failed" in baseline and "control passed" in baseline
+        if STUDIO_VERSIONS:
+            first_draft = chat(
+                "Copy Docs Agent into Studio and test draft v1 against the baseline."
+            )
+            assert first_draft == baseline
+            second_draft = chat(
+                "Edit v2 to use persistent memory across sessions and test it against v1. Keep it in draft."
+            )
+            assert (
+                "follow-up passed" in second_draft and "control passed" in second_draft
+            )
+            comparison = chat("Compare v1 and v2 for me.")
+            assert (
+                "follow-up improved" in comparison and "control unchanged" in comparison
+            )
+            assert db.get_current_config(STUDIO) is None
+            assert original.instructions == OLD and "[History]" in ask(follow_up)
+            print("Both versions remain drafts. Readers still use the original.")
 
 
 if __name__ == "__main__":

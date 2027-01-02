@@ -6,7 +6,15 @@
 
 **Description:** Ran the Docs Agent conversation on SQLite with offline models and repeated the full flow on SQLite and PostgreSQL with history and versioned targets installed.
 
-**Result:** Super Agent delegated suite creation and execution, found the saved suite after a restart, reproduced the follow-up failure and verified the improvement on v2. Both drafts stayed unpublished. The interactive loop passed with a mocked provider and no API key, advancing the clock past token expiry between turns. Live model quality was not tested.
+**Result:** Super Agent delegated suite creation and execution, found the saved suite after a restart, reproduced the follow-up failure and verified the improvement on v2. Both drafts stayed unpublished. The interactive loop passed with a mocked provider and no API key, advancing the clock past token expiry between turns. The initial scripted run did not test a live model.
+
+### manager_evals.py --chat (2027-01-02)
+
+**Status:** PASS with live OpenAI Responses on SQLite.
+
+**Description:** Used `gpt-5.6-luna` for the reader, private review, Super Agent, Platform Builder and evaluated agents, with synthetic cases and local guide tools. The first attempt lost its async client after one reader turn. An early suite collapsed two turns into one. Repeated the full walkthrough from an empty database after fixing client lifetime and clarifying case authoring.
+
+**Result:** Super Agent identified the incorrect guide, saved three cases, found the suite after `/restart`, copied the original and edited the draft. Stored runs on the same revision scored 2/3 on the original, 2/3 on draft v1 and 3/3 on draft v2. The follow-up changed from `history_guide` to `memory_guide`. Both drafts stayed unpublished. The checks measured tool selection. They did not grade prose or test real preference storage.
 
 ## Goals in AgentOS, 2026-12-19
 
