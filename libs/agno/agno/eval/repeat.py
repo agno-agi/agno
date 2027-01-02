@@ -135,6 +135,9 @@ def _definition(case: Case, judge_model: Any) -> Optional[str]:
             checks,
             asdict(case.retrieval) if case.retrieval else None,
         ]
+        # A setup hook can seed history. Keep existing hashes for cases without one.
+        if case.setup is not None:
+            definition.append("setup")
         data = json.dumps(definition, sort_keys=True)
     except Exception:
         # Custom checks, callbacks and live dependencies can lack a stable serializable identity.
@@ -153,6 +156,13 @@ def _case_records(selection: Sequence[Union[Case, SearchCase]], *, judge_model: 
             history = conversations.setdefault(_conversation(case), []) if case.session_id else []
             checks = _definition(case, judge_model) if not history or history[-1][1] is not None else None
             definition: Any = {"checks": checks, "history": history.copy()}
+            if checks is None:
+                if history and history[-1][1] is None:
+                    definition["unverified"] = "Cannot verify an earlier turn"
+                elif any(callable(value) for value in (case.dependencies or {}).values()):
+                    definition["unverified"] = "Cannot verify callable dependencies"
+                elif any(callable(value) for value in case.mock_tools.values()):
+                    definition["unverified"] = "Cannot verify callable mock_tools"
             history.append([question, checks])
         else:
             name = case.name or case.query

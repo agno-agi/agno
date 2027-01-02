@@ -44,6 +44,7 @@ class CaseEvidence(BaseModel):
     duration_seconds: Optional[float] = None
     question: Optional[str] = None
     pass_rate: Optional[float] = None
+    exclusion_reason: Optional[str] = None
     retrieval: dict[str, Any] = Field(default_factory=dict)
     timing: dict[str, Any] = Field(default_factory=dict)
     usage: dict[str, Any] = Field(default_factory=dict)
@@ -54,6 +55,8 @@ class CaseEvidence(BaseModel):
         data = handler(self)
         if self.pass_rate is None:
             data.pop("pass_rate", None)
+        if self.exclusion_reason is None:
+            data.pop("exclusion_reason", None)
         return data
 
 
@@ -221,23 +224,14 @@ def compare_runs(
         )
         right = _evidence(b or {}, summary["status"]) if b is not None or name in current.get("cases", []) else None
         outcome = _outcome(left, right)
-        # Keep the recorded verdict and completion count, but skip the pair if its history was incomplete.
-        if outcome in ("improved", "regressed", "unchanged") and (
-            (a or {}).get("incomplete_history") or (b or {}).get("incomplete_history")
-        ):
-            outcome = "skipped"
-        # A case that recorded a different question in each run: its verdicts do not measure the same thing.
-        if (
-            outcome in ("improved", "regressed", "unchanged")
-            and left
-            and right
-            and (
-                (None not in (left.question, right.question) and left.question != right.question)
-                or (a or {}).get("definition") != (b or {}).get("definition")
-                or (a or {}).get("unverified")
-            )
-        ):
-            outcome = "changed"
+        # Exclude unreliable pairs without changing the recorded verdict or completion count.
+        if outcome in ("improved", "regressed", "unchanged") and left and right:
+            if left.exclusion_reason or right.exclusion_reason:
+                outcome = "skipped"
+            elif None not in (left.question, right.question) and left.question != right.question:
+                outcome = "changed"
+            elif (a or {}).get("definition") != (b or {}).get("definition"):
+                outcome = "changed"
         pair = CaseComparison(name=name, baseline=left, candidate=right, outcome=outcome, scorers=[])
         matched = outcome in ("improved", "regressed", "unchanged")
         if matched and left and right:
@@ -375,28 +369,30 @@ def _repeated_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         values = [_paired_values(e, True) for e in evidence]
         common = set.intersection(*(set(v) for v in values)) if values else set()
         definition = case["definition"]
+        exclusion = None
         if search:
             # The saved configuration includes the effective default, even when match_on was omitted.
             definition = {**definition, "matching_rules": sorted(matching_rules)}
-            unverified = len(matching_rules) != 1 or any(rule == "callable" for rule, _ in matching_rules)
-        else:
-            unverified = definition["checks"] is None
-        missing_history = case["name"] in incomplete_history
+            if any(rule == "callable" for rule, _ in matching_rules):
+                exclusion = "Cannot verify callable match_on"
+            elif len(matching_rules) != 1:
+                exclusion = "No consistent search matching rule"
+        elif case["name"] in incomplete_history:
+            exclusion = "Incomplete history from an earlier turn"
+        elif definition["checks"] is None:
+            exclusion = definition.get("unverified", "Cannot verify case inputs or scorers")
         rows.append(
             {
                 "name": case["name"],
                 "question": case["question"],
                 "definition": definition,
-                "unverified": unverified,
+                "exclusion_reason": exclusion,
                 "averages": {key: (median if key.endswith("_ms") else mean)(v[key] for v in values) for key in common},
                 "passed": case["pass_rate"] == 1,
                 "pass_rate": case["pass_rate"],
                 "error": "execution error" if "ERROR" in outcomes else None,
                 "skipped": "SKIPPED" in outcomes,
-                "incomplete_history": missing_history,
-                "score_reason": "Incomplete history from an earlier turn"
-                if missing_history
-                else next((r["reason"] for r in case["reasons"]), None),
+                "score_reason": next((r["reason"] for r in case["reasons"]), None),
             }
         )
     filtered = data["configuration"]["filtered"]
