@@ -1335,6 +1335,7 @@ class AgentOS:
                 teams=self._teams or None,  # type: ignore[arg-type]
                 settings=self.settings,
                 eval_suites=self._eval_suites,
+                agent_os=self,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -2669,6 +2670,7 @@ class AgentOS:
                 teams=self._teams or None,  # type: ignore[arg-type]
                 settings=self.settings,
                 eval_suites=self._eval_suites,
+                agent_os=self,
             ),
             get_metrics_router(
                 dbs=self.dbs,

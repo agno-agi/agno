@@ -21,6 +21,12 @@ Run it with `--list` to preview the cases offline. A full run uses four model ca
 and checks the answers locally. See [Comparing suite runs](comparisons.md) for
 the Python API and saved reports.
 
+Run [compare_versions.py](compare_versions.py) offline to compare the same posted
+suite against a published Studio agent and a draft. The top-level `version` on
+`POST /eval-suites` pins the target. Omit it for a code agent or the current
+published version. Drafts require preview access. The comparison reads the two
+saved runs without publishing or changing the live agent.
+
 ## Files
 
 - `suite_basic.py` - Two cases (judge + reliability checks) run through the built-in `cli()`.

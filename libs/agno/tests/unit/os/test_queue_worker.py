@@ -132,6 +132,7 @@ def stub_eval_suite(
         progress: Any = None,
         *,
         authorization_app: Any = None,
+        agent_os: Any = None,
     ) -> Optional[bool]:
         outcome = outcomes.pop(0) if outcomes else True
         if isinstance(outcome, BaseException):

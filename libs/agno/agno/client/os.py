@@ -3490,8 +3490,9 @@ class AgentOSClient:
         table: Optional[str] = None,
         background: bool = False,
         headers: Optional[Dict[str, str]] = None,
+        version: Optional[int] = None,
     ) -> EvalSchema:
-        """Run eval cases sent in the request against a registered agent or team.
+        """Run eval cases sent in the request against an agent or team.
 
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
@@ -3501,6 +3502,7 @@ class AgentOSClient:
         Args:
             name: Name for the suite run
             cases: The cases to run; all must target the same agent or team
+            version: Exact Studio version. Drafts require preview access.
             tag: Run only the cases with this tag
             case_name: Run only the case with this name
             default_timeout: Default per-case timeout in seconds
@@ -3524,7 +3526,9 @@ class AgentOSClient:
             params["background"] = True
 
         # Use schema for type-safe payload construction
-        payload = EvalSuiteInput(name=name, cases=cases, tag=tag, case_name=case_name, default_timeout=default_timeout)
+        payload = EvalSuiteInput(
+            name=name, cases=cases, tag=tag, case_name=case_name, default_timeout=default_timeout, version=version
+        )
         data = await self._apost(
             "/eval-suites", payload.model_dump(exclude_none=True, mode="json"), params=params, headers=headers
         )

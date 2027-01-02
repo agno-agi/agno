@@ -341,6 +341,13 @@ class EvalSuiteInput(BaseModel):
 
     name: str = Field(..., description="Name for the suite run", min_length=1, max_length=255)
     cases: List[EvalSuiteCaseInput] = Field(..., description="The cases to run", min_length=1)
+    version: Optional[int] = Field(
+        None,
+        strict=True,
+        ge=1,
+        le=2**31 - 1,
+        description="Exact Studio target version. Omit to run the code target or the current published version.",
+    )
     tag: Optional[str] = Field(None, description="Run only the cases with this tag")
     case_name: Optional[str] = Field(None, description="Run only the case with this name")
     default_timeout: int = Field(120, description="Default per-case timeout in seconds", ge=1)

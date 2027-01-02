@@ -1,5 +1,15 @@
 # Test Log: suite
 
+### compare_versions.py
+
+**Status:** PASS
+
+**Description:** Ran the same returns policy case against published v1 and draft v2 with an offline model. Tested SQLite and PostgreSQL.
+
+**Result:** The comparison marked the answer improved after v2 called `lookup_policy`. Both targets retained their version and stage, and v1 remained published.
+
+---
+
 ### suite_basic.py
 
 **Status:** PASS
