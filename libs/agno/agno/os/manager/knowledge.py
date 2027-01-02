@@ -183,9 +183,9 @@ def _bind_workflow(os: Any) -> bool:
     except NotImplementedError:
         pass
 
+    if not os._manager.instructions.knowledge_jobs and _WORKFLOW_ID in os.registry.excluded_component_ids:
+        return False
     if operation is None:
-        if _WORKFLOW_ID in os.registry.excluded_component_ids:
-            return False
         operation = knowledge_workflow(os)
         operation.store_events = True
         operation.propagate_run_hooks_in_background(os.run_hooks_in_background)
@@ -198,14 +198,12 @@ def _bind_workflow(os: Any) -> bool:
 def bind_knowledge(os: Any) -> None:
     """Bind only the operations supported by the live inventory. Custom tools take precedence."""
     from agno.os.manager.manager import _tool_names
-    from agno.utils.log import log_warning
 
     team = os.manager
     instructions = os._manager.instructions
-    if not isinstance(team.tools, list):
-        instructions.knowledge = instructions.knowledge_jobs = False
-        return
-    tools = [tool for tool in team.tools if not isinstance(tool, _ManagerKnowledgeTools)]
+    # Leave application tool factories untouched.
+    registered = team.tools if isinstance(team.tools, list) else []
+    tools = [tool for tool in registered if not isinstance(tool, _ManagerKnowledgeTools)]
     managed = None
     jobs = False
     runner = next((tool for tool in tools if isinstance(tool, BackgroundRunTools)), None)
@@ -227,7 +225,10 @@ def bind_knowledge(os: Any) -> None:
                     managed = None
     if managed is not None:
         tools.append(managed)
-    team.tools = tools
+    if isinstance(team.tools, list):
+        team.tools = tools
+    if instructions.knowledge_jobs and not jobs:
+        os.registry._excluded_component_ids.discard(_WORKFLOW_ID)
     instructions.knowledge = managed is not None
     instructions.knowledge_jobs = jobs
 
@@ -356,6 +357,12 @@ def _output(request: _Request, report: Union[SyncReport, IngestionReport]) -> St
     return StepOutput(content=summary)
 
 
+class _KnowledgeWorkflow(Workflow):
+    """Identify the built-in operation even on a per-run copy."""
+
+    _private_management = True
+
+
 def knowledge_workflow(os: Any) -> Workflow:
     """Use the ordinary workflow run route, queue, cancellation and completion reports."""
 
@@ -395,7 +402,7 @@ def knowledge_workflow(os: Any) -> Workflow:
         finally:
             await stream.aclose()
 
-    return Workflow(
+    return _KnowledgeWorkflow(
         id=_WORKFLOW_ID,
         name="Manage Knowledge",
         db=os.db,

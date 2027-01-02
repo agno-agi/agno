@@ -58,6 +58,8 @@ Keep the same collection names and catalog configuration on the server and worke
 
 Turning off `manage_knowledge` and calling `resync(app)` withdraws the tools and blocks new submissions. A worker that picks up a queued job while management is disabled marks it failed. You can still check or stop a job that was already running.
 
+If your application already uses the workflow ID `manage-knowledge`, AgentOS leaves it in place. Before reassigning that ID during an upgrade, let older queued runs finish. Older jobs record the ID alone. New jobs distinguish the built-in workflow from an application workflow with the same ID.
+
 ## Give Super Agent search only
 
 If you used `OSManager(knowledge=...)` for read-only search, give Super Agent just the search tool. The shared collection needs a catalog and vector database. Set `manage_knowledge=False` to disable the built-in tools.

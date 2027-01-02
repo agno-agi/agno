@@ -1982,7 +1982,12 @@ class AgentOS:
         # An application can replace the built-in operation during resync. Release
         # its ID before the registry filters the application's own components.
         operation = self._knowledge_workflow
-        if operation is not None and operation.id:
+        if (
+            operation is not None
+            and operation.id
+            and self._manager is not None
+            and self._manager.instructions.knowledge_jobs
+        ):
             from agno.os.manager.knowledge import _application_owns_workflow_id
 
             if _application_owns_workflow_id(self):

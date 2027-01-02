@@ -4,7 +4,7 @@
 
 **Status:** PASS
 
-**Description:** Ran the offline chat walkthrough on SQLite with the default evaluation settings.
+**Description:** Ran the offline chat walkthrough on SQLite and PostgreSQL with the default evaluation settings after integrating the saved-suite approval and case selection changes.
 
 **Result:** Platform Builder saved the suite, found it after restart and ran three cases. The setup and control passed. The follow-up exposed the expected limitation of the example agent. No paid model calls.
 

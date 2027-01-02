@@ -138,3 +138,9 @@ async def test_management_is_private_on_public_http_and_mcp(monkeypatch):
     surface.workflows = [os._knowledge_workflow]
     with pytest.raises(ValueError, match="PublicSurface cannot expose Super Agent"):
         os.get_app()
+
+    copied = os._knowledge_workflow.deep_copy()
+    os.workflows = [copied]
+    surface.workflows = [copied]
+    with pytest.raises(ValueError, match="PublicSurface cannot expose Super Agent"):
+        os.get_app()

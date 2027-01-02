@@ -152,7 +152,7 @@ class PublicSurface:
             raise ValueError("PublicSurface request bounds must be positive")
 
         def private(component: Any) -> bool:
-            return component is agent_os._knowledge_workflow or (
+            return getattr(component, "_private_management", False) is True or (
                 agent_os._manager is not None and agent_os._manager.owns(component)
             )
 
