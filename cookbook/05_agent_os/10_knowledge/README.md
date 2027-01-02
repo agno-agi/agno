@@ -73,8 +73,9 @@ share it. PostgreSQL locks coordinate first setup across replicas. A setup
 error stops startup and identifies the collection in the logs.
 
 This also applies to `WebsiteKnowledge` and `Knowledge(page_store=...)`.
-Ordinary and remote collections skip this step. Remove any lifespan hook
-that only calls `asetup()`. To manage all database provisioning yourself,
+Ordinary and remote collections skip this step. If a custom lifespan already
+prepared the collection, AgentOS reuses that setup for this startup. You can
+remove a hook that only calls `asetup()`. To manage all database provisioning yourself,
 pass `auto_provision_dbs=False`.
 
 Startup never fetches, refreshes, reindexes or embeds pages. To publish content,

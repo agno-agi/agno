@@ -97,13 +97,17 @@ def test_setup_failure_aborts_startup_and_can_retry(db, monkeypatch):
     docs.asetup = AsyncMock(side_effect=[ValueError("incompatible schema"), None])
     close = Mock()
     monkeypatch.setattr(db, "close", close)
+    drain = AsyncMock()
+    monkeypatch.setattr("agno.os.app._drain_cancel_persist_tasks", drain)
     app = AgentOS(knowledge=[docs], telemetry=False).get_app()
 
     with pytest.raises(ValueError, match="incompatible schema"), TestClient(app):
         pytest.fail("started with invalid storage")
     close.assert_called_once()
+    drain.assert_not_awaited()
     with TestClient(app):
         assert docs.asetup.await_count == 2
+    drain.assert_awaited_once()
 
 
 def test_auto_provision_opt_out(db):

@@ -3418,9 +3418,11 @@ def test_docs_knowledge_concurrent_first_refresh(docs_site):
 
 def test_agentos_replicas_prepare_empty_storage_without_indexing(docs_site, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
     from unittest.mock import Mock
 
     from fastapi.testclient import TestClient
+    from sqlalchemy import event
 
     from agno.knowledge import DocsKnowledge
     from agno.os import AgentOS
@@ -3428,9 +3430,18 @@ def test_agentos_replicas_prepare_empty_storage_without_indexing(docs_site, monk
     docs, _ = docs_site
     fetch = Mock(side_effect=AssertionError("startup fetched a page"))
     monkeypatch.setattr(PageSource, "fetch", fetch)
+    create_sessions = Barrier(2)
 
     def start_replica():
         db = PostgresDb(db_engine=create_engine(docs.db.db_engine.url), db_schema=docs.db.db_schema)
+
+        @event.listens_for(db.db_engine, "before_cursor_execute")
+        def race_create(conn, cursor, statement, parameters, context, executemany):
+            # Both replicas have passed checkfirst. The losing CREATE must
+            # resolve the winner and keep provisioning the remaining tables.
+            if statement.strip().startswith(f"CREATE TABLE {db.db_schema}.{db.session_table_name} "):
+                create_sessions.wait(timeout=10)
+
         embedder = RecordingEmbedder()
         collection = DocsKnowledge(db=db, url=docs.url, embedder=embedder)
         app = AgentOS(knowledge=[collection], telemetry=False).get_app()
@@ -3438,6 +3449,8 @@ def test_agentos_replicas_prepare_empty_storage_without_indexing(docs_site, monk
         with TestClient(app):
             assert collection._page_ready
             assert not collection.list_pages().pages
+            assert db._get_cached_table("tool_results", db.tool_results_table_name) is not None
+        assert collection._page_engine.pool.checkedin() == 0
         assert not embedder.calls
 
     with ThreadPoolExecutor(max_workers=2) as workers:
@@ -3445,6 +3458,40 @@ def test_agentos_replicas_prepare_empty_storage_without_indexing(docs_site, monk
         for replica in replicas:
             replica.result()
     fetch.assert_not_called()
+
+
+def test_agentos_reuses_custom_setup_but_revalidates_on_restart(docs_site, monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from fastapi.testclient import TestClient
+
+    from agno.fs.errors import SchemaOutdatedError
+    from agno.os import AgentOS
+
+    docs, _ = docs_site
+    setup = AsyncMock(wraps=docs.asetup)
+    monkeypatch.setattr(docs, "asetup", setup)
+
+    @asynccontextmanager
+    async def prepare_docs(app):
+        await docs.asetup()
+        yield
+
+    with TestClient(AgentOS(knowledge=[docs], lifespan=prepare_docs, telemetry=False).get_app()):
+        setup.assert_awaited_once_with()
+
+    # Reusing a previously prepared instance must not mask a broken deployment.
+    table = docs.page_store.backend.table.fullname
+    with docs.db.db_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {table} DROP COLUMN size_bytes"))
+    with (
+        pytest.raises(SchemaOutdatedError, match="size_bytes"),
+        TestClient(AgentOS(knowledge=[docs], telemetry=False).get_app()),
+    ):
+        pytest.fail("served an incompatible page schema")
+    assert setup.await_count == 2
+    assert docs._page_engine.pool.checkedin() == 0
 
 
 def test_docs_knowledge_agentos(docs_site):
