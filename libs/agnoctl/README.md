@@ -99,3 +99,101 @@ return a nonzero exit code.
 An exported `AGENTOS_URL` selects the target for refresh. Without one,
 refresh requires the current project's live Compose port. It never guesses a
 write target from localhost probes or reads a deployment URL from an env file.
+
+## Run sandboxes on AWS AgentCore
+
+Run these commands from the root of an agent platform. You need a Dockerfile
+with a `sandbox` stage that serves the AgentCore HTTP protocol. For example,
+your Dockerfile can start with this stage before the API stage:
+
+```dockerfile
+FROM agnohq/sandbox:3.14 AS sandbox
+```
+
+Install the AWS extra, then preview the deployment:
+
+```bash
+pip install 'agnoctl[aws]'
+agno sandbox aws plan
+```
+
+You can also run `uvx --from 'agnoctl[aws]' agno sandbox aws plan`.
+
+Use an AWS profile or the default AWS credential chain. For SSO, sign in
+with `aws sso login --profile <profile>` first. The provisioning identity
+needs access to STS, CloudFormation, ECR, S3, IAM and AgentCore. For
+`apply`, start Docker with Linux ARM64 build support. The project root is
+the build context. Exclude `.env` and other secrets in `.dockerignore`.
+
+### Configure the deployment
+
+Usually you only need two settings in the project's `.env`:
+
+```dotenv
+AWS_PROFILE=personal
+AWS_REGION=us-east-1
+```
+
+CLI flags take precedence over exported variables, then `.env`, then defaults.
+Flags apply to one command. Use the same flags for each command or save the
+settings in `.env`. End the checkpoint prefix with a single slash.
+
+| Option | Environment variable | Default |
+| --- | --- | --- |
+| `--profile` | `AWS_PROFILE` | AWS credential chain |
+| `--region` | `AWS_REGION`, then `AWS_DEFAULT_REGION` | AWS session region, then `us-east-1` |
+| `--name` | `DEPLOYMENT_NAME` | Lowercase project name plus `-sandbox` |
+| `--bucket` | `BUCKET_NAME` | `<deployment>-<account>-<region>` |
+| `--checkpoint-prefix` | `CHECKPOINT_PREFIX` | `agentos/checkpoints/` |
+
+The project name comes from `[project].name` in `pyproject.toml`, or the
+directory name if absent. For a new deployment, use 2–32 lowercase letters,
+digits or hyphens, starting with a letter and ending with a letter or digit.
+Set a distinct deployment name for each environment in the same account and region.
+
+If you previously used `scripts/aws.py`, keep the original account, region,
+deployment name, bucket and prefix. The CLI recognizes both legacy ownership
+tags and preserves them on update. Confirm that the plan finds your existing
+stacks before applying. The default names remain `docs-agent-sandbox`
+and `agentos-sandbox` for projects named `docs-agent` and `AgentOS`.
+If you renamed the project, set `DEPLOYMENT_NAME` to its original deployment name.
+
+### Deploy and connect your API
+
+`plan` checks the Dockerfile, stack ownership, state and migration-sensitive
+parameters. It previews changes by comparing stack templates. CloudFormation
+determines the exact updates during deployment. Both `plan` and `status` are
+read-only.
+
+```bash
+agno sandbox aws plan
+agno sandbox aws apply
+agno sandbox aws status
+```
+
+**Apply creates billable resources.** The `<deployment>-foundation` stack
+provides an ECR repository, private S3 checkpoint bucket and execution role.
+Every apply builds and pushes a new ARM64 image. The `<deployment>-runtime`
+stack provisions the runtime and a restricted IAM user for your API. Sessions
+expire after 15 idle minutes or four hours total. CloudFormation retains the
+bucket and repository if the foundation stack is deleted.
+
+Once the runtime and its DEFAULT endpoint are ready, copy the settings from
+`apply` to your API host. Run `status` to retrieve them again, even without
+Docker. The bucket and prefix shown by `status` come from AWS.
+
+```dotenv
+SANDBOX_PROVIDER=agentcore
+AWS_REGION=us-east-1
+AGENTCORE_RUNTIME_ARN=<runtime-arn>
+AGENTCORE_CHECKPOINT_BUCKET=<checkpoint-bucket>
+AGENTCORE_CHECKPOINT_PREFIX=agentos/checkpoints/
+```
+
+Configure your API's AWS credentials separately with the permissions of the
+displayed application user. The CLI never creates access keys or prints
+credentials. Keep the provisioning credentials off the API host.
+
+All three commands accept `--json` for automation. For example,
+`agno sandbox aws status --json` returns the stack and runtime states and
+the application's `environment` in one JSON document.

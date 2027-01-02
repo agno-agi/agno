@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Agno sandbox runtime and a restricted identity for its API caller.
+Parameters:
+  RuntimeName:
+    Type: String
+  ImageUri:
+    Type: String
+  ExecutionRoleArn:
+    Type: String
+  BucketName:
+    Type: String
+  CheckpointPrefix:
+    Type: String
+Resources:
+  Runtime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: !Ref RuntimeName
+      AgentRuntimeArtifact:
+        ContainerConfiguration:
+          ContainerUri: !Ref ImageUri
+      RoleArn: !Ref ExecutionRoleArn
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      ProtocolConfiguration: HTTP
+      # A sandbox session ends after 15 idle minutes or four hours in all.
+      # MaxLifetime must not be shorter than AGENTCORE_LIFETIME_SECONDS in app/sandbox.py.
+      # The next turn restores it from its last checkpoint.
+      LifecycleConfiguration:
+        IdleRuntimeSessionTimeout: 900
+        MaxLifetime: 14400
+  ApplicationCaller:
+    Type: AWS::IAM::User
+    Properties:
+      Policies:
+        - PolicyName: UseSandboxAndCheckpoints
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeAgentRuntime
+                  - bedrock-agentcore:InvokeAgentRuntimeCommand
+                  - bedrock-agentcore:StopRuntimeSession
+                Resource:
+                  - !GetAtt Runtime.AgentRuntimeArn
+                  - !Sub '${Runtime.AgentRuntimeArn}/runtime-endpoint/DEFAULT'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketName}/${CheckpointPrefix}*'
+              # Bucket-wide so S3 answers 404, not 403, for a missing checkpoint.
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketName}'
+Outputs:
+  RuntimeArn:
+    Value: !GetAtt Runtime.AgentRuntimeArn
+  RuntimeId:
+    Value: !GetAtt Runtime.AgentRuntimeId
+  ApplicationUser:
+    Value: !Ref ApplicationCaller
+  CheckpointBucket:
+    Value: !Ref BucketName
+  CheckpointPrefix:
+    Value: !Ref CheckpointPrefix
+  AwsRegion:
+    Value: !Ref AWS::Region
