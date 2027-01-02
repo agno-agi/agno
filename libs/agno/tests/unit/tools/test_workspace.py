@@ -805,6 +805,60 @@ def test_async_run_command_timeout():
         assert "1 seconds" in out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal 0 check")
+def test_async_run_command_cancellation_reaps_child():
+    """Cancelling arun_command must terminate and reap the spawned child.
+
+    CancelledError bypasses both the TimeoutError handler and the outer
+    `except Exception`; without an explicit handler the live child is left
+    as an orphan. The cancellation must also propagate to the caller.
+    """
+    import os
+    import signal
+
+    async def scenario():
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            pid_file = Path(tmp_dir) / "child.pid"
+            ws = Workspace(tmp_dir)
+            cmd = [
+                sys.executable,
+                "-c",
+                (
+                    "import os, time; "
+                    f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
+                    "time.sleep(30)"
+                ),
+            ]
+            task = asyncio.create_task(ws.arun_command(cmd, timeout=30))
+
+            for _ in range(200):
+                if pid_file.exists():
+                    break
+                await asyncio.sleep(0.05)
+            assert pid_file.exists(), "child process never started"
+            pid = int(pid_file.read_text())
+
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0.2)
+
+            alive = True
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive = False
+            finally:
+                if alive:  # best-effort cleanup if the bug regressed
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            assert not alive, f"child PID {pid} survived cancellation"
+
+    asyncio.run(scenario())
+
+
 # ------------------------------------------------------------------
 # Async siblings — spot-check parity with sync
 # ------------------------------------------------------------------
