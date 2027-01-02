@@ -73,11 +73,11 @@ booking_session_id = "booking-1"
 calendar = {"calendar_id": "cal-1", "timezone": "UTC"}
 
 
-async def run_earlier_turns() -> None:
+async def run_earlier_turns(*, session_id: str) -> None:
     """Run the first turn of the booking conversation in the session the case continues."""
     run_output = await agent.arun(
         "Hi, I'm Priya. I'd like to book a call. What times do you have?",
-        session_id=booking_session_id,
+        session_id=session_id,
         user_id="lead-42",
         # Copied: the run writes into the session_state it is handed
         session_state=dict(calendar),
@@ -89,7 +89,7 @@ async def run_earlier_turns() -> None:
 
 async def delete_booking_session(context: Any, result: CaseResult) -> None:
     """Remove the session so a db that outlives the process starts the next run clean."""
-    await agent.adelete_session(session_id=booking_session_id, user_id="lead-42")
+    await agent.adelete_session(session_id=result.session_id, user_id="lead-42")
 
 
 # ---------------------------------------------------------------------------

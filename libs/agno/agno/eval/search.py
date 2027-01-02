@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Sequence, Union, overload
 from uuid import uuid4
 
 from agno.eval._corpus import validate_corpus
@@ -34,8 +34,19 @@ from agno.tools import Function, Toolkit
 from agno.tools.toolkit import prepare_invocation
 
 if TYPE_CHECKING:
+    from typing_extensions import TypedDict, Unpack
+
     from agno.eval.comparison import SuiteComparison
+    from agno.eval.repeat import RepeatedResult
     from agno.eval.suite import Case
+
+    class _SearchOptions(TypedDict, total=False):
+        tag: Optional[str]
+        name: Optional[str]
+        limit: Optional[int]
+        workers: Optional[int]
+        on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]]
+
 
 Identifier = Union[str, int]
 
@@ -462,6 +473,14 @@ class SearchEval:
         row.error = "; ".join(part for part in (row.error, safe_data(message)) if part)
         row.scores = [m.score(row) if isinstance(m, ErrorRate) else s for m, s in zip(self.metrics, row.scores)]
 
+    @overload
+    async def arun(self, *, repeat: Literal[1] = 1, **kwargs: Unpack[_SearchOptions]) -> SearchEvalResult: ...
+
+    @overload
+    async def arun(
+        self, *, repeat: int, **kwargs: Unpack[_SearchOptions]
+    ) -> Union[SearchEvalResult, RepeatedResult]: ...
+
     async def arun(
         self,
         *,
@@ -470,7 +489,19 @@ class SearchEval:
         limit: Optional[int] = None,
         workers: Optional[int] = None,
         on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]] = None,
-    ) -> SearchEvalResult:
+        repeat: int = 1,
+    ) -> Union[SearchEvalResult, RepeatedResult]:
+        """Repeat the selected searches with the same worker limit across rounds."""
+        if _positive(repeat, "repeat") > 1:
+            from agno.eval.repeat import RepeatedResult
+            from agno.eval.runner import arun_evals
+
+            reports = await arun_evals(
+                [self], repeat=repeat, tag=tag, name=name, limit=limit, workers=workers, on_case_end=on_case_end
+            )
+            report = reports.results[self.id]
+            assert isinstance(report, RepeatedResult)
+            return report
         return await self._arun(tag=tag, name=name, limit=limit, workers=workers, on_case_end=on_case_end)
 
     async def _arun(
@@ -482,12 +513,15 @@ class SearchEval:
         workers: Optional[int],
         on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]],
         catalogs: Optional[dict[int, Any]] = None,
+        selected: Optional[tuple[SearchCase, ...]] = None,
+        capacity: Optional[asyncio.Semaphore] = None,
     ) -> SearchEvalResult:
         from agno.eval.suite import _call_presentation_hook
 
         timestamp = datetime.now(timezone.utc).isoformat()
         start = perf_counter()
-        selected = self.select(tag=tag, name=name, limit=limit)
+        if selected is None:
+            selected = self.select(tag=tag, name=name, limit=limit)
         if not selected or all(case.expect_empty for case in selected):
             raise ValueError("no retrievable cases selected")
         count = self.workers if workers is None else _positive(workers, "workers")
@@ -504,7 +538,7 @@ class SearchEval:
         # Queue ordinary cases without a deadline. Only waiting for threads
         # left behind by a previous timeout counts against queue_timeout.
         slots = asyncio.Semaphore(count)
-        capacity = asyncio.Semaphore(count)
+        capacity = capacity or asyncio.Semaphore(count)
 
         async def run_one(case: SearchCase) -> SearchCaseResult:
             async with slots:
@@ -569,8 +603,14 @@ class SearchEval:
             },
         )
 
-    def run(self, **kwargs: Any) -> SearchEvalResult:
-        return asyncio.run(self.arun(**kwargs))
+    @overload
+    def run(self, *, repeat: Literal[1] = 1, **kwargs: Unpack[_SearchOptions]) -> SearchEvalResult: ...
+
+    @overload
+    def run(self, *, repeat: int, **kwargs: Unpack[_SearchOptions]) -> Union[SearchEvalResult, RepeatedResult]: ...
+
+    def run(self, *, repeat: int = 1, **kwargs: Any) -> Union[SearchEvalResult, RepeatedResult]:
+        return asyncio.run(self.arun(repeat=repeat, **kwargs))
 
 
 def _site(key: Any) -> str:
