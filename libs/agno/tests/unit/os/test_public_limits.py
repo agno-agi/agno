@@ -4,23 +4,117 @@ import asyncio
 from contextvars import copy_context
 from threading import Event
 from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from sqlalchemy import create_engine
+from starlette.requests import Request
 
 from agno.os._public_context import _public_request, _PublicRequest
 from agno.os.authz.run_context import RunAuthorizationMiddleware
 from agno.os.public import (
     Admission,
     NotPublicRequestError,
+    PublicSurface,
     aconsume_public_limit,
     consume_public_limit,
     get_public_client_id,
 )
 from agno.os.public._limits import PublicLimiter
+from agno.os.public._middleware import PublicMiddleware
 
 from .test_public_stream_bounds import invoke, middleware
+
+
+def test_client_ip_header_rejects_conflicting_or_invalid_configuration():
+    with pytest.raises(ValueError, match="client_id.*client_ip_header"):
+        PublicSurface(client_id=lambda request: "custom", client_ip_header="True-Client-IP")
+    surface = PublicSurface(client_ip_header="True-Client-IP")
+    surface.client_id = lambda request: "custom"
+    with pytest.raises(ValueError, match="client_id.*client_ip_header"):
+        surface._bind(Mock())
+    for name in ("", "Bad Header", "X-Client:"):
+        with pytest.raises(ValueError, match="client_ip_header"):
+            PublicSurface(client_ip_header=name)
+
+
+def _identity_app(**options):
+    agent = SimpleNamespace(id="docs")
+    surface = PublicSurface(agents=[agent], **options)
+    surface._limiter = Mock(ready=True, aconsume=AsyncMock(return_value=Admission(True)))
+    return PublicMiddleware(
+        AsyncMock(), surface=surface, agent_os=SimpleNamespace(agents=[agent], teams=[], workflows=[])
+    )
+
+
+@pytest.mark.parametrize(
+    "host, expected",
+    [
+        ("8.8.8.8", "8.8.8.8"),
+        ("::ffff:8.8.8.8", "8.8.8.8"),
+        ("2606:4700:4700:0:1234::1", "2606:4700:4700::/64"),
+        ("10.0.0.1", "10.0.0.1"),
+        ("::ffff:127.0.0.1", "127.0.0.1"),
+        ("fd00::1", "fd00::/64"),
+        ("invalid", "unknown"),
+        (None, "unknown"),
+    ],
+)
+async def test_default_identity_uses_only_the_peer(host, expected):
+    app = _identity_app()
+    headers = [(b"true-client-ip", b"1.1.1.1"), (b"x-forwarded-for", b"9.9.9.9")]
+    request = Request({"type": "http", "client": (host, 80) if host else None, "headers": headers})
+    assert await app._identity(request) == expected
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        ([b" 8.8.8.8\t"], "8.8.8.8"),
+        ([b"::ffff:8.8.8.8"], "8.8.8.8"),
+        ([b"2606:4700:4700:0:1234::1"], "2606:4700:4700::/64"),
+        ([], "unknown"),
+        ([b"8.8.8.8", b"8.8.8.8"], "unknown"),
+        ([b"8.8.8.8, 1.1.1.1"], "unknown"),
+        ([b"8.8.8.8:443"], "unknown"),
+        ([b"2606:4700::1%eth0"], "unknown"),
+        ([b"10.0.0.1"], "unknown"),
+        ([b"::ffff:100.64.0.1"], "unknown"),
+        ([b"::1"], "unknown"),
+        ([b"fe80::1"], "unknown"),
+        ([b"fec0::1"], "unknown"),
+        ([b"224.0.0.1"], "unknown"),
+    ],
+)
+async def test_only_the_configured_header_supplies_the_rate_limit_identity(values, expected):
+    app = _identity_app(client_ip_header="True-Client-IP")
+    headers = [(b"x-forwarded-for", b"9.9.9.9"), (b"x-real-ip", b"1.1.1.1")]
+    # A globally routable proxy would pass IP validation if we fell back to the peer.
+    await invoke(app, headers=headers + [(b"true-client-ip", value) for value in values], client_host="8.8.4.4")
+    app.surface.limiter.aconsume.assert_awaited_once_with("run", client_id=expected)
+
+
+@pytest.mark.parametrize(
+    "headers, expected",
+    [
+        ([(b"X-Visitor-IP", b"8.8.8.8")], "8.8.8.8"),
+        ([(b"x-visitor-ip", b"8.8.8.8"), (b"X-Visitor-IP", b"1.1.1.1")], "unknown"),
+    ],
+)
+async def test_client_ip_header_counts_all_case_variants(headers, expected):
+    app = _identity_app(client_ip_header="X-Visitor-Ip")
+    await invoke(app, headers=headers)
+    app.surface.limiter.aconsume.assert_awaited_once_with("run", client_id=expected)
+
+
+async def test_custom_identity_accepts_non_ip_values():
+    async def identify(request):
+        return request.headers["x-account"]
+
+    app = _identity_app(client_id=identify)
+    await invoke(app, headers=[(b"x-account", b"reader"), (b"true-client-ip", b"8.8.8.8")])
+    app.surface.limiter.aconsume.assert_awaited_once_with("run", client_id="reader")
 
 
 async def test_public_helpers_require_admission_and_reject_overrides():

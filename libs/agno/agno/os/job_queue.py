@@ -29,8 +29,12 @@ if TYPE_CHECKING:
     RegisteredComponent = Union[QueueableComponent, AgentFactory, TeamFactory, WorkflowFactory]
 
 
+class NonRetryableJobError(RuntimeError):
+    """The job finished with a failure that should not replay the operation."""
+
+
 class UnbuildableComponent:
-    """A ticket's component exists but cannot be built (its factory raised).
+    """A ticket's component cannot run because its factory raised or it was disabled.
 
     ``row_handle`` reaches the run rows without building the component, so the
     worker and the sweep can still terminalize the run instead of leaving it
@@ -2489,7 +2493,16 @@ class QueueWorker:
         # EvalError: an eval suite the ticket cannot rebuild (no case
         # matches, an invalid judge model, a remote target)
         if isinstance(
-            exc, (InputCheckError, OutputCheckError, TypeError, RunNotContinuableError, RunNotFoundError, EvalError)
+            exc,
+            (
+                NonRetryableJobError,
+                InputCheckError,
+                OutputCheckError,
+                TypeError,
+                RunNotContinuableError,
+                RunNotFoundError,
+                EvalError,
+            ),
         ):
             return True
         # ONLY workflows signal "cannot continue" with a bare ValueError
@@ -4643,6 +4656,11 @@ async def queue_lifespan(app: Any, agent_os: Any):
         from agno.workflow import Workflow, WorkflowFactory
 
         scope = scope or {}
+        # Private operations are never registered as chat, MCP or runnable workflow targets.
+        if component_type == "workflow" and scope.get("source") == "knowledge_refresh":
+            from agno.os.routers.knowledge.refresh import _refresh_workflow
+
+            return _refresh_workflow(agent_os, app, component_id)
         # The ticket's source is authoritative in every direction: a
         # db-sourced ticket must not run a registry component that a newer
         # deploy registered under the same id, a factory-sourced ticket runs
@@ -4675,6 +4693,12 @@ async def queue_lifespan(app: Any, agent_os: Any):
             else:
                 resolved = candidate
             break
+        # Resync can withdraw knowledge management between submission and claim.
+        # Keep the run's database reachable so the worker can fail it without retrying.
+        if resolved is None and component_type == "workflow" and not from_db and not from_factory:
+            operation = getattr(agent_os, "_knowledge_workflow", None)
+            if isinstance(operation, Workflow) and operation.id == component_id:
+                return UnbuildableComponent("Knowledge management is disabled", operation, permanent=True)
         if resolved is None and agent_os.db is not None and from_db:
             # Off-registry: the accepting endpoint rehydrated the component
             # from the db (components API / version pin). Replay that load

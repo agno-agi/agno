@@ -65,7 +65,7 @@ def run_demo(directory: str) -> None:
         db=db,
         agents=[docs],
         workflows=[sync_docs],
-        public=PublicSurface(namespace="docs-demo", agents=[docs]) if url else None,
+        public=PublicSurface(agents=[docs]) if url else None,
         authorization=auth,
         user_isolation=True,
     )

@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 from urllib.parse import urlsplit
 
 from agno.knowledge.embedder.base import Embedder
-from agno.knowledge.knowledge import Knowledge
+from agno.knowledge.knowledge import _DEFAULT_MAX_PAGE_CHARS, Knowledge
 from agno.knowledge.page import (
     DocumentationMarkdown,
+    PageContext,
+    PageEvidence,
     PageFileSystem,
     PageSearchConfig,
     PageSyncProgress,
@@ -42,6 +44,38 @@ class _PageKnowledge(Knowledge):
     """Storage and refresh lifecycle shared by managed site collections."""
 
     _prefix = "docs"
+
+    def context(
+        self,
+        *,
+        max_tokens: Optional[int] = 4_000,
+        include_previous_query: bool = False,
+        expand_pages: Optional[bool] = None,
+        max_page_chars: Optional[int] = None,
+        expansion_timeout: Optional[float] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
+        renderer: Callable[[PageEvidence], str] = PageEvidence.render,
+    ) -> PageContext:
+        """Search the current question and supply excerpts from distinct pages first.
+
+        max_tokens allows four characters per estimated token, including citations
+        and wrapping. The default allows 16,000 characters. Set max_tokens=None to
+        disable the limit. A custom renderer runs once and its output is omitted if over budget.
+
+        Set expand_pages=True to read full pages at their search revisions. Supplying
+        max_page_chars or expansion_timeout also enables reads unless explicitly disabled.
+        """
+        if expand_pages is None:
+            expand_pages = max_page_chars is not None or expansion_timeout is not None
+        return super().context(
+            max_tokens=max_tokens,
+            include_previous_query=include_previous_query,
+            expand_pages=expand_pages,
+            max_page_chars=_DEFAULT_MAX_PAGE_CHARS if max_page_chars is None else max_page_chars,
+            expansion_timeout=expansion_timeout,
+            search_result_format=search_result_format,
+            renderer=renderer,
+        )
 
     def _site_url(self, url: str) -> str:
         from agno.knowledge.page._source import site_url
@@ -206,6 +240,12 @@ class _PageKnowledge(Knowledge):
         """Prepare or revalidate storage on a bounded worker."""
         await self._aensure_page_setup(force=True)
 
+    async def _apublished_page_count(self) -> int:
+        from agno.knowledge.page._coordinator import READ_WORKERS
+
+        await self._aensure_page_setup()
+        return await READ_WORKERS.run(self._pages()._count_pages, seconds=5)
+
     def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
         return {"page_scope": self._pages()._catalog_scope}
 
@@ -214,8 +254,11 @@ class _PageKnowledge(Knowledge):
         """Read-only, revision-aware page commands and chat/MCP tools."""
         return PageFileSystem(knowledge=self)
 
-    def _refresh_args(self, reindex: bool, validate_discovery: Optional[_Validation]) -> dict[str, Any]:
+    def _refresh_args(
+        self, reindex: bool, validate_discovery: Optional[_Validation], paths: Optional[list[str]] = None
+    ) -> dict[str, Any]:
         return dict(
+            paths=paths,
             url=self.index_url,
             public_url=self.public_url,
             transform=self.transform,
@@ -227,39 +270,61 @@ class _PageKnowledge(Knowledge):
     def refresh(
         self,
         *,
+        paths: Optional[list[str]] = None,
+        content_ids: Optional[list[str]] = None,
+        user_id: Optional[str] = None,
         reindex: bool = False,
         validate_discovery: Optional[_Validation] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Reconcile the site using this collection's configured source; prefer this over sync_pages().
 
+        With paths, publish only those exact pages and never prune.
         Validation runs under the namespace lock before publication. An
         incomplete_discovery error logs the reason for incomplete discovery.
         """
-        return self.sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
+        if content_ids is not None or user_id is not None:
+            raise ValueError("Managed collections use shared page paths")
+        return self.sync_pages(**self._refresh_args(reindex, validate_discovery, paths), on_progress=on_progress)
 
     async def arefresh(
         self,
         *,
+        paths: Optional[list[str]] = None,
+        content_ids: Optional[list[str]] = None,
+        user_id: Optional[str] = None,
         reindex: bool = False,
         validate_discovery: Optional[_Validation] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Refresh on bounded workers. Both callbacks are synchronous."""
-        return await self.async_sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
+        if content_ids is not None or user_id is not None:
+            raise ValueError("Managed collections use shared page paths")
+        return await self.async_sync_pages(
+            **self._refresh_args(reindex, validate_discovery, paths), on_progress=on_progress
+        )
 
     def stream_refresh(
-        self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
+        self,
+        *,
+        paths: Optional[list[str]] = None,
+        reindex: bool = False,
+        validate_discovery: Optional[_Validation] = None,
     ) -> Iterator[_Event]:
         """Yield progress snapshots and a final SyncReport."""
-        yield from self.stream_sync_pages(**self._refresh_args(reindex, validate_discovery))
+        yield from self.stream_sync_pages(**self._refresh_args(reindex, validate_discovery, paths))
 
     async def astream_refresh(
-        self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
+        self,
+        *,
+        paths: Optional[list[str]] = None,
+        reindex: bool = False,
+        validate_discovery: Optional[_Validation] = None,
     ) -> AsyncGenerator[_Event, None]:
         """Stream refresh progress. Close the iterator to cancel early."""
         events = cast(
-            AsyncGenerator[_Event, None], self.astream_sync_pages(**self._refresh_args(reindex, validate_discovery))
+            AsyncGenerator[_Event, None],
+            self.astream_sync_pages(**self._refresh_args(reindex, validate_discovery, paths)),
         )
         try:
             async for event in events:

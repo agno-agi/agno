@@ -117,7 +117,7 @@ async def _fetch(url: str, max_bytes: int, *, managed: bool = False, markdown: b
                     if len(body) + len(chunk) > max_bytes:
                         raise PublicFetchError("Website Source exceeds the download limit")
                     body.extend(chunk)
-                return current, bytes(body), response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                return current, bytes(body), response.headers.get("content-type", "")
     raise PublicFetchError("Website Source has too many redirects")
 
 

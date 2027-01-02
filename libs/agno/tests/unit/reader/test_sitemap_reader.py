@@ -84,8 +84,8 @@ def mock_site(routes):
     with (
         patch("agno.knowledge.reader.sitemap_reader.httpx.Client", client_factory),
         patch("agno.knowledge.reader.sitemap_reader.httpx.AsyncClient", async_client_factory),
-        patch("agno.knowledge.reader.page_fetcher.httpx.Client", client_factory),
-        patch("agno.knowledge.reader.page_fetcher.httpx.AsyncClient", async_client_factory),
+        patch("agno.knowledge.fetcher.httpx.httpx.Client", client_factory),
+        patch("agno.knowledge.fetcher.httpx.httpx.AsyncClient", async_client_factory),
     ):
         yield requested
 

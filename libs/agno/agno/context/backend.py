@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, ClassVar, List
 from agno.context.provider import Status
 
 if TYPE_CHECKING:
-    from agno.knowledge.reader.page_fetcher import FetchedPage
+    from agno.knowledge.fetcher.base import FetchedPage
 
 
 class ContextBackend(ABC):

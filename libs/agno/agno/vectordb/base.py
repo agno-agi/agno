@@ -113,14 +113,20 @@ def suppress_reranker() -> Iterator[None]:
 raise_search_errors: ContextVar[bool] = ContextVar("agno_raise_search_errors", default=False)
 
 
+# Management searches exactly one owner. Normal retrieval also includes shared rows.
+exact_owner_search: ContextVar[bool] = ContextVar("agno_exact_owner_search", default=False)
+
+
 @contextmanager
-def strict_search() -> Iterator[None]:
+def strict_search(*, exact_owner: bool = False) -> Iterator[None]:
     """Propagate search failures for this call without changing a shared store."""
+    owner_token = exact_owner_search.set(exact_owner)
     token = raise_search_errors.set(True)
     try:
         yield
     finally:
         raise_search_errors.reset(token)
+        exact_owner_search.reset(owner_token)
 
 
 class VectorDb(ABC):
