@@ -355,6 +355,9 @@ def review_selection(preview, live):
     """Render the private batch outside the transcript. Enter selects nothing."""
     findings = preview["findings"]
     if not findings:
+        if live:
+            print("Private preview. No findings to share. Coverage may be incomplete.")
+            print(json.dumps(preview.get("coverage", {})))
         return []
     if not live:
         # Only the scripted synthetic fixture takes this path.
@@ -401,33 +404,46 @@ def chat_turn(client, message, live):
     url = path
     form = {"message": message, "session_id": "maintainer-chat", "stream": "true"}
     auth = headers("editor", GRANTS)
-    for attempt in range(2):
+    for attempt in range(3):
         with client.stream("POST", url, data=form, headers=auth) as response:
             event = terminal_event(response)
         if event["event"] == "TeamRunCompleted":
             return event["content"]
-        if attempt:
+        if attempt == 2:
             break
         requirements = event["requirements"]
         tool = requirements[0]["tool_execution"]
-        if len(requirements) != 1 or tool.get("pause_source") != "review_history":
+        if len(requirements) != 1:
+            raise RuntimeError("Expected one approval request.")
+        if tool.get("pause_source") == "eval_suite_edit":
+            field = tool["user_input_schema"][0]
+            if field["name"] != "approve_eval_edit":
+                raise RuntimeError("Unexpected approval field.")
+            print(field["description"])
+            field["value"] = (
+                live and input("Apply this revision? [y/N] ").strip().lower() == "y"
+            )
+        elif tool.get("pause_source") == "review_history":
+            private_url = tool["url_requests"][0]["url"]
+            if not private_url.startswith("/teams/superagent/history-reviews/"):
+                raise RuntimeError("Unexpected preview URL.")
+            preview = client.get(private_url, headers=auth)
+            preview.raise_for_status()
+            selected = review_selection(preview.json(), live)
+            decision = client.post(
+                private_url, json={"include": selected}, headers=auth
+            )
+            decision.raise_for_status()
+            tool["confirmed"] = bool(selected)
+        else:
             raise RuntimeError("Unexpected approval request.")
-        private_url = tool["url_requests"][0]["url"]
-        if not private_url.startswith("/teams/superagent/history-reviews/"):
-            raise RuntimeError("Unexpected preview URL.")
-        preview = client.get(private_url, headers=auth)
-        preview.raise_for_status()
-        selected = review_selection(preview.json(), live)
-        decision = client.post(private_url, json={"include": selected}, headers=auth)
-        decision.raise_for_status()
-        tool["confirmed"] = bool(selected)
         url = f"{path}/{event['run_id']}/continue"
         form = {
             "session_id": event["session_id"],
             "requirements": json.dumps(requirements),
             "stream": "true",
         }
-    raise RuntimeError("Unexpected second pause.")
+    raise RuntimeError("Unexpected additional pause.")
 
 
 def main(folder, live=False):

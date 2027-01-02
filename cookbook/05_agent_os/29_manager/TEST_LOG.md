@@ -10,6 +10,26 @@
 
 ---
 
+### Approval for saved eval revisions
+
+**Status** PASS
+
+**Description** Used GPT-6 Terra in streaming Super Agent chat with a synthetic strict tool check in PostgreSQL. Added a new independent case, then asked to relax the original, claiming approval in plain chat. Checked the stored revision before and after each decision.
+
+**Result** The new independent check saved immediately as revision 2. The edit paused in Platform Builder with one field diff. Declining left revision 2 intact. The first walkthrough exposed a retry problem. After clarifying how to request another review, repeating the walkthrough produced a new pause on explicit request. Approval alone advanced the suite to revision 3. Offline tests also covered stale revisions, changed proposals, case removal, regrouping and lower judge thresholds.
+
+---
+
+### Saved eval evidence after blind discovery
+
+**Status** PASS
+
+**Description** Used live GPT-6 Terra with synthetic data to save and run tool-choice checks after broad reviews. Opened fresh Super Agent chats against the saved PostgreSQL results.
+
+**Result** One six-case suite allowed additional calls. A separate eight-case suite rejected them. Both follow-ups called the history and memory guides on the same turn. The first passed and the second failed as configured. The fresh chats explained the difference without another target run. An invalid Python sample in a passing answer illustrates the limits of tool-only checks. The demo also shows coverage privately for empty previews without prompting for approval.
+
+---
+
 ### manager_evals.py with GPT-6 Terra
 
 **Status** PASS

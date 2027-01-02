@@ -195,6 +195,8 @@ def compare_runs(
     before, after = ({r["name"]: r for r in data.get("cases", [])} for data in (baseline, candidate))
     # A case left out of either run's selection is not part of the comparison.
     filtered = {*base.get("filtered", []), *current.get("filtered", [])}
+    before_checks = base.get("case_fingerprints", {})
+    after_checks = current.get("case_fingerprints", {})
     summary = candidate["summary"]
     rows = []
     comparable = passed_before = passed_after = passed_both = 0
@@ -210,15 +212,11 @@ def compare_runs(
         )
         right = _evidence(b or {}, summary["status"]) if b is not None or name in current.get("cases", []) else None
         outcome = _outcome(left, right)
-        # A case that recorded a different question in each run: its verdicts do not measure the same thing.
-        if (
-            outcome in ("improved", "regressed", "unchanged")
-            and left
-            and right
-            and None not in (left.question, right.question)
-            and left.question != right.question
-        ):
-            outcome = "changed"
+        # A changed question, check or conversation history is not a target regression.
+        if outcome in ("improved", "regressed", "unchanged") and left and right:
+            new_question = None not in (left.question, right.question) and left.question != right.question
+            if new_question or before_checks.get(name) != after_checks.get(name):
+                outcome = "changed"
         pair = CaseComparison(name=name, baseline=left, candidate=right, outcome=outcome, scorers=[])
         matched = outcome in ("improved", "regressed", "unchanged")
         if matched and left and right:

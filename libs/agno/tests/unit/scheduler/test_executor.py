@@ -331,6 +331,31 @@ class TestExecutorEvalSuiteRun:
         assert suite_run.await_args.args[3] == {"tag": "smoke"}
 
     @pytest.mark.asyncio
+    async def test_saved_suite_uses_the_verdict_and_retains_the_run_id(self, executor):
+        payload = {"agent_id": "math", "revision": 2}
+        schedule = Schedule(
+            id="s1",
+            name="nightly",
+            cron_expr="0 0 * * *",
+            endpoint="/saved-eval-suites/math/runs?db_id=quality",
+            method="POST",
+            payload=payload,
+        )
+        client = AsyncMock()
+        client.request.side_effect = [
+            self._resp(202, self._eval_run("RUNNING")),
+            self._resp(200, self._eval_run("FAIL", passed=1, failed=1)),
+        ]
+        with patch.object(executor, "_get_client", return_value=client):
+            result = await executor._call_endpoint(schedule)
+        assert result["status"] == "failed" and result["run_id"] == "eval-1"
+        assert result["error"] == "1 of 2 cases failed"
+        post, poll = client.request.call_args_list
+        assert post.kwargs["json"] == payload
+        assert post.kwargs["params"] == {"background": "true", "db_id": "quality"}
+        assert poll.kwargs["params"] == {"db_id": "quality"}
+
+    @pytest.mark.asyncio
     async def test_suite_endpoint_on_a_named_db_is_started_in_the_background(self, executor):
         schedule = Schedule(
             id="s1",
