@@ -806,6 +806,50 @@ def _unresolvable_tool_name(entry: Any) -> Optional[str]:
     return None
 
 
+def _page_context_config(context: Any) -> Optional[Dict[str, Any]]:
+    """Only the built-in renderer is reproducible without serializing application code."""
+    from agno.knowledge.page.context import PageContext, PageEvidence
+
+    if type(context) is not PageContext or context.renderer is not PageEvidence.render or not context.knowledge.name:
+        return None
+    return {
+        "knowledge": context.knowledge.name,
+        "include_previous_query": context.include_previous_query,
+        "expand_pages": context.expand_pages,
+        "max_page_chars": context.max_page_chars,
+        "max_tokens": context.max_tokens,
+        "expansion_timeout": context.expansion_timeout,
+        "search_result_format": context.search_result_format.model_dump(),
+    }
+
+
+def _load_page_context(value: Dict[str, Any], registry: Optional[Registry], strict: bool) -> Any:
+    from agno.knowledge.page.search import SearchResultFormat
+
+    name = value.get("knowledge")
+    if (
+        not registry
+        or not isinstance(name, str)
+        or not name
+        or registry.knowledge_name_is_ambiguous(name)
+        or not (kb := registry.get_knowledge(name))
+    ):
+        if strict:
+            raise ComponentRehydrationError(f"Register a unique knowledge collection for page context: {name!r}")
+        return None
+    try:
+        return kb.context(
+            include_previous_query=value["include_previous_query"],
+            expand_pages=value["expand_pages"],
+            max_page_chars=value["max_page_chars"],
+            max_tokens=value["max_tokens"],
+            expansion_timeout=value["expansion_timeout"],
+            search_result_format=SearchResultFormat.model_validate(value["search_result_format"]),
+        )
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ComponentRehydrationError(f"Cannot restore page context for {name!r}") from exc
+
+
 def to_dict(agent: Agent) -> Dict[str, Any]:
     """
     Convert the Agent to a dictionary.
@@ -1080,6 +1124,10 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         config["expected_output"] = agent.expected_output
     if isinstance(agent.context, str):
         config["context"] = agent.context
+    elif agent.context is not None:
+        page_config = _page_context_config(agent.context)
+        if page_config is not None:
+            config["page_context"] = page_config
     if agent.additional_context is not None:
         config["additional_context"] = agent.additional_context
     if agent.markdown:
@@ -1441,6 +1489,10 @@ def from_dict(
         inline = {key: value for key, value in config["learning"].items() if key != "name"}
         config["learning"] = LearningMachine.from_dict(inline)
 
+    context = config.get("context") if isinstance(config.get("context"), str) else None
+    if isinstance(config.get("page_context"), dict):
+        context = _load_page_context(config["page_context"], registry, strict)
+
     # Remove keys that aren't constructor parameters
     config.pop("team_id", None)
     config.pop("workflow_id", None)
@@ -1519,7 +1571,7 @@ def from_dict(
         description=config.get("description"),
         instructions=config.get("instructions"),
         expected_output=config.get("expected_output"),
-        context=config.get("context") if isinstance(config.get("context"), str) else None,
+        context=context,
         additional_context=config.get("additional_context"),
         markdown=config.get("markdown", False),
         add_name_to_context=config.get("add_name_to_context", False),

@@ -488,10 +488,13 @@ Choosing tools and permissions:
 
 Creating and updating components:
 - Call the tool directly. If it requires confirmation, let the tool ask for it.
-- Create with publish=true so invalid references are caught before publication. Publish each
+- For experiments on a code-defined agent, use copy_agent once with a new id. Keep version 1
+  as the baseline. Edit the copy with publish=false and expected_version. Leave experiments
+  in draft until the person explicitly approves publication of a specific version.
+- For ordinary builds, create with publish=true so invalid references are caught before publication. Publish each
   member or step before publishing the team or workflow that uses it.
-- To change or rename a component, edit and publish the existing component.
-- Create a draft only when the person asks to review it before publication. To publish a draft,
+- To change or rename a live component, edit and publish the existing component.
+- Also create a draft when the person asks to review it before publication. To publish a draft,
   call validate_component, fix any issues it reports, then call publish_component with only
   component_id and version.
 - Call get_component with component_id alone unless the person specified a version. Published
