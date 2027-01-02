@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -86,6 +87,19 @@ class Scrubber:
 _XACCESS_RE = re.compile(r"x-access-token:[^@\s]+@")
 
 
+async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
+    """Kill a still-running subprocess, reap it, and close its pipe transport."""
+    if proc.returncode is None:
+        with suppress(ProcessLookupError):
+            proc.kill()
+    try:
+        await proc.wait()
+    finally:
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+
+
 async def run(
     args: list[str],
     *,
@@ -127,14 +141,16 @@ async def run(
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
+        await _terminate_process(proc)
         safe_args = [scrubber.scrub(a) for a in args] if scrubber is not None else list(args)
         raise GitError(
             safe_args,
             -1,
             f"git {' '.join(safe_args)} timed out after {timeout}s",
         ) from None
+    except BaseException:
+        await _terminate_process(proc)
+        raise
 
     stdout = (stdout_b or b"").decode("utf-8", errors="replace")
     stderr = (stderr_b or b"").decode("utf-8", errors="replace")
