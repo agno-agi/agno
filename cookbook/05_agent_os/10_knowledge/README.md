@@ -66,7 +66,29 @@ docs = DocsKnowledge(name="Product docs", db=db, url=environ["DOCS_URL"])
 app = AgentOS(db=db, knowledge=[docs], queue=QueueConfig(durable=True, db=db)).get_app()
 ```
 
-Startup leaves the index alone. Run `agno knowledge refresh` or set
+AgentOS calls `await docs.asetup()` during startup. It creates or validates the
+storage tables and indexes, even if the collection has no pages yet. Each
+replica runs setup once per collection instance, including when several agents
+share it. PostgreSQL locks coordinate first setup across replicas.
+
+Startup also prepares `WebsiteKnowledge` and `Knowledge(page_store=...)`.
+AgentOS discovers these collections on agents and teams, even when you omit
+`AgentOS(knowledge=...)`. Ordinary and remote collections skip this step.
+
+If a pending migration can repair an older catalog, AgentOS logs a warning
+and starts. Run `POST /databases/all/migrate` to include separate Knowledge
+catalogs. After migration, `DocsKnowledge` and `WebsiteKnowledge` retry setup
+on the next read. For plain `Knowledge(page_store=...)`, call `setup()` or
+`await asetup()` again, or restart AgentOS.
+
+Other setup errors, including an unreachable database, stop startup. This
+also applies to collections discovered on agents. If a custom lifespan already
+prepared the collection, AgentOS reuses that setup for this startup. You can
+remove a hook that only calls `asetup()`. To manage all database provisioning yourself,
+pass `auto_provision_dbs=False`.
+
+Startup never fetches, refreshes, reindexes or embeds pages. To publish content,
+run `agno knowledge refresh` or set
 `AGENTOS_URL` to the running server and run
 `python cookbook/05_agent_os/10_knowledge/refresh.py`. The client accepts an optional
 `KNOWLEDGE_ID` and uses `DEPLOYMENT_ID` as a retry key when set. Use a unique key

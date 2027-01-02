@@ -257,7 +257,9 @@ export PAGE_DEMO_SYNC_TOKEN=local-demo-secret
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_pages.py serve
 ```
 
-Sync reconciles the entire configured index and makes embedding calls. Choose a small source for the first run. Discovery and redirects stay on the configured public HTTPS origin; private destinations are rejected. The store allows 4 MiB per file and 256 MiB per namespace. Call `setup`/`asetup` during trusted startup.
+In `serve` mode, `AgentOS(knowledge=[knowledge], ...)` prepares the page tables and indexes at startup. An empty collection is valid. The standalone `sync` and `chat` commands call `await knowledge.asetup()` themselves.
+
+Sync reconciles the entire configured index and makes embedding calls. Choose a small source for the first run. Discovery and redirects stay on the configured public HTTPS origin. The store rejects private destinations and allows 4 MiB per file and 256 MiB per namespace.
 
 In another terminal:
 
@@ -411,7 +413,7 @@ Expose a command tool explicitly with `tools()`. Agno selects its sync or async
 implementation for the run, and page errors become readable tool results:
 
 ```python
-knowledge.setup()  # Once during application startup.
+knowledge.setup()  # For standalone use outside AgentOS.
 page_files = PageFileSystem(knowledge=knowledge)
 agent = Agent(tools=[page_files.tools()])
 ```

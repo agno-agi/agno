@@ -241,7 +241,10 @@ class PageCoordinator:
             adapter.db_engine = self.engine
         setup_db.Session = sessionmaker(bind=self.engine)
         setup_vector.Session = sessionmaker(bind=self.engine)
-        self.catalog = setup_db._get_table(table_type="knowledge")
+        # A reused adapter can still cache a catalog dropped or altered between startups.
+        with setup_db._resolve_lock:
+            setup_db._invalidate_table_cache(setup_db.knowledge_table_name)
+            self.catalog = setup_db._get_table(table_type="knowledge")
         with self.engine.begin() as conn:
             self._settings(conn, budget)
             if not self._setup_complete(conn):
@@ -252,7 +255,7 @@ class PageCoordinator:
                 self.catalog = setup_db._get_table(table_type="knowledge")
                 if not self._setup_complete(conn):
                     conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": self.lock_key})
-                    self.catalog = setup_db._get_table(table_type="knowledge", create_table_if_not_found=True)
+                    self.catalog = setup_db._get_table_on_first_use("knowledge", setup_db.knowledge_table_name)
                     self._check_catalog_owner(conn)
                     budget.remaining()
                     setup_fs._ensure_table()
@@ -280,6 +283,7 @@ class PageCoordinator:
                         raise ValueError("incomplete_page_search_schema")
         self.knowledge._page_catalog = self.catalog
         self.knowledge._page_ready = True
+        self.knowledge._page_setup_at = time.monotonic()
 
     def _check_catalog_owner(self, conn: Any) -> None:
         # Bindings live beside each files table, but page lookups share the
