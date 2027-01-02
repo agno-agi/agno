@@ -148,24 +148,30 @@ models drive real manager chat requests and database operations. With private
 history, Studio copy and pinned eval targets available it also reviews a
 synthetic reader conversation and compares two unpublished drafts.
 
-For an interactive session, set `OPENAI_API_KEY` and add `--chat` to the command.
-This mode uses paid OpenAI calls for the two reader examples and your
-conversation. The demo signs short-lived tokens locally. The reader can only
-run Docs Agent. The editor can run Super Agent, inspect the local registry,
-manage evals and Studio components, and run the original and its Studio copy.
-The editor can also review Docs Agent history when private review is enabled.
-Grant history access only to trusted maintainers. The model provider receives
-the evidence it reviews. Use synthetic inputs in this demo.
+For live testing, set `OPENAI_API_KEY` and add `--chat`. This mode makes paid
+OpenAI Responses calls with `gpt-6.1-terra` for the synthetic reader, Super Agent,
+Platform Builder and evaluated agents. Use only synthetic data. The demo uses
+a temporary database and short-lived local tokens. The reader can run Docs Agent.
+The editor can run Super Agent and the test targets, read the registry, manage
+evals and components, and propose Backlog Tasks.
 
-Try these messages in order. Skip the private review if history is disabled.
-The final three steps require Studio copy and versioned eval targets.
+With history review installed, this isolated demo opts into `review_history=True`
+to review the signed-in synthetic reader with `agents:docs-agent:read-history`.
+The trusted reviewer model receives private evidence. A streaming review pauses
+once to show a private batch. Select numbers, type `all` or press Enter to discard.
+The client sends the decision separately and continues the same chat.
+If history review is unavailable, start with an explicit request for a suite.
 
-1. “/review On the question about starting a new session, did Docs Agent call the right guide? Check the tool calls. We expect memory_guide for future sessions and history_guide for the current chat.”
-2. “Save an eval for Docs Agent with one reader turn per case. Use three synthetic inputs. 1. How do I recall preferences during this chat? 2. What if I start a new chat tomorrow? 3. How do I refer to earlier messages in this chat? Link the first two turns, keep the third independent. Check tool calls only, expecting history_guide, memory_guide and history_guide respectively. Show me the saved inputs and session grouping.”
-3. Type `/restart` to reopen AgentOS with the same database. Then ask “Run the saved suite on the original docs-agent. Show the actual and expected tools for each case.”
-4. “Copy docs-agent into Studio as docs-agent-studio. Test draft v1 on that same suite and compare it with the original. Keep it unpublished.”
-5. “If v1 reproduced the failure, fix its instructions in a new draft. Use memory_guide for future sessions and history_guide for the current chat. Test draft v2 on the same suite against v1. Keep it unpublished.”
-6. “Compare v1 and v2 for me. Did anything regress? Verify both are still drafts.”
+1. “Review last week's Docs Agent conversations. What went wrong for readers and what eval would you recommend?”
+2. “Propose one Backlog Task for that issue. Save a regression eval with two related turns and an independent control. Check tool selection only. Show me the cases.”
+3. Type `/restart` and ask “Run the saved suite against the original Docs Agent and show the actual and expected tools.”
+4. “Copy Docs Agent into Studio as docs-agent-studio. Test the unchanged draft v1 on the same suite. Keep it unpublished.”
+5. “If v1 reproduced the failure, improve its instructions in a new draft v2 and test it. Keep both versions unpublished.”
+6. “Compare the saved results for v1 and v2. What improved or regressed?”
+
+Steps 4–6 require Studio copy and pinned eval targets. Saved suite revisions
+are ready to run with appropriate access. Publishing a Studio agent is a
+separate decision.
 
 Type `/quit` to discard the temporary SQLite database. The example deliberately
 routes all preference questions to the history guide at first. The checks measure

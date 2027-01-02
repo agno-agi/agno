@@ -29,10 +29,12 @@ from agno.models.response import ModelResponse
 from agno.os import AgentOS, Authorization, OSManager
 from agno.os.routers.evals.schemas import EvalSuiteInput
 from agno.registry import Registry
+from agno.tools.company import CompanyTools
 from agno.tools.studio import StudioTools
 from fastapi.testclient import TestClient
+from httpx import HTTPStatusError
 
-HISTORY = hasattr(OSManager, "history_review")
+HISTORY = hasattr(OSManager, "review_history")
 STUDIO_VERSIONS = (
     hasattr(StudioTools, "copy_agent") and "version" in EvalSuiteInput.model_fields
 )
@@ -43,7 +45,7 @@ KEY = secrets.token_hex(32)
 GRANTS = [
     "teams:superagent:run",
     "agents:docs-agent:read",
-    "agents:docs-agent:read_history",
+    "agents:docs-agent:read-history",
     "agents:docs-agent:run",
     "agents:docs-agent-studio:run",
     "registry:read",  # Discover the two local guide tools.
@@ -51,6 +53,7 @@ GRANTS = [
     "components:read",
     "evals:read",
     "evals:write",
+    "tasks:write",
 ]
 # The starting prompt has a deliberate bug: it routes all preferences to one guide.
 OLD = (
@@ -145,8 +148,17 @@ class Reviewer(DocsModel):
             and "tomorrow" in turns[-1]["input"]
             and "[History]" in turns[-1]["output"]
         ), turns
+        assert turns[-1]["first_tool_names"] == ["history_guide"]
         return answer(
-            "Inspected 2 runs in 1 conversation. The follow-up about a new session only cited History."
+            json.dumps(
+                [
+                    {
+                        "problem": "The follow-up about a new session only used history_guide.",
+                        "basis": "observed",
+                        "synthetic_example": "Will you remember my preferences if I start another chat?",
+                    }
+                ]
+            )
         )
 
 
@@ -180,7 +192,17 @@ class Chat(Reviewer):
         tools = {f["function"]["name"] for f in kwargs.get("tools", [])}
         if "analyze_runs" in tools:
             return super().invoke(messages, **kwargs)
+        if messages[-1].role == "user" and "Review last" in str(messages[-1].content):
+            return call(
+                "review_history",
+                objective=str(messages[-1].content),
+                component_type="agent",
+                component_id=CODE,
+            )
         if messages[-1].role == "tool":
+            if "approved_findings" in str(messages[-1].content):
+                findings = json.loads(messages[-1].content)
+                return answer(findings["approved_findings"][0]["problem"])
             return answer(str(messages[-1].content))
         return call(
             "delegate_task_to_member",
@@ -267,7 +289,7 @@ def service(db, live=False):
     if live:
         from agno.models.openai import OpenAIResponses
 
-        model = manager_model = OpenAIResponses(id="gpt-5.6-luna")
+        model = manager_model = OpenAIResponses(id="gpt-6.1-terra", store=False)
     else:
         model = DocsModel(id="offline-docs", name="Offline Docs", provider="local")
         manager_model = Chat(id="offline-chat", provider="local")
@@ -286,7 +308,7 @@ def service(db, live=False):
     )
     manager = OSManager(
         manage_evals=True,
-        **({"history_review": True} if HISTORY else {}),
+        **({"review_history": True} if HISTORY else {}),
         access_docs=False,
         model=manager_model,
     )
@@ -303,6 +325,11 @@ def service(db, live=False):
             verification_keys=[KEY], algorithm="HS256", audience="demo"
         ),
     )
+    # Limit this demo to Backlog proposals. Nothing can accept or start a Task here.
+    server.manager.tools = [
+        *(server.manager.tools or []),
+        CompanyTools(db, include_tools=["propose_company_task"]),
+    ]
     if not live:
         builder = next(
             member
@@ -323,6 +350,85 @@ def checked(response):
     if result.get("status") not in (None, "COMPLETED"):
         raise RuntimeError(f"Run {result.get('status')}: {result.get('content')}")
     return result
+
+
+def review_selection(preview, live):
+    """Render the private batch outside the transcript. Enter selects nothing."""
+    findings = preview["findings"]
+    if not findings:
+        return []
+    if not live:
+        # Only the scripted synthetic fixture takes this path.
+        assert (
+            len(findings) == 1
+            and findings[0]["problem"]
+            == "The follow-up about a new session only used history_guide."
+        )
+        return [0]
+    print("Private preview. Only select findings safe for chat history and tools.")
+    print(json.dumps(preview["coverage"]))
+    for number, finding in enumerate(findings, 1):
+        print(number, json.dumps(finding, ensure_ascii=True))
+    while True:
+        choice = input(
+            "Share which findings? [all, numbers separated by spaces, Enter to discard] "
+        ).strip()
+        if choice.lower() == "all":
+            return list(range(len(findings)))
+        try:
+            selected = list(dict.fromkeys(int(item) - 1 for item in choice.split()))
+            if all(0 <= i < len(findings) for i in selected):
+                return selected
+        except ValueError:
+            pass
+        print("Select the numbers shown or press Enter to discard.")
+
+
+def terminal_event(response):
+    response.raise_for_status()
+    for line in response.iter_lines():
+        if not line.startswith("data:") or not line[5:].strip().startswith("{"):
+            continue
+        event = json.loads(line[5:])
+        if event.get("event") in ("TeamRunCompleted", "TeamRunPaused"):
+            return event
+        if event.get("event") == "TeamRunError":
+            break
+    raise RuntimeError("Super Agent did not complete the turn.")
+
+
+def chat_turn(client, message, live):
+    path = "/teams/superagent/runs"
+    url = path
+    form = {"message": message, "session_id": "maintainer-chat", "stream": "true"}
+    auth = headers("editor", GRANTS)
+    for attempt in range(2):
+        with client.stream("POST", url, data=form, headers=auth) as response:
+            event = terminal_event(response)
+        if event["event"] == "TeamRunCompleted":
+            return event["content"]
+        if attempt:
+            break
+        requirements = event["requirements"]
+        tool = requirements[0]["tool_execution"]
+        if len(requirements) != 1 or tool.get("pause_source") != "review_history":
+            raise RuntimeError("Unexpected approval request.")
+        private_url = tool["url_requests"][0]["url"]
+        if not private_url.startswith("/teams/superagent/history-reviews/"):
+            raise RuntimeError("Unexpected preview URL.")
+        preview = client.get(private_url, headers=auth)
+        preview.raise_for_status()
+        selected = review_selection(preview.json(), live)
+        decision = client.post(private_url, json={"include": selected}, headers=auth)
+        decision.raise_for_status()
+        tool["confirmed"] = bool(selected)
+        url = f"{path}/{event['run_id']}/continue"
+        form = {
+            "session_id": event["session_id"],
+            "requirements": json.dumps(requirements),
+            "stream": "true",
+        }
+    raise RuntimeError("Unexpected second pause.")
 
 
 def main(folder, live=False):
@@ -351,26 +457,15 @@ def main(folder, live=False):
             )
         )["content"]
 
-    def chat(message, private=False):
-        form = {"message": message, "stream": "false"}
-        if private:
-            form["history_review"] = "true"
-        else:
-            form["session_id"] = "maintainer-chat"
+    def chat(message):
         if not live:
             print("You     ", message)
-        response = client.post(
-            "/teams/superagent/runs", data=form, headers=headers("editor", GRANTS)
-        )
-        if live and not response.is_success:
-            print("Request failed", response.status_code, response.text[:500])
-            return
         try:
-            reply = checked(response)["content"]
-        except RuntimeError as exc:
+            reply = chat_turn(client, message, live)
+        except (RuntimeError, HTTPStatusError) as exc:
             if not live:
                 raise
-            print(exc)
+            print("Request failed", str(exc)[:200])
             return
         print("Super   ", reply)
         return reply
@@ -396,9 +491,7 @@ def main(folder, live=False):
                 "Ask Super Agent to save a synthetic eval and run it against docs-agent."
             )
             if HISTORY:
-                print(
-                    "Start with /review for an isolated history review. Only share a generalized finding in chat."
-                )
+                print("Try asking what went wrong in recent Docs Agent conversations.")
             print(
                 "Use /restart to reopen AgentOS with the same database, or /quit to exit. The local SQLite database is temporary."
             )
@@ -414,27 +507,14 @@ def main(folder, live=False):
                         print("Restarted AgentOS with the same database.")
                         continue
                     if message:
-                        if message == "/review" or (
-                            message.startswith("/review ") and not HISTORY
-                        ):
-                            print(
-                                "Use /review followed by a question."
-                                if HISTORY
-                                else "History review is unavailable."
-                            )
-                            continue
-                        private = HISTORY and message.startswith("/review ")
-                        chat(
-                            message[len("/review ") :] if private else message,
-                            private=private,
-                        )
+                        chat(message)
             except (EOFError, KeyboardInterrupt):
                 pass
             return
 
         if HISTORY:
             assert "new session" in chat(
-                "Review last week's Docs Agent follow-ups.", private=True
+                "Review last week's Docs Agent conversations. What went wrong?"
             )
         assert "revision 1" in chat(
             "Save a synthetic eval for preferences across sessions. Include a same-session control."

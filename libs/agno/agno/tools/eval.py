@@ -360,7 +360,14 @@ class EvalTools(Toolkit):
                 access.db, access.db.create_eval_suite, definition.model_dump(), user_id=access.request.state.user_id
             )
         saved = _suite(row)
-        return {"suite_id": saved.id, "revision": saved.revision, "name": saved.name, "case_count": len(saved.cases)}
+        return {
+            "suite_id": saved.id,
+            "revision": saved.revision,
+            "name": saved.name,
+            "case_count": len(saved.cases),
+            "status": "saved",
+            "publication_required": False,
+        }
 
     @requires_permission()
     def run_eval_suite(
