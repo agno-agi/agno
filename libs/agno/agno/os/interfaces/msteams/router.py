@@ -1,23 +1,29 @@
 import asyncio
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union, cast
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from agno.agent.agent import Agent
 from agno.agent.remote import RemoteAgent
+from agno.os.interfaces.msteams import hitl
 from agno.os.interfaces.msteams.formatting import format_reasoning
 from agno.os.interfaces.msteams.helpers import (
+    AdaptiveCardActionMessageResponse,
     MSTeamsConfig,
     content_to_text,
     download_attachments_async,
+    edit_card_async,
     extract_activity_content,
     format_exception,
     get_member,
     maybe_delivered,
     plain_code,
+    send_card_async,
     send_teams_message_async,
     typing_indicator_async,
 )
@@ -32,8 +38,7 @@ from agno.os.interfaces.msteams.security import (
     verify_bot_framework_token,
 )
 from agno.os.interfaces.msteams.state import (
-    ActivityDeduplicator,
-    MemberCache,
+    MSTeamsState,
     find_chat_session,
     resolve_entity_id,
     resolve_session_config,
@@ -49,6 +54,7 @@ from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.team.remote import RemoteTeam
 from agno.team.team import Team
 from agno.utils.log import log_debug, log_error, log_warning
+from agno.utils.response import get_paused_content
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
@@ -60,6 +66,7 @@ _NEW_IN_GROUP_MESSAGE = "Starting a new conversation isn't available in group ch
 _UNSUPPORTED_MESSAGE = "Sorry, that message type isn't supported yet."
 _GREETING_MESSAGE = "Hi! How can I help?"
 _UNDELIVERED_MESSAGE = "Sorry, I couldn't deliver my reply. Please ask again."
+_BUSY_MESSAGE = "Still working on an earlier message in this chat. Send yours again when I reply."
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
 _ARCHIVE_FILE_MESSAGE = "I can't read ZIP or other archive files. Please send the files inside instead."
 _SHARED_FILE_MESSAGE = (
@@ -71,6 +78,8 @@ _TOO_LARGE_FILE_MESSAGE = (
 )
 # Skipped files named like an archive get the archive notice: a fresh copy of one fails the same way
 _ARCHIVE_SUFFIXES = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz")
+# How long a personal chat's message waits for the one before it; past this it is not run
+_TURN_WAIT_SECONDS = 3600
 
 # Workflow events whose step name shows as the status while the workflow runs
 _WORKFLOW_STATUS_EVENTS = {
@@ -96,6 +105,20 @@ _DISABLED = "Your account on this AgentOS is disabled. Ask your admin to enable 
 _NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
 # Shown in a group chat or channel when the reason cannot be sent to the sender alone
 _GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
+# A card's Submit is answered with one of these, shown only to the person who clicked
+_NOT_OWNER_MESSAGE = "Only the person who started this request can answer it."
+_ALREADY_SUBMITTED_MESSAGE = "Already submitted."
+_NO_LONGER_WAITING_MESSAGE = "This request is no longer waiting."
+_NO_LONGER_HERE_MESSAGE = "This request can no longer be answered here."
+# Slack's heading for a form with problems, each then listed on its own "* " line
+_FIX_VALUES_MESSAGE = "Please fix the following and submit again:"
+_NOT_RECORDED_MESSAGE = "Could not record your answer. Please try again."
+_CONTINUING_MESSAGE = "Got it, continuing."
+_WAITING_TURN_MESSAGE = "Got it, I'll continue after the current reply."
+# What becomes of a Submit after its answer: a card edit everyone sees, or a reply to the card
+_NO_LONGER_ALLOWED_MESSAGE = "You can no longer answer this request."
+_CHECK_UNAVAILABLE_MESSAGE = "Your access could not be checked. Please try again."
+_CONTINUE_FAILED_MESSAGE = "Could not continue this request."
 
 
 class _Reply:
@@ -163,14 +186,14 @@ def _is_member_event(entity: Union[Agent, Team], event: Any) -> bool:
 
 
 async def _stream_run(
-    entity: Union[Agent, Team], message: str, run_kwargs: dict, stream: MSTeamsStream, typing: _Typing
+    entity: Union[Agent, Team], events: AsyncIterator[Any], stream: MSTeamsStream, typing: _Typing
 ) -> Union[RunOutput, TeamRunOutput, None]:
-    """Stream an agent's or team's reply into `stream`; None when the run failed before its output."""
+    """Stream a run's `events`, with its run output, into `stream`; None when the run failed before its output."""
     final: Optional[Union[RunOutput, TeamRunOutput]] = None
     run_error = None
     # Set once the reply has text: Teams then shows no tool status, so typing covers a running tool
     writing = False
-    async for event in entity.arun(message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs):
+    async for event in events:
         if isinstance(event, (RunOutput, TeamRunOutput)):
             final = event
             continue
@@ -250,6 +273,14 @@ class MSTeamsWebhookResponse(BaseModel):
     status: str = Field(default="ok", description="Processing status")
 
 
+def _invoke_reply(text: Optional[str] = None) -> Response:
+    """An invoke's answer, always HTTP 200: empty, or a message only the clicker sees."""
+    if text is None:
+        return Response(status_code=200)
+    # By alias, as Teams reads it, whatever the installed pydantic's default
+    return JSONResponse(AdaptiveCardActionMessageResponse(value=text).model_dump(by_alias=True, exclude_none=True))
+
+
 def attach_routes(
     router: APIRouter,
     agent: Optional[Union[Agent, RemoteAgent]] = None,
@@ -265,6 +296,8 @@ def attach_routes(
     max_file_size: int = 1_073_741_824,  # 1GB
     authorize_senders: bool = True,
     resolve_user_identity: bool = False,
+    state: Optional[MSTeamsState] = None,
+    hitl_cards: bool = True,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -277,8 +310,11 @@ def attach_routes(
     entity_id = resolve_entity_id(entity, entity_type)
 
     session_config = resolve_session_config(entity, entity_type)
-    deduplicator = ActivityDeduplicator()
-    member_cache = MemberCache()
+    # The interface passes its own state, so routes built again keep the chats' turns and the messages seen
+    if state is None:
+        state = MSTeamsState()
+    deduplicator, member_cache, turns = state.deduplicator, state.member_cache, state.turns
+    claims = state.claims
 
     # The interface passes its own config, which holds the cached bot token;
     # built here only when the router is used directly.
@@ -343,7 +379,13 @@ def attach_routes(
             and activity_id.strip()
             and deduplicator.is_duplicate(conversation_id, activity_id)
         ):
+            # A repeated card click gets the empty answer Teams expects for an invoke
+            if activity.get("type") == "invoke":
+                return Response(status_code=200)
             return MSTeamsWebhookResponse(status="duplicate")
+
+        if activity.get("type") == "invoke":
+            return await _handle_invoke(activity, request.app, background_tasks)
 
         if activity.get("type") != "message":
             log_debug("MSTeams: ignoring non-message activity")
@@ -378,6 +420,20 @@ def attach_routes(
             return
         await _end_with_notice(reply, None, _SESSION_RESET_MESSAGE)
 
+    async def _take_turn(session_scope: str) -> Optional[asyncio.Lock]:
+        """Wait for the personal chat's turn; None when an earlier turn holds it past _TURN_WAIT_SECONDS."""
+        lock = turns.get(session_scope)
+        if lock is None:
+            lock = turns[session_scope] = asyncio.Lock()
+        try:
+            # Acquired in this task, so a wait that times out never leaves the lock held; asyncio.timeout
+            # needs Python 3.11, as the Teams extra does
+            async with asyncio.timeout(_TURN_WAIT_SECONDS):  # type: ignore[attr-defined]
+                await lock.acquire()
+        except TimeoutError:
+            return None
+        return lock
+
     async def _finish_reply(
         reply: _Reply, stream: Optional[MSTeamsStream], response: Any, mention_ids: Dict[str, str]
     ) -> None:
@@ -391,8 +447,36 @@ def attach_routes(
             return
 
         if getattr(response, "is_paused", False):
-            log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
-            await _end_with_notice(reply, stream, _APPROVAL_MESSAGE)
+            # A card is answered by continuing the run, which only a local Agent with a db can do here
+            card = (
+                hitl.pause_card(response, response.session_id)
+                if hitl_cards and isinstance(entity, Agent) and session_config.has_db
+                else None
+            )
+            if card is None:
+                log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
+                await _end_with_notice(reply, stream, _APPROVAL_MESSAGE)
+                return
+            log_debug(f"MSTeams: run paused for a card: run_id={response.run_id}")
+            content = content_to_text(response.content)
+            # A streamed reply already shows the text; core's own paused text is not the run's answer
+            if stream is None and content and content.strip() and content != get_paused_content(response):
+                await reply.send(content, mention_ids=mention_ids)
+            await _end_with_notice(reply, stream, "\n\n".join(hitl.waiting_lines(response)))
+            try:
+                await send_card_async(
+                    reply.service_url,
+                    reply.conversation_id,
+                    card,
+                    config,
+                    reply_to_activity_id=reply.activity_id,
+                    bot_identity=reply.bot_identity,
+                )
+            except Exception as e:
+                log_error(f"MSTeams: card post failed: {format_exception(e)}")
+                if not maybe_delivered(e):
+                    # The stream is closed by now, so the notice is a new message
+                    await _end_with_notice(reply, None, _APPROVAL_MESSAGE)
             return
 
         if show_reasoning and hasattr(response, "reasoning_content") and response.reasoning_content:
@@ -420,6 +504,91 @@ def attach_routes(
                 await reply.send(_UNDELIVERED_MESSAGE, retry=False)
             except Exception as notice_error:
                 log_error(f"MSTeams: delivery notice failed: {format_exception(notice_error)}")
+
+    async def _run_and_reply(
+        reply: _Reply,
+        typing: _Typing,
+        authority: Optional[RunAuthorization],
+        mention_ids: Dict[str, str],
+        start: Callable[[Optional[MSTeamsStream]], Any],
+        *,
+        raise_before_reply: bool = False,
+    ) -> Optional[Any]:
+        """Run the entity through `start` and reply with its answer; None when the run failed and the chat was told."""
+        stream: Optional[MSTeamsStream] = None
+        started = False
+
+        async def first_event_starts(events: AsyncIterator[Any]) -> AsyncIterator[Any]:
+            nonlocal started
+            async for event in events:
+                started = True
+                yield event
+
+        try:
+            # Reasoning goes before the answer, and output hooks and a parser model rewrite it after it has streamed
+            streaming_entity = (
+                entity
+                if streaming
+                and not show_reasoning
+                and not getattr(entity, "post_hooks", None)
+                and not getattr(entity, "parser_model", None)
+                and isinstance(entity, (Agent, Team, Workflow))
+                else None
+            )
+            # Every streamed request names the bot, so a reply without the bot's identity is sent whole
+            if streaming_entity is not None and reply.bot_identity is not None:
+                stream = MSTeamsStream(
+                    reply.service_url,
+                    reply.conversation_id,
+                    config,
+                    reply_to_activity_id=reply.activity_id,
+                    bot_identity=reply.bot_identity,
+                    mention_ids=mention_ids,
+                )
+            # The run, and only the run, carries the sender's authority, as a request with a token would
+            scope = authorization_scope(lambda: authority) if authority is not None else nullcontext()
+            try:
+                with scope:
+                    if streaming_entity is None or stream is None:
+                        response = await start(None)
+                        started = True
+                    elif isinstance(streaming_entity, Workflow):
+                        response = await start(stream)
+                        started = True
+                    else:
+                        response = await _stream_run(
+                            streaming_entity, first_event_starts(start(stream)), stream, typing
+                        )
+            finally:
+                typing.stop()
+            if response is None:
+                # A streamed run that ended on its error event
+                await _end_with_notice(reply, stream, _ERROR_MESSAGE)
+                return None
+
+            await _finish_reply(reply, stream, response, mention_ids)
+            return response
+
+        except Exception as e:
+            if raise_before_reply and not started:
+                # Nothing was sent for the run yet; the caller tells the chat
+                raise
+            log_error(f"MSTeams: error processing activity: {format_exception(e)}")
+            try:
+                if stream is not None and not stream.closed:
+                    await stream.stop(notice=_ERROR_MESSAGE)
+                    return None
+                await reply.send(_ERROR_MESSAGE)
+            except Exception as send_error:
+                log_error(f"MSTeams: error notice failed: {format_exception(send_error)}")
+            return None
+        finally:
+            if stream is not None:
+                try:
+                    await stream.aclose()
+                except Exception as e:
+                    # A failed close changes nothing in the chat, and never hides the run's own error
+                    log_error(f"MSTeams: stream close failed: {format_exception(e)}")
 
     async def _process_activity(activity: dict, app: FastAPI):
         service_url = activity.get("serviceUrl")
@@ -454,8 +623,22 @@ def attach_routes(
         typing = _Typing(
             lambda: typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
         )
-        stream: Optional[MSTeamsStream] = None
+        turn: Optional[asyncio.Lock] = None
         try:
+            parsed = extract_activity_content(activity)
+            answerable = parsed is not None and bool(
+                parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
+            )
+            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
+            # conversation id carries its root message, so each thread has its own
+            session_scope = f"msteams:{entity_id}:{conversation_id}"
+            waited_too_long = False
+            if personal and answerable:
+                # In line before the first await, so replies keep the order the messages arrived in, even when a
+                # later message's sender check ends first; a message sent after /new then runs in the new session
+                turn = await _take_turn(session_scope)
+                waited_too_long = turn is None
+
             authority: Optional[RunAuthorization] = None
             if check_senders:
                 # Before any other reply or typing: a refused sender sees only the reason
@@ -466,17 +649,16 @@ def attach_routes(
                     return
                 user_id, authority = checked
 
-            parsed = extract_activity_content(activity)
+            if waited_too_long:
+                log_warning("MSTeams: message not run: an earlier one in the chat is still running")
+                await _end_with_notice(reply, None, _BUSY_MESSAGE)
+                return
             if parsed is None:
                 await _end_with_notice(reply, None, _UNSUPPORTED_MESSAGE)
                 return
-            if not (parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment):
+            if not answerable:
                 await _end_with_notice(reply, None, _GREETING_MESSAGE)
                 return
-
-            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
-            # conversation id carries its root message, so each thread has its own
-            session_scope = f"msteams:{entity_id}:{conversation_id}"
             if parsed.text.lower() == "/new":
                 if personal:
                     await _start_new_conversation(reply, session_scope, user_id)
@@ -487,13 +669,18 @@ def attach_routes(
                 return
 
             log_debug("MSTeams: processing message")
-            # Typing shows only while a run writes the reply: an instant reply would be followed by it
+            session_id = session_scope
+            if personal:
+                try:
+                    session_id = await find_chat_session(session_config, entity_id, user_id, session_scope)
+                except Exception as e:
+                    # Never the base session instead: after /new it holds the history the sender cleared
+                    log_warning(f"MSTeams: session lookup failed: {format_exception(e)}")
+                    await _end_with_notice(reply, None, _ERROR_MESSAGE)
+                    return
+            # Typing shows only while a run writes the reply, so not before the lookup: an instant reply, such as a
+            # failed lookup's notice, would be followed by it
             typing.start()
-            session_id = (
-                await find_chat_session(session_config, entity_id, user_id, session_scope)
-                if personal
-                else session_scope
-            )
 
             shared_files: List[str] = []
             if not personal and (parsed.file_attachments or parsed.has_html_attachment):
@@ -538,59 +725,219 @@ def attach_routes(
                 **media_kwargs,
             }
 
-            # Reasoning goes before the answer, and output hooks and a parser model rewrite it after it has streamed
-            streaming_entity = (
-                entity
-                if streaming
-                and not show_reasoning
-                and not getattr(entity, "post_hooks", None)
-                and not getattr(entity, "parser_model", None)
-                and isinstance(entity, (Agent, Team, Workflow))
-                else None
-            )
-            # Every streamed request names the bot, so a reply without the bot's identity is sent whole
-            if streaming_entity is not None and bot_identity is not None:
-                stream = MSTeamsStream(
-                    service_url,
-                    conversation_id,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                    mention_ids=parsed.mention_ids,
+            def start(stream: Optional[MSTeamsStream]) -> Any:
+                if stream is None:
+                    return entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                if isinstance(entity, Workflow):
+                    return _stream_workflow(entity, message, run_kwargs, stream, typing)
+                # A stream is opened only for a local Agent, Team or Workflow
+                return entity.arun(  # type: ignore[union-attr, call-overload]
+                    message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
                 )
-            # The run, and only the run, carries the sender's authority, as a request with a token would
-            scope = authorization_scope(lambda: authority) if authority is not None else nullcontext()
-            try:
-                with scope:
-                    if streaming_entity is None or stream is None:
-                        response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
-                    elif isinstance(streaming_entity, Workflow):
-                        response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
-                    else:
-                        response = await _stream_run(streaming_entity, message, run_kwargs, stream, typing)
-            finally:
-                typing.stop()
-            if response is None:
-                # A streamed run that ended on its error event
-                await _end_with_notice(reply, stream, _ERROR_MESSAGE)
-                return
 
-            await _finish_reply(reply, stream, response, parsed.mention_ids)
+            await _run_and_reply(reply, typing, authority, parsed.mention_ids, start)
 
         except Exception as e:
             log_error(f"MSTeams: error processing activity: {format_exception(e)}")
             try:
-                if stream is not None and not stream.closed:
-                    await stream.stop(notice=_ERROR_MESSAGE)
-                    return
                 await reply.send(_ERROR_MESSAGE)
             except Exception as send_error:
                 log_error(f"MSTeams: error notice failed: {format_exception(send_error)}")
         finally:
             # Every way out stops the typing indicator, including a reply that failed before its run started
             typing.stop()
-            if stream is not None:
-                await stream.aclose()
+            if turn is not None:
+                turn.release()
+
+    async def _waiting_run(submit: hitl.SubmitData) -> Optional[RunOutput]:
+        """The stored run a Submit answers, while it is still paused on the card's requirements; else None."""
+        # Without the user, as Slack reads it: the owner is checked against the stored run; only a local Agent's mount
+        # gets this far
+        run = await cast(Agent, entity).aget_run_output(run_id=submit.run_id, session_id=submit.session_id)
+        if run is None or run.status != RunStatus.paused:
+            return None
+        return run if [r.id for r in run.active_requirements] == submit.requirement_ids else None
+
+    async def _handle_invoke(activity: dict, app: FastAPI, background_tasks: BackgroundTasks) -> Response:
+        """Answer a card's Submit inside its request; an accepted one continues the run after the answer."""
+        try:
+            service_url = activity.get("serviceUrl")
+            conversation = activity.get("conversation")
+            conversation = conversation if isinstance(conversation, dict) else {}
+            conversation_id = conversation.get("id")
+            conversation_type = conversation.get("conversationType")
+            sender = activity.get("from")
+            sender = sender if isinstance(sender, dict) else {}
+            clicker = sender.get("aadObjectId") or sender.get("id")
+            if (
+                not isinstance(service_url, str)
+                or not service_url
+                or not isinstance(conversation_id, str)
+                or not conversation_id
+                or not isinstance(clicker, str)
+                or not clicker
+            ):
+                log_warning("MSTeams: invoke missing serviceUrl / conversation.id / from.id, skipping")
+                return _invoke_reply()
+            submit = hitl.parse_submit(activity)
+            if submit is None:
+                log_debug("MSTeams: ignoring invoke")
+                return _invoke_reply()
+
+            # In this order, the first that fails deciding the answer; only the card's values are trusted
+            if not (hitl_cards and isinstance(entity, Agent) and session_config.has_db):
+                return _invoke_reply(_NO_LONGER_HERE_MESSAGE)
+            principal: str = clicker
+            authority: Optional[RunAuthorization] = None
+            if check_senders:
+                checked = await _authorize_sender(app, sender, service_url, conversation_id)
+                if not isinstance(checked, tuple):
+                    # Silence for a skipped sender, else the reason
+                    return _invoke_reply(checked)
+                principal, authority = checked
+            scope = f"msteams:{entity_id}:{conversation_id}"
+            if submit.session_id != scope and not submit.session_id.startswith(scope + ":"):
+                return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+            run = await cast(Agent, entity).aget_run_output(run_id=submit.run_id, session_id=submit.session_id)
+            if run is None or run.status != RunStatus.paused:
+                return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+            if run.user_id != principal:
+                return _invoke_reply(_NOT_OWNER_MESSAGE)
+            if [r.id for r in run.active_requirements] != submit.requirement_ids:
+                return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+            answers, problems = hitl.collect_answers(run.active_requirements, submit.values)
+            if answers is None:
+                return _invoke_reply("\n".join([_FIX_VALUES_MESSAGE, *(f"* {problem}" for problem in problems)]))
+            if submit.run_id in claims:
+                return _invoke_reply(_ALREADY_SUBMITTED_MESSAGE)
+
+            claims.add(submit.run_id)
+            handed_off = False
+            try:
+                # Another Submit may have continued the run while this one was checked
+                waiting = await _waiting_run(submit)
+                if waiting is None:
+                    return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+                personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
+                turn = turns.get(scope)
+                text = _WAITING_TURN_MESSAGE if personal and turn is not None and turn.locked() else _CONTINUING_MESSAGE
+                response = _invoke_reply(text)
+                background_tasks.add_task(_continue_after_submit, app, activity, submit, answers, principal, authority)
+                handed_off = True
+                log_debug(f"MSTeams: card submitted: run_id={plain_code(submit.run_id)}")
+                return response
+            finally:
+                if not handed_off:
+                    claims.discard(submit.run_id)
+        except Exception as e:
+            log_error(f"MSTeams: card submit failed: {format_exception(e)}")
+            return _invoke_reply(_NOT_RECORDED_MESSAGE)
+
+    async def _continue_after_submit(
+        app: FastAPI,
+        activity: dict,
+        submit: hitl.SubmitData,
+        answers: hitl.Answers,
+        principal: str,
+        authority: Optional[RunAuthorization],
+    ) -> None:
+        """Continue the run after an accepted Submit, as a reply to the card; owns the run's claim from the hand-off."""
+        turn: Optional[asyncio.Lock] = None
+        typing: Optional[_Typing] = None
+        # Opened before the first await, so every way out releases the claim, a cancelled wait for the turn too
+        try:
+            service_url = activity["serviceUrl"]
+            conversation = activity["conversation"]
+            conversation_id = conversation["id"]
+            conversation_type = conversation.get("conversationType")
+            sender = activity["from"]
+            recipient = activity.get("recipient")
+            bot_identity: Optional[dict] = recipient if isinstance(recipient, dict) else None
+            # The continued reply, its typing and the card's edits all go to the card
+            reply = _Reply(service_url, conversation_id, config, submit.card_id, bot_identity)
+            typing = _Typing(
+                lambda: typing_indicator_async(
+                    service_url, conversation_id, config, submit.card_id, bot_identity=bot_identity
+                )
+            )
+
+            async def edit(card: Any) -> None:
+                await edit_card_async(
+                    service_url, conversation_id, submit.card_id, card, config, bot_identity=bot_identity
+                )
+
+            personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
+            if personal:
+                # In line with the chat's messages; the card is edited only once the turn is taken
+                turn = await _take_turn(f"msteams:{entity_id}:{conversation_id}")
+                if turn is None:
+                    log_warning(
+                        f"MSTeams: card submit not run: the chat is still busy: run_id={plain_code(submit.run_id)}"
+                    )
+                    await _end_with_notice(reply, None, _BUSY_MESSAGE)
+                    return
+                if check_senders:
+                    # Checked again with the settings in effect now: access can change during the wait
+                    try:
+                        checked = await _authorize_sender(app, sender, service_url, conversation_id)
+                    except Exception as e:
+                        log_warning(f"MSTeams: sender check failed: {format_exception(e)}")
+                        checked = _ROSTER_UNAVAILABLE
+                    if checked in (_ROSTER_UNAVAILABLE, _DIRECTORY_UNAVAILABLE):
+                        # Not a refusal: nothing ran, and the card is still a form to submit again
+                        await _end_with_notice(reply, None, _CHECK_UNAVAILABLE_MESSAGE)
+                        return
+                    if not isinstance(checked, tuple) or checked[0] != principal:
+                        await edit(hitl.note_card(_NO_LONGER_ALLOWED_MESSAGE))
+                        return
+                    authority = checked[1]
+
+            # Until the run's first result nothing is in the chat for it, so a failure shows on the card
+            try:
+                current = await _waiting_run(submit)
+                if current is None:
+                    await edit(hitl.note_card(_NO_LONGER_WAITING_MESSAGE))
+                    return
+                name = sender.get("name")
+                answered_by = name if isinstance(name, str) and name.strip() else None
+                await edit(hitl.result_card(current.active_requirements, answers, answered_by))
+                # The run's own copy: a cached session hands out the stored requirements themselves
+                requirements = deepcopy(current.active_requirements)
+                hitl.apply_answers(requirements, answers)
+                owner = current.user_id
+
+                def start(stream: Optional[MSTeamsStream]) -> Any:
+                    # Built here, key by key; nothing from the Submit but its checked answers reaches the run
+                    return cast(Agent, entity).acontinue_run(  # type: ignore[call-overload]
+                        run_id=submit.run_id,
+                        requirements=requirements,
+                        session_id=submit.session_id,
+                        user_id=owner,
+                        stream=stream is not None,
+                        stream_events=True,
+                        yield_run_output=True,
+                    )
+
+                typing.start()
+                await _run_and_reply(reply, typing, authority, {}, start, raise_before_reply=True)
+            except Exception as e:
+                log_error(
+                    f"MSTeams: card submit could not continue: run_id={plain_code(submit.run_id)}, "
+                    f"{format_exception(e)}"
+                )
+                await edit(hitl.note_card(_CONTINUE_FAILED_MESSAGE))
+                try:
+                    await reply.send(_ERROR_MESSAGE)
+                except Exception as send_error:
+                    log_error(f"MSTeams: error notice failed: {format_exception(send_error)}")
+        except Exception as e:
+            log_error(f"MSTeams: card submit failed: {format_exception(e)}")
+        finally:
+            if typing is not None:
+                typing.stop()
+            claims.discard(submit.run_id)
+            if turn is not None:
+                turn.release()
 
     async def _authorize_sender(
         app: FastAPI, sender: dict, service_url: str, conversation_id: str
@@ -650,9 +997,9 @@ def attach_routes(
         return principal, authority
 
     async def _refuse(reply: _Reply, reason: str, personal: bool, sender: dict) -> None:
-        """Tell a sender who is not run why; in a group chat or channel only they see the reason."""
+        """Tell a sender who is not run why, once; in a group chat or channel only they see the reason."""
         if personal:
-            await reply.send(reason)
+            await _end_with_notice(reply, None, reason)
             return
         try:
             # As with Slack's ephemeral messages: the others in the conversation do not see it
@@ -660,6 +1007,9 @@ def attach_routes(
             return
         except Exception as e:
             log_warning(f"MSTeams: private refusal failed: {format_exception(e)}")
+            if maybe_delivered(e):
+                # The sender may have the reason already, and a public one would tell the others they were refused
+                return
         await reply.send(_GENERIC_REFUSAL)
 
     return router

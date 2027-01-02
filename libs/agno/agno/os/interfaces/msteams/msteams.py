@@ -6,6 +6,7 @@ from agno.agent import Agent, RemoteAgent
 from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import MSTeamsConfig
 from agno.os.interfaces.msteams.router import attach_routes
+from agno.os.interfaces.msteams.state import MSTeamsState
 from agno.team import RemoteTeam, Team
 from agno.workflow import RemoteWorkflow, Workflow
 
@@ -36,6 +37,7 @@ class MSTeams(BaseInterface):
         max_file_size: int = 1_073_741_824,  # 1GB
         authorize_senders: bool = True,
         resolve_user_identity: bool = False,
+        hitl_cards: bool = True,
     ):
         """
         Initialize the Microsoft Teams interface.
@@ -55,6 +57,7 @@ class MSTeams(BaseInterface):
             max_file_size: Largest attached file downloaded, in bytes
             authorize_senders: Run each message as its sender's own user, checked against the user directory and roles
             resolve_user_identity: Use the sender's Microsoft sign-in name (UPN) as the run's user_id
+            hitl_cards: Show paused runs as a card the requester answers in Teams
         """
         self.agent = agent
         self.team = team
@@ -70,9 +73,12 @@ class MSTeams(BaseInterface):
         self.max_file_size = max_file_size
         self.authorize_senders = authorize_senders
         self.resolve_user_identity = resolve_user_identity
+        self.hitl_cards = hitl_cards
         # Built once and shared with the router: the cached bot access token
         # lives on it, so a per-call config would re-authenticate every time.
         self._config: Optional[MSTeamsConfig] = None
+        # Kept here, so routes built again (an AgentOS resync) keep the chats' turns and the messages seen
+        self._state = MSTeamsState()
 
         if not (self.agent or self.team or self.workflow):
             raise ValueError("MSTeams requires an agent, team, or workflow")
@@ -101,6 +107,8 @@ class MSTeams(BaseInterface):
             max_file_size=self.max_file_size,
             authorize_senders=self.authorize_senders,
             resolve_user_identity=self.resolve_user_identity,
+            state=self._state,
+            hitl_cards=self.hitl_cards,
         )
 
         return self.router

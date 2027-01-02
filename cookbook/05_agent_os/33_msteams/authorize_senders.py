@@ -20,8 +20,9 @@ Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md.
 To manage users and roles from os.agno.com, set JWT_VERIFICATION_KEY to the
 public key shown there.
 Run: python cookbook/05_agent_os/33_msteams/authorize_senders.py
-Try: Message the bot in a personal chat, or @mention it in a channel, then remove
-your role or disable your user and message it again.
+Try: Message the bot in a personal chat, or @mention it in a channel, then
+disable your user and message it again. Removing your role is not enough here:
+a user with no role runs under the default role, "member".
 """
 
 import os
