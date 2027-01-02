@@ -409,7 +409,7 @@ class PageSource:
                         if base_path and (relative == base_path or relative.startswith(base_path + "/")):
                             relative = relative[len(base_path) :] or "/"
                         target = self.base + relative
-                    if relative.startswith("/_snippets/") or relative.endswith("/llms-full.txt"):
+                    if "/_snippets/" in relative or relative.endswith("/llms-full.txt"):
                         continue
                     path = page_path(relative)
                     if len(entry.title) > 512:

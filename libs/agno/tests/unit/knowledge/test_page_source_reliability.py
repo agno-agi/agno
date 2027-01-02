@@ -374,12 +374,15 @@ def test_redirected_indexes_resolve_relative_links_at_final_url(monkeypatch, ind
         if request.url.path == "/docs/api/llms.txt":
             return httpx.Response(302, headers={"location": "/v2/llms.txt"})
         if request.url.path == "/v2/llms.txt":
-            return httpx.Response(200, text="- [Tools](tools.md)\n- [Home](/home.md)")
+            return httpx.Response(
+                200,
+                text="- [Tools](tools.md)\n- [Home](/home.md)\n- [Note](_snippets/note.md)\n- [Snippets](snippets.md)",
+            )
         return httpx.Response(404)
 
     source, _ = _source_with(monkeypatch, handle)
     source.index_only = index_only
-    assert set(source.discover()) == {"/docs/guide.md", "/v2/tools.md", "/home.md"}
+    assert set(source.discover()) == {"/docs/guide.md", "/v2/tools.md", "/home.md", "/v2/snippets.md"}
     assert source.complete and source.url == "https://docs.example.com/llms.txt"
     assert seen == ["/llms.txt", "/docs/llms.txt", "/docs/api/llms.txt", "/v2/llms.txt"]
 

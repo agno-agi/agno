@@ -3199,7 +3199,7 @@ def test_redirected_docs_index_preserves_published_section(engine, monkeypatch):
 
     db = PostgresDb(db_engine=engine, db_schema="docs_" + uuid4().hex[:10])
     docs = DocsKnowledge(db=db, url="https://docs.example.org", embedder=RecordingEmbedder())
-    index = "- [Home](/home.md)\n- [Pricing](/pricing.md)\n- [SDK](_llms/sdk.md)"
+    index = "- [Home](/home.md)\n- [Pricing](/pricing.md)\n- [SDK](_llms/sdk.md)\n- [Note](_snippets/note.md)"
     section = "- [Setup](/setup.md)\n- [Usage](/usage.md)"
     site = {"/llms.txt": index, "/_llms/sdk.md": section}
     seen = []
@@ -3220,7 +3220,7 @@ def test_redirected_docs_index_preserves_published_section(engine, monkeypatch):
     monkeypatch.setattr(PageSource, "_request_url", lambda self, url, parts: url)
     assert docs.refresh().updated == 4
     before = docs.inspect_page_source()
-    site = {"/docs/llms.txt": index, "/docs/_llms/sdk.md": section}
+    site = {"/docs/llms.txt": index, "/docs/_llms/sdk.md": section, "/docs/_snippets/note.md": "# Fragment"}
     seen.clear()
 
     preview = docs.preview_refresh()
@@ -3229,6 +3229,7 @@ def test_redirected_docs_index_preserves_published_section(engine, monkeypatch):
     assert preview.new == preview.potentially_removed == 0
     report = docs.refresh(validate_discovery=_validate_discovery)
     assert report.status == "unchanged" and report.deleted == 0
+    assert "/docs/_snippets/note.md" not in seen
     assert docs.inspect_page_source() == before
 
     # Even at the count guard's cutoff, a missing section must prevent pruning.
