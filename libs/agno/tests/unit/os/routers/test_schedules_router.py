@@ -589,6 +589,17 @@ class TestScheduleRunScope:
         assert _client(["schedules:write"]).post("/schedules", json=unknown).status_code == 403
         assert _client(["schedules:write"]).post("/schedules", json=body).status_code == 403
 
+    def test_saved_suite_checks_permissions_on_the_payload_target(self, scoped_client, mock_db):
+        body = {**self._body("/saved-eval-suites/s1/runs?db_id=qa"), "payload": {"team_id": "t1", "revision": 1}}
+        scopes = ["schedules:write", "evals:read", "evals:write", "teams:t1:run"]
+        client = scoped_client(scopes)
+        assert client.post("/schedules", json=body).status_code == 201
+        mock_db.get_schedule = MagicMock(return_value=_make_schedule_dict(**body))
+        assert client.patch("/schedules/sched-1", json={"payload": {"team_id": "t2", "revision": 1}}).status_code == 403
+        for missing in scopes[1:]:
+            caller = scoped_client([s for s in scopes if s != missing])
+            assert caller.post("/schedules", json=body).status_code == 403
+
     def test_repointing_endpoint_rechecks_scope(self, scoped_client, mock_db):
         mock_db.get_schedule = MagicMock(return_value=_make_schedule_dict())
         resp = scoped_client(["schedules:write"]).patch("/schedules/sched-1", json={"endpoint": "/teams/t1/runs"})

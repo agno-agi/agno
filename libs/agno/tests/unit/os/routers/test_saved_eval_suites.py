@@ -226,6 +226,7 @@ async def test_sdk_lifecycle(tmp_path, sync):
                 assert page.data[0].id == suite.id and "cases" not in page.data[0].model_dump()
                 run = await call("run_saved_eval_suite", suite.id, **TARGET, case_name="follow-up")
                 assert run.eval_input["suite_revision"] == 1
+                assert run.eval_input["case_name"] == "follow-up"
                 assert [case["name"] for case in run.eval_data["cases"]] == ["lookup", "follow-up"]
                 assert run.eval_data["sampled"] and run.eval_data["manifest"]["filtered"] == ["control"]
                 suite.name = "New name"
@@ -300,6 +301,7 @@ def test_saved_selection_includes_prior_turns_and_filters_other_cases(client):
     cases = run["eval_data"]["cases"]
     assert [case["name"] for case in cases] == ["lookup", "follow-up"]
     assert cases[0]["session_id"] == cases[1]["session_id"]
+    assert run["eval_input"]["tag"] == "smoke"
     assert len(run["eval_input"]["suite_definition"]["cases"]) == 4
     diff = compare_saved(run["eval_data"], full["eval_data"])
     assert diff.summary.sampled and diff.summary.counts == {"unchanged": 2}
@@ -338,7 +340,8 @@ async def test_in_memory_sqlite_keeps_suite_on_event_loop():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("durable", [False, True])
-async def test_background_run_keeps_accepted_revision_after_delete(tmp_path, durable):
+@pytest.mark.parametrize("selection", [None, "follow-up"])
+async def test_background_run_keeps_accepted_revision_after_delete(tmp_path, durable, selection):
     db = SqliteDb(db_file=str(tmp_path / "background.db"))
     agent = Agent(id="assistant", db=db, telemetry=False)
     server = AgentOS(db=db, agents=[agent], telemetry=False)
@@ -363,13 +366,13 @@ async def test_background_run_keeps_accepted_revision_after_delete(tmp_path, dur
         with patch("agno.client.os.get_default_async_client", return_value=http), patch.object(Agent, "arun", answer):
             saved = await client.create_saved_eval_suite(SavedEvalSuiteDefinition.model_validate(DEFINITION))
             run = await client.run_saved_eval_suite(
-                saved.id, **TARGET, background=True, headers={"Idempotency-Key": "first"}
+                saved.id, **TARGET, case_name=selection, background=True, headers={"Idempotency-Key": "first"}
             )
             assert run.eval_data["summary"]["status"] == "RUNNING"
             assert all("session_id" not in c for c in run.eval_input["cases"])
             if durable:
                 retry = await client.run_saved_eval_suite(
-                    saved.id, **TARGET, background=True, headers={"Idempotency-Key": "first"}
+                    saved.id, **TARGET, case_name=selection, background=True, headers={"Idempotency-Key": "first"}
                 )
                 assert retry.id == run.id
             await client.delete_saved_eval_suite(saved.id, expected_revision=1)
@@ -382,8 +385,12 @@ async def test_background_run_keeps_accepted_revision_after_delete(tmp_path, dur
                 if result.eval_data["summary"]["status"] != "RUNNING":
                     break
                 await asyncio.sleep(0.01)
-            assert result.eval_data["summary"]["status"] == "FAIL"
+            assert result.eval_data["summary"]["status"] == ("PASS" if selection else "FAIL")
+            assert result.eval_input["case_name"] == selection
             assert result.eval_input == run.eval_input
             assert result.eval_data["manifest"] == run.eval_data["manifest"]
             assert result.eval_data["manifest"]["suite_revision"] == 1
-            assert len(sessions) == 3 and sessions[0] == sessions[1] != sessions[2]
+            assert len(sessions) == (2 if selection else 3)
+            assert sessions[0] == sessions[1]
+            if not selection:
+                assert sessions[2] != sessions[1]

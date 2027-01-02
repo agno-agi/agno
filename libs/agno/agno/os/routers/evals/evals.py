@@ -1452,8 +1452,9 @@ def attach_routes(
             request,
             db,
             eval_suite,
-            tag=eval_suite_input.tag,
-            name=eval_suite_input.case_name,
+            # Saved selection already includes earlier conversation turns. Filtering again would drop them.
+            tag=None if eval_suite_input._saved_definition else eval_suite_input.tag,
+            name=None if eval_suite_input._saved_definition else eval_suite_input.case_name,
             timeout=eval_suite_input.default_timeout,
             # A run's dependencies are never stored, as on the run routes, so they stay out of the saved
             # eval_input that GET /eval-runs returns to every evals:read caller.

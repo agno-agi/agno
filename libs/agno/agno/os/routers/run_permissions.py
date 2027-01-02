@@ -1,12 +1,12 @@
 """Shared async permission checks for scheduled and accepted run targets."""
 
 import posixpath
-from typing import Literal, Optional, Tuple, cast
+from typing import Any, Dict, Literal, Optional, Tuple, cast
 from urllib.parse import unquote, urlsplit
 
 from fastapi import HTTPException, Request
 
-from agno.db.schemas.scheduler import EVAL_SUITE_RUN_ENDPOINT_RE, RUN_ENDPOINT_RE
+from agno.db.schemas.scheduler import EVAL_SUITE_RUN_ENDPOINT_RE, RUN_ENDPOINT_RE, SAVED_EVAL_SUITE_RUN_ENDPOINT_RE
 from agno.os.scopes import AgentOSScope, has_required_scopes
 from agno.registry._reserved import RESERVED_MEMBER_IDS
 
@@ -27,7 +27,12 @@ def _eval_suite_run_target(request: Request, suite_id: str) -> Optional[Tuple[st
 
 
 async def _require_endpoint_permission(
-    request: Request, endpoint: str, method: str, *, action: Literal["schedule", "accept"] = "schedule"
+    request: Request,
+    endpoint: str,
+    method: str,
+    *,
+    action: Literal["schedule", "accept"] = "schedule",
+    payload: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Require the caller's run permission before scheduling or accepting work."""
     from agno.os.auth import (
@@ -58,9 +63,15 @@ async def _require_endpoint_permission(
     match = RUN_ENDPOINT_RE.match(path) if method.upper() == "POST" else None
     # A suite endpoint is matched with its query, which may carry only the run route's own parameters
     suite_match = EVAL_SUITE_RUN_ENDPOINT_RE.match(endpoint) if method.upper() == "POST" and match is None else None
+    saved_suite = (
+        action == "schedule"
+        and method.upper() == "POST"
+        and SAVED_EVAL_SUITE_RUN_ENDPOINT_RE.match(endpoint) is not None
+        and SAVED_EVAL_SUITE_RUN_ENDPOINT_RE.match(path) is not None
+    )
     scopes_decide = caller_scopes_are_authoritative(request)
 
-    if match is None and suite_match is None:
+    if match is None and suite_match is None and not saved_suite:
         if not scopes_decide:
             # A non-run target is admin-only; a managed/ReBAC plane exposes no generic
             # "is admin" question to pose here, so fail closed.
@@ -90,18 +101,32 @@ async def _require_endpoint_permission(
 
     from agno.os.auth import _authorization_context, _provider_for
 
-    if suite_match is not None:
-        # The suite route also needs evals:write, asked the way its own route gate asks it; then an unknown
-        # suite answers 404, as the run route answers it.
-        if not (scopes_decide and has_required_scopes(list(caller_scopes), ["evals:write"], admin_scope=admin_scope)):
+    if suite_match is not None or saved_suite:
+        required = ["evals:read", "evals:write"] if saved_suite else ["evals:write"]
+        if not (scopes_decide and has_required_scopes(list(caller_scopes), required, admin_scope=admin_scope)):
             if scopes_decide and not planes_beside_token_scopes(request):
-                raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(["evals:write"]))
+                raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(required))
             evals_ctx = _authorization_context(request, resource_type=None, resource_id=None, action="write")
             evals_ctx.scopes = scopes_left_for_the_provider(request, caller_scopes)
             evals_ctx.roles = evals_ctx.roles or getattr(request.state, "roles", None)
             evals_ctx.admin_scope = admin_scope
-            if not await _provider_for(request).aauthorize_route(evals_ctx, ["evals:write"]):
-                raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(["evals:write"]))
+            if not await _provider_for(request).aauthorize_route(evals_ctx, required):
+                raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(required))
+
+    if saved_suite:
+        from pydantic import ValidationError
+
+        from agno.os.routers.evals.schemas import SavedEvalSuiteRunInput
+        from agno.run.authorization import public_payload
+
+        # Re-arming and triggering use the stored body, which also carries the owner's authority.
+        try:
+            target = SavedEvalSuiteRunInput.model_validate(public_payload(payload))
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid saved eval suite run payload") from exc
+        resource_type = "agents" if target.agent_id else "teams"
+        resource_id = cast(str, target.agent_id or target.team_id)
+    elif suite_match is not None:
         suite_target = _eval_suite_run_target(request, suite_match.group(1))
         if suite_target is None:
             raise HTTPException(status_code=404, detail=f"Eval suite with id '{suite_match.group(1)}' not found")
