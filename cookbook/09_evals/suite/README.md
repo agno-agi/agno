@@ -101,13 +101,15 @@ turns share history when they use the same target instance, user and explicit
 `session_id`. To seed history, accept `session_id` in your setup hook. Repeated
 runs supply the fresh ID even when the parameter has a default. A single
 run preserves the default. Stored history for a pinned ID is never loaded by
-a repeated run. The CLI names the affected cases before the first round, and
-the aggregate marks each one with `session_remapped`. Use a case setup hook
-to seed that session. A suite-wide setup hook has no case session ID. Use
-`result.session_id` for cleanup as in [suite_session.py](suite_session.py).
+a repeated run. The CLI warns once for each pinned conversation whose first
+selected turn lacks a setup hook accepting `session_id`. The aggregate marks
+each remapped case with `session_remapped`. A suite-wide setup hook has no
+case session ID. Use `result.session_id` for cleanup as in
+[suite_session.py](suite_session.py).
 Case setup runs on every attempt. Teardown runs whenever setup completed,
 including after timeouts. A CLI setup hook runs once per round. External
 state and tools can still have side effects. Use fixtures or mocks as needed.
+The CLI shows the completed case count within each round, including searches.
 
 ### Read the report
 
@@ -130,20 +132,23 @@ for unnamed searches. They compare per-case rates across two repeated reports,
 even when the repetition counts differ. The summary delta is the mean change
 across comparable cases. Pass counts require every round to pass. Errors,
 skips, changed questions, changed checks and changed retrieval labels are
-excluded. Changes to session state or an earlier turn also exclude affected
-follow-ups. If an earlier turn errored or was skipped, the comparison skips
-dependent follow-ups and preserves their individual results. A completed
+excluded. Adding or removing a case setup hook changes the comparison for
+that turn and its follow-ups, as does a change to session state. If an earlier
+turn errored or was skipped, the comparison skips dependent follow-ups and
+preserves their individual results. A completed
 turn that failed a check still contributes history. Rate changes describe
 the observed samples and can be noisy when there are few repetitions.
 
 Search comparisons require the same identifier field and deduplication
 setting. A callable `match_on` cannot be verified from a saved report and
-is excluded from paired results. For custom scorers, provide a stable
-`digest()` or use a dataclass
-with JSON-serializable settings. Cases with unverifiable settings are excluded.
-Use a new case name when external fixtures or values captured by a callback
-change. Compare two single runs as before, or select an individual run from
-`runs` in Python.
+is excluded from paired results. This also applies to callable dependencies
+and tool mocks. The comparison labels these pairs `skipped` and explains
+why in the terminal and in the affected side’s `exclusion_reason` in JSON.
+For custom scorers, provide a stable `digest()` or use a dataclass with
+JSON-serializable settings. Use a new case name when you change an existing
+setup hook’s behavior, an external fixture or a value captured by a callback.
+Compare two single runs as before, or select an individual run from `runs`
+in Python.
 
 Search records the validation corpus revision when available. Use
 `metadata={"corpus_revision": revision}` on `SearchEval` to identify the index

@@ -508,7 +508,8 @@ def test_repeat_does_not_change_standalone_listing_or_single_comparison_json(tmp
         return json.loads(path.read_text())
 
     assert listing(1) == listing(3) and not reader.calls
-    assert "pass_rate" not in ev.run().compare(ev.run()).model_dump()["cases"][0]["candidate"]
+    evidence = ev.run().compare(ev.run()).model_dump()["cases"][0]["candidate"]
+    assert "pass_rate" not in evidence and "exclusion_reason" not in evidence
 
 
 def test_offline_comparisons_reject_inconsistent_rates_and_outcomes():
@@ -550,7 +551,7 @@ def test_opaque_checks_exclude_followups_from_comparable_cases():
     )
     baseline = ev.run(repeat=2)
     assert baseline.status == "PASS"
-    assert ev.run(repeat=2).compare(baseline).summary.counts == {"changed": 2}
+    assert ev.run(repeat=2).compare(baseline).summary.counts == {"skipped": 2}
 
 
 def test_later_cancellation_marks_earlier_reports_incomplete():
@@ -663,3 +664,67 @@ def test_repeated_cli_announces_progress_and_fresh_sessions_before_setup(tmp_pat
     report = json.loads(path.read_text())["evaluations"]["docs"]
     assert report["aggregate"]["cases"][0]["session_remapped"]
     assert "booking-1" not in json.dumps(report)
+
+
+def test_setup_presence_excludes_changed_history_but_keeps_control():
+    def run(setup, answer):
+        ev = suite(
+            Reader([answer, answer, "yes"] * 2),
+            Case("start", "hello", session_id="s", setup=setup),
+            Case("next", "what is my name?", session_id="s"),
+            Case("control", "other"),
+        )
+        return json.loads(json.dumps(ev.run(repeat=2).to_dict()))
+
+    base = run(None, "no")
+    seeded = run(lambda session_id: None, "yes")
+    for before, after in ((base, seeded), (seeded, base)):
+        result = compare_saved(after, before)
+        assert result.summary.counts == {"changed": 2, "unchanged": 1}
+        assert result.summary.pass_rate_delta == 0
+    assert compare_saved(run(lambda session_id: None, "yes"), seeded).summary.comparable == 3
+
+
+@pytest.mark.parametrize("setting", ["dependencies", "mock_tools", "match_on"])
+def test_unverifiable_comparison_explains_exclusion_offline(setting, tmp_path, capsys):
+    if setting == "match_on":
+        ev = SearchEval(cases=[SearchCase("q", 1)], search=lambda q: [{"id": 1}], match_on=lambda hit: hit["id"])
+    else:
+        ev = suite(Reader(["yes"] * 4), Case("q", "q", **{setting: {"lookup": lambda: "yes"}}))
+    paths = [tmp_path / f"{i}.json" for i in range(2)]
+    for path in paths:
+        path.write_text(json.dumps(ev.run(repeat=2).to_dict()))
+    output = tmp_path / "diff.json"
+    assert cli(ev, argv=["--compare", *map(str, paths), "--json-output", str(output)]) == 0
+    result = json.loads(output.read_text())
+    assert result["summary"]["counts"] == {"skipped": 1}
+    assert result["summary"]["comparable"] == 0
+    assert setting in result["cases"][0]["candidate"]["exclusion_reason"]
+    assert setting in capsys.readouterr().out
+
+
+def test_fresh_session_notice_only_names_unseeded_conversation_starts(capsys):
+    ev = suite(
+        Reader(["yes"] * 8),
+        Case("seeded", "hello", session_id="s", setup=lambda *, session_id=None: None),
+        Case("followup", "next", session_id="s"),
+        Case("unseeded", "hello", session_id="s", user_id="another", setup=lambda: None),
+        Case("later", "next", session_id="s", user_id="another"),
+    )
+    assert cli(ev, argv=["--repeat", "2"]) == 0
+    notice = capsys.readouterr().out.split("Round 1/2")[0]
+    assert "for unseeded." in notice and "followup" not in notice and "later" not in notice
+
+
+def test_cli_shows_case_progress_during_each_round(capsys):
+    progress = []
+
+    def checkpoint():
+        progress.append(capsys.readouterr().out)
+
+    ev = suite(Reader(["yes"] * 4), Case("first", "q"), Case("next", "more", setup=checkpoint))
+    search = SearchEval(id="search", cases=[SearchCase("q", 1, name="lookup")], search=lambda q: [{"id": 1}])
+    assert cli([search, ev], argv=["--repeat", "2"]) == 0
+    assert len(progress) == 2
+    for i, text in enumerate(progress, 1):
+        assert f"Round {i}/2" in text and "1/3  lookup" in text and "2/3  first" in text

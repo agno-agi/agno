@@ -1100,17 +1100,21 @@ def _new_session_id(case: Case) -> str:
     return f"eval-{case.name[:100].replace('/', '-')}-{uuid4().hex[:8]}"
 
 
-def _session_setup(hook: Callable[..., Any], session_id: str, *, repeated: bool = False) -> Callable[..., Any]:
-    """Keep single-run hook defaults, but override pinned defaults when a round remaps the session."""
+def _accepts_session_id(hook: Callable[..., Any], *, repeated: bool) -> bool:
     try:
         parameter = signature(hook).parameters.get("session_id")
     except (TypeError, ValueError):
-        return hook
-    if (
-        parameter
+        return False
+    return (
+        parameter is not None
         and (repeated or parameter.default is parameter.empty)
         and parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
-    ):
+    )
+
+
+def _session_setup(hook: Callable[..., Any], session_id: str, *, repeated: bool = False) -> Callable[..., Any]:
+    """Keep single-run hook defaults, but override pinned defaults when a round remaps the session."""
+    if _accepts_session_id(hook, repeated=repeated):
         return partial(hook, session_id=session_id)
     return hook
 
@@ -1788,27 +1792,47 @@ async def acli(
         raise
 
     if group:
-        selected_cases = [
-            c for ev in group if isinstance(ev, EvalSuite) for c in ev.select(tag=args.tag, name=args.name)
-        ]
-        total = len(selected_cases)
-        round_number = 0
+        from agno.eval.repeat import _conversation
+
+        total = sum(len(ev.select(tag=args.tag, name=args.name)) for ev in group if isinstance(ev, EvalSuite))
+        round_total = total
+        unseeded = []
+        if args.repeat > 1:
+            for ev in group:
+                if isinstance(ev, SearchEval):
+                    round_total += len(ev.select(tag=args.tag, name=args.name, limit=args.limit))
+                    continue
+                seen = set()
+                for case in ev._resolve(tag=args.tag, name=args.name):
+                    key = _conversation(case)
+                    if not case.session_id or key in seen:
+                        continue
+                    seen.add(key)
+                    if case.setup is None or not _accepts_session_id(case.setup, repeated=True):
+                        unseeded.append(case.name)
+
+        round_number = completed = 0
 
         async def start_round() -> None:
-            nonlocal round_number
+            nonlocal round_number, completed
             round_number += 1
-            if round_number == 1:
-                remapped = [c.name for c in selected_cases if c.session_id]
-                if remapped:
-                    console.print(
-                        f"Using fresh sessions for {', '.join(remapped)}. Stored history is not loaded. "
-                        "Seed each conversation with a case setup(session_id) hook.",
-                        markup=False,
-                        style="yellow",
-                    )
+            completed = 0
+            if round_number == 1 and unseeded:
+                console.print(
+                    f"Using fresh sessions for {', '.join(unseeded)}. Stored history is not loaded. "
+                    "Seed each conversation with a case setup(session_id) hook.",
+                    markup=False,
+                    style="yellow",
+                )
             console.print(f"Round {round_number}/{args.repeat}", style="bold")
             if setup is not None:
                 await _call_hook(setup)
+
+        def show_progress(case: Union[Case, SearchCase], result: Any) -> None:
+            nonlocal completed
+            completed += 1
+            name = case.name if isinstance(case, Case) else case.name or case.query
+            console.print(f"  {completed}/{round_total}  {name}", markup=False, style="dim")
 
         renderer = _CliRenderer(console=console, total=total, verbose=args.verbose)
         try:
@@ -1822,7 +1846,7 @@ async def acli(
                 db=db,
                 judge_model=judge_model,
                 metadata=metadata,
-                on_case_end=renderer.on_case_end if args.repeat == 1 else None,
+                on_case_end=renderer.on_case_end if args.repeat == 1 else show_progress,
                 repeat=args.repeat,
                 setup=start_round if args.repeat > 1 else None,
             )

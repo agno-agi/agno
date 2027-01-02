@@ -421,6 +421,12 @@ def _comparison(console: Console, report: SuiteComparison, verbose: bool = False
                 markup=False,
                 style="red" if row.outcome == "regressed" else "cyan",
             )
+            if row.outcome == "skipped":
+                reasons = [
+                    item.exclusion_reason for item in (row.baseline, row.candidate) if item and item.exclusion_reason
+                ]
+                for reason in dict.fromkeys(reasons):
+                    console.print(f"    {reason}", markup=False)
             if row.baseline and row.candidate and "pass_rate" in row.deltas:
                 console.print(f"    {row.baseline.pass_rate:.1%} → {row.candidate.pass_rate:.1%}")
             if verbose or row.outcome == "regressed":
