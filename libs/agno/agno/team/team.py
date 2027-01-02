@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 from agno.registry.registry import Registry
 from agno.run import RunContext, RunStatus
 from agno.run.agent import RunEvent, RunOutput, RunOutputEvent
+from agno.run.cancel import acancel_paused_run, cancel_method, cancel_paused_run
 from agno.run.team import (
     TeamRunEvent,
     TeamRunOutput,
@@ -850,13 +851,33 @@ class Team:
 
         await aclear_callable_cache(self, kind=kind, close=close)
 
-    @staticmethod
-    def cancel_run(run_id: str) -> bool:
-        return _run.cancel_run(run_id=run_id)
+    @cancel_method
+    def cancel_run(self: Optional["Team"], run_id: str, session_id: Optional[str] = None) -> bool:
+        """Cancel a run. Called on a team with a db, a paused run is also saved as cancelled.
 
-    @staticmethod
-    async def acancel_run(run_id: str) -> bool:
-        return await _run.acancel_run(run_id=run_id)
+        With session_id, the paused run is saved only if it is in that session."""
+        cancelled = _run.cancel_run(run_id=run_id)
+        if self is None:
+            return cancelled
+        self.set_id()
+        return (
+            cancel_paused_run(self.db, run_id, component_type="team", component_id=self.id, session_id=session_id)
+            or cancelled
+        )
+
+    @cancel_method
+    async def acancel_run(self: Optional["Team"], run_id: str, session_id: Optional[str] = None) -> bool:
+        """Cancel a run (async version of ``cancel_run``)."""
+        cancelled = await _run.acancel_run(run_id=run_id)
+        if self is None:
+            return cancelled
+        self.set_id()
+        return (
+            await acancel_paused_run(
+                self.db, run_id, component_type="team", component_id=self.id, session_id=session_id
+            )
+            or cancelled
+        )
 
     def fork_session(
         self,

@@ -70,6 +70,7 @@ from agno.run.agent import (
     RunOutput,
     RunOutputEvent,
 )
+from agno.run.cancel import acancel_paused_run, cancel_method, cancel_paused_run
 from agno.run.requirement import RunRequirement
 from agno.session import AgentSession, SessionSummaryManager, TeamSession, WorkflowSession
 from agno.session.summary import SessionSummary
@@ -918,13 +919,33 @@ class Agent:
             check_mcp_tools=check_mcp_tools,
         )
 
-    @staticmethod
-    def cancel_run(run_id: str) -> bool:
-        return _run.cancel_run(run_id)
+    @cancel_method
+    def cancel_run(self: Optional["Agent"], run_id: str, session_id: Optional[str] = None) -> bool:
+        """Cancel a run. Called on an agent with a db, a paused run is also saved as cancelled.
 
-    @staticmethod
-    async def acancel_run(run_id: str) -> bool:
-        return await _run.acancel_run(run_id)
+        With session_id, the paused run is saved only if it is in that session."""
+        cancelled = _run.cancel_run(run_id)
+        if self is None:
+            return cancelled
+        self.set_id()
+        return (
+            cancel_paused_run(self.db, run_id, component_type="agent", component_id=self.id, session_id=session_id)
+            or cancelled
+        )
+
+    @cancel_method
+    async def acancel_run(self: Optional["Agent"], run_id: str, session_id: Optional[str] = None) -> bool:
+        """Cancel a run (async version of ``cancel_run``)."""
+        cancelled = await _run.acancel_run(run_id)
+        if self is None:
+            return cancelled
+        self.set_id()
+        return (
+            await acancel_paused_run(
+                self.db, run_id, component_type="agent", component_id=self.id, session_id=session_id
+            )
+            or cancelled
+        )
 
     # ---------------------------------------------------------------
     # Session forking — copy a session into a new independent session

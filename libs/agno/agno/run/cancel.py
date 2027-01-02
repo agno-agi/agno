@@ -1,11 +1,17 @@
 """Run cancellation management."""
 
 import asyncio
-from typing import Dict, Set
+import functools
+import inspect
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, Optional, Set
 
 from agno.run.cancellation_management.base import BaseRunCancellationManager
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
-from agno.utils.log import logger
+from agno.utils.log import log_debug, logger
+
+# The session a REST cancel named, read by the paused-run write even through an override's super() call
+_cancel_session_id: ContextVar[Optional[str]] = ContextVar("_cancel_session_id", default=None)
 
 # Global cancellation manager instance
 _cancellation_manager: BaseRunCancellationManager = InMemoryRunCancellationManager()
@@ -74,6 +80,102 @@ def cancel_run(run_id: str) -> bool:
 async def acancel_run(run_id: str) -> bool:
     """Cancel a run (async version)."""
     return await _cancellation_manager.acancel_run(run_id)
+
+
+class cancel_method:
+    """Bind a component's cancel_run to its instance, or to None when called on the class.
+
+    On an instance it can also save a paused run as cancelled; on the class it only stores the cancel, as before.
+    """
+
+    def __init__(self, func: Callable[..., Any]) -> None:
+        self.func = func
+        self.__doc__ = func.__doc__
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Callable[..., Any]:
+        return functools.partial(self.func, obj)
+
+
+async def acall_cancel_run(component: Any, run_id: str, session_id: Optional[str]) -> Any:
+    """Call component.acancel_run(run_id), saving a paused run as cancelled only in session_id when given.
+
+    Called with run_id alone, as subclasses may override acancel_run with that older signature; the session reaches
+    the paused-run write through a context variable, so an override that calls super() keeps the check.
+    """
+    token = _cancel_session_id.set(session_id)
+    try:
+        return await component.acancel_run(run_id=run_id)
+    finally:
+        _cancel_session_id.reset(token)
+
+
+def _is_own_paused_run(stored: Any, component_type: str, component_id: Optional[str]) -> bool:
+    from agno.run.base import RunStatus
+
+    if stored is None or isinstance(stored, dict) or stored.status != RunStatus.paused:
+        return False
+    return getattr(stored, f"{component_type}_id", None) == component_id
+
+
+def _cancel_paused_args(db: Any, run_id: str, stored: Any) -> Optional[tuple]:
+    from agno.run.base import CancellationStage, RunStatus
+
+    # Only as one atomic step that finds the run still paused: a continue that saved the run first must win, and a
+    # read followed by a write cannot promise that. Without it the run stays paused, with the cancel's intent stored
+    if not callable(getattr(db, "update_run_if_matches", None)):
+        log_debug(f"Run {run_id} stays paused: {type(db).__name__} cannot cancel a paused run atomically")
+        return None
+    fields = {"status": RunStatus.cancelled.value, "cancellation_stage": CancellationStage.paused.value}
+    return (run_id, stored.session_id, {"status": RunStatus.paused.value}, fields)
+
+
+def _has_db(db: Any) -> bool:
+    from agno.remote.base import RemoteDb
+
+    return db is not None and not isinstance(db, RemoteDb)
+
+
+def cancel_paused_run(
+    db: Any, run_id: str, *, component_type: str, component_id: Optional[str], session_id: Optional[str] = None
+) -> bool:
+    """Save a paused run as cancelled, and return whether it was.
+
+    A cancel only asks a running run to stop at its next checkpoint, and a paused run is not running anywhere,
+    so without this it stays PAUSED. The write is one atomic step that applies only while the run is still paused,
+    so a continue that took the run first wins. It needs an adapter with a conditional update (``update_run_if_matches``:
+    Postgres and SQLite); on any other the run stays paused. A run on a durable queue ticket is cancelled by the queue.
+    """
+    if not _has_db(db):
+        return False
+    if inspect.iscoroutinefunction(getattr(db, "get_run", None)):
+        log_debug(f"Run {run_id} stays paused: use acancel_run with an async db")
+        return False
+    stored = db.get_run(run_id)
+    if not _is_own_paused_run(stored, component_type, component_id):
+        return False
+    session_id = session_id if session_id is not None else _cancel_session_id.get()
+    if session_id is not None and stored.session_id != session_id:
+        return False
+    args = _cancel_paused_args(db, run_id, stored)
+    return args is not None and bool(db.update_run_if_matches(*args, user_id=stored.user_id))
+
+
+async def acancel_paused_run(
+    db: Any, run_id: str, *, component_type: str, component_id: Optional[str], session_id: Optional[str] = None
+) -> bool:
+    """Save a paused run as cancelled, and return whether it was (async version of ``cancel_paused_run``)."""
+    from agno.agents._hitl import db_call
+
+    if not _has_db(db):
+        return False
+    stored = await db_call(db, "get_run", run_id)
+    if not _is_own_paused_run(stored, component_type, component_id):
+        return False
+    session_id = session_id if session_id is not None else _cancel_session_id.get()
+    if session_id is not None and stored.session_id != session_id:
+        return False
+    args = _cancel_paused_args(db, run_id, stored)
+    return args is not None and bool(await db_call(db, "update_run_if_matches", *args, user_id=stored.user_id))
 
 
 def is_cancelled(run_id: str) -> bool:

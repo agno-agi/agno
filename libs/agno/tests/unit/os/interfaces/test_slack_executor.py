@@ -1795,11 +1795,8 @@ class TestPausedStop:
             assert all((r.get("status") if isinstance(r, dict) else r.status) == "rejected" for r in new_rows)
         else:
             assert len(rows) == approvals_before
-        if entity_kind == "team" and kind in ("required", "user_input"):
-            # Core's Team continue refuses a pending admin approval and re-pauses on user input
-            assert stored.status == RunStatus.paused
-        else:
-            assert stored.status == RunStatus.cancelled
+        # Cancelled even where core's Team continue would refuse (a pending admin approval) or re-pause (user input)
+        assert stored.status == RunStatus.cancelled
         assert any(
             c.kwargs.get("ts") == card_ts and c.kwargs["text"] == "Stopped" for c in client.chat_update.call_args_list
         )

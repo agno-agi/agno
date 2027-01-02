@@ -1409,3 +1409,17 @@ async def test_a_declined_workflow_form_is_asked_again_by_every_worker(db):
             client_a.session, started.task_id, {key: {"action": "accept", "content": {"version": "1.4.2"}}}
         )
         await _wait_for(started, "completed")
+
+
+async def test_cancelling_a_paused_task_ends_it_as_cancelled(db):
+    worker = _workflow_worker(db, pause="input")
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_workflow", {"workflow_id": "pipeline", "message": "go"})
+        await _wait_for(started, "input_required")
+
+        # The run is paused, not running anywhere: the cancel itself ends it
+        await started.cancel()
+        assert (await started.status()).status == "cancelled"
+        handle = TaskHandle.decode(started.task_id)
+        run = await worker.workflows[0].aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+        assert run.status == RunStatus.cancelled
