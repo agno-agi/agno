@@ -616,11 +616,15 @@ def parse_tools(
             _function_names.append(tool.name)
 
             tool = tool._per_run_copy()
-            # A stored toolkit member carries the sync entrypoint. Keep its saved schema and confirmation settings.
+            # The stored schema comes from the sync function. Neither it nor the async implementation
+            # may remove a confirmation or external execution requirement imposed by the other.
             if async_mode and source_toolkit is not None and tool.owning_toolkit:
                 async_member = source_toolkit.async_functions.get(tool.name)
                 if async_member is not None:
                     tool.entrypoint = async_member.entrypoint
+                    tool.requires_confirmation = tool.requires_confirmation or async_member.requires_confirmation
+                    tool.external_execution = tool.external_execution or async_member.external_execution
+                    tool.approval_type = tool.approval_type or async_member.approval_type
                     for field_name in RUNTIME_ONLY_FIELDS:
                         setattr(tool, field_name, isolated_runtime_value(getattr(async_member, field_name)))
             # The saved toolkit name can be stale (renamed, or an MCP default name

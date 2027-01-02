@@ -65,10 +65,8 @@ class WatsonX(Model):
         if not self.project_id:
             log_error("IBM_WATSONX_PROJECT_ID not set. Please set the IBM_WATSONX_PROJECT_ID environment variable.")
 
-        self.url = getenv("IBM_WATSONX_URL") or self.url
-
         # Create credentials object
-        credentials = Credentials(url=self.url, api_key=self.api_key, verify=self.verify)
+        credentials = Credentials(url=getenv("IBM_WATSONX_URL") or self.url, api_key=self.api_key, verify=self.verify)
 
         return {
             "credentials": credentials,

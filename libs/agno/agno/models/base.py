@@ -141,6 +141,9 @@ def _handle_agent_exception(a_exc: AgentRunException, additional_input: Optional
             m.stop_after_tool_call = True
 
 
+_CLIENT_CACHE_FIELDS = ("client", "async_client", "mistral_client", "model_client", "async_session")
+
+
 @dataclass
 class Model(ABC):
     # ID of the model to use.
@@ -205,9 +208,9 @@ class Model(ABC):
         self._unset_client_fields = frozenset(
             key
             for key in (
-                "client",
-                "async_client",
+                *_CLIENT_CACHE_FIELDS,
                 "api_key",
+                "project_id",
                 "auth_token",
                 "api_version",
                 "base_url",

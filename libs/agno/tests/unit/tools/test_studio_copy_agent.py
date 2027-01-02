@@ -9,7 +9,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from agno.agent import Agent
+from agno.agent import Agent, FollowupConfig
 from agno.agent._tools import parse_tools
 from agno.agent.agent import get_agent_by_id
 from agno.db.sqlite import SqliteDb
@@ -22,7 +22,8 @@ from agno.registry import Registry
 from agno.run import RunContext
 from agno.run.agent import RunInput, RunOutput
 from agno.session.agent import AgentSession
-from agno.tools import Toolkit
+from agno.tools import Toolkit, tool
+from agno.tools._studio_copy import _same_model_settings
 from agno.tools.studio import StudioTools
 
 
@@ -141,6 +142,72 @@ def test_copy_when_only_the_registry_model_has_run(studio, monkeypatch, provider
         assert second.model.client is None
         assert getattr(second.model, "api_key", None) is None
     assert "test-env-key" not in json.dumps(studio.db.get_latest_config("clone"))
+
+
+@pytest.mark.parametrize("provider", ["mistral", "watsonx", "bedrock"])
+@pytest.mark.asyncio
+async def test_provider_client_caches_are_not_configuration(monkeypatch, provider):
+    if provider == "mistral":
+        pytest.importorskip("mistralai")
+        from agno.models.mistral import MistralChat as Model
+
+        monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+        monkeypatch.setattr("agno.models.mistral.mistral.MistralClient", Mock(side_effect=lambda **kw: object()))
+        field = "mistral_client"
+    elif provider == "watsonx":
+        pytest.importorskip("ibm_watsonx_ai")
+        from agno.models.ibm import WatsonX as Model
+
+        monkeypatch.setenv("IBM_WATSONX_API_KEY", "test-key")
+        monkeypatch.setenv("IBM_WATSONX_PROJECT_ID", "test-project")
+        monkeypatch.setenv("IBM_WATSONX_URL", "https://example.invalid")
+        monkeypatch.setattr("agno.models.ibm.watsonx.ModelInference", Mock(side_effect=lambda **kw: object()))
+        field = "model_client"
+    else:
+        pytest.importorskip("aioboto3")
+        from agno.models.aws import AwsBedrock as Model
+
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-key")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        field = "async_session"
+
+    async def initialize(model):
+        if provider == "bedrock":
+            async with model.get_async_client():
+                pass
+        else:
+            model.get_client()
+
+    first, second = Model(id="test"), Model(id="test")
+    await initialize(first)
+    assert _same_model_settings(first, second)
+    await initialize(second)
+    assert _same_model_settings(first, second)
+    assert not _same_model_settings(first, Model(id="test", **{field: object()}))
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+def test_copy_nested_followup_model_after_use(studio, same_id):
+    main = OpenAIResponses(id="gpt-5.6-luna", api_key="test-key")
+    followup = OpenAIResponses(id=main.id if same_id else "suggestions", api_key="test-key")
+    agent = Agent(
+        id="original", model=main, followups=FollowupConfig(model=followup, max_followups=2, instructions="Use docs")
+    )
+    os = AgentOS(id="studio", db=studio.db, agents=[agent], goals=False)
+    client = TestClient(os.get_app())
+    with main.get_client(), followup.get_client():
+        result = client.post("/components/original/copy", json={"new_agent_id": "clone", "name": "Clone"})
+        assert result.status_code == 201, result.text
+        draft = get_agent_by_id(studio.db, "clone", version=1, registry=os.registry, strict=True)
+        assert draft.followups.model is (main if same_id else followup)
+        assert draft.followups.instructions == "Use docs"
+        assert draft.followups.max_followups == 2
+        if same_id:
+            followup.temperature = 0.3
+            result = client.post("/components/original/copy", json={"new_agent_id": "other", "name": "Other"})
+            assert result.status_code == 400
+            assert studio.db.get_component("other") is None
 
 
 @pytest.mark.parametrize("client_field", ["client", "async_client"])
@@ -267,6 +334,35 @@ async def test_copy_runs_the_matching_page_search_implementation(studio):
         kb.search_pages.assert_called_once()
         kb.search_pages.reset_mock()
         kb.asearch_pages.reset_mock()
+
+
+@pytest.mark.parametrize("guard", ["requires_confirmation", "external_execution"])
+def test_async_tool_guard_survives_copy_and_edit(studio, guard):
+    @tool(**{guard: True})
+    async def alookup(query: str) -> str:
+        return query
+
+    kit = Toolkit(name="guide", tools=[lookup], async_tools=[(alookup, "lookup")])
+    studio.registry.add_tool(kit)
+    studio.registry.agents[0].tools = [kit]
+    assert json.loads(studio.copy_agent("original", "experiment", "Experiment"))["ok"]
+    assert json.loads(studio.edit_agent("experiment", instructions="Updated"))["ok"]
+    for version in (1, 2):
+        agent = get_agent_by_id(studio.db, "experiment", version=version, registry=studio.registry, strict=True)
+        assert getattr(parse_tools(agent, agent.tools, agent.model, async_mode=True)[0], guard)
+        assert not getattr(parse_tools(agent, agent.tools, agent.model)[0], guard)
+
+
+def test_copy_refuses_different_runtime_settings_on_the_same_callable(studio):
+    async def alookup(query: str) -> str:
+        return query
+
+    shared = dict(name="guide", tools=[lookup], async_tools=[(alookup, "lookup")])
+    studio.registry.add_tool(Toolkit(**shared))
+    studio.registry.agents[0].tools = [Toolkit(**shared, stop_after_tool_call_tools=["lookup"])]
+    result = json.loads(studio.copy_agent("original", "experiment", "Experiment"))
+    assert not result["ok"]
+    assert studio.db.get_component("experiment") is None
 
 
 def test_copy_refuses_different_async_implementation(studio):
