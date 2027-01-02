@@ -3191,6 +3191,54 @@ async def test_preview_discovery_without_publication(docs_site, monkeypatch):
     assert docs.inspect_page_source() == before and await docs._apublished_page_count() == 3
 
 
+@pytest.mark.asyncio
+async def test_preview_does_not_take_refresh_capacity(docs_site, monkeypatch):
+    import asyncio
+    from threading import Barrier, Event
+
+    docs, site = docs_site
+    await docs.asetup()
+    started, release = Barrier(3, timeout=5), Event()
+
+    def fetch(self, url, max_bytes):
+        if self.index_only:
+            started.wait()
+            release.wait(10)
+        return site[url]
+
+    monkeypatch.setattr(PageSource, "fetch", fetch)
+    first = asyncio.create_task(docs.apreview_refresh())
+    second = asyncio.create_task(asyncio.to_thread(docs.preview_refresh))
+    try:
+        await asyncio.to_thread(started.wait)
+        assert (await docs.arefresh()).updated == 2
+    finally:
+        release.set()
+        await asyncio.gather(first, second)
+
+
+@pytest.mark.parametrize("broken", ["https://[bad/secret", "//[bad/secret"])
+def test_large_preview_preserves_valid_links_on_malformed_url(docs_site, broken):
+    docs, site = docs_site
+    site[docs.index_url] = "\n".join([f"- [Guide {n}](guide/{n}.md)" for n in range(4122)] + [f"- [Bad]({broken})"])
+    preview = docs.preview_refresh()
+    assert not preview.complete and preview.discovered == preview.new == 4122
+    assert preview.issue_count == 1 and "invalid_index_entry" in preview.errors
+    assert preview.potentially_removed is None and not docs.vector_db.embedder.calls
+    assert "secret" not in preview.model_dump_json()
+
+
+def test_website_preview_does_not_count_unchecked_export_as_removals(website_site):
+    website, site = website_site
+    site["/llms-full.txt"] = "\n".join(f"# Guide {i}\nURL: {website.url}/guide/{i}\nDetails." for i in range(6))
+    assert website.refresh().updated == 9
+    preview = website.preview_refresh()
+    assert preview.published == 9 and preview.discovered == 3
+    assert not preview.complete and "export_skipped" in preview.errors
+    assert preview.shrink_blocked is None and preview.potentially_removed is None
+    assert website.refresh().status == "unchanged"
+
+
 def test_website_preview_skips_bodies_exports_and_removal_checks(website_site, monkeypatch):
     from agno.knowledge.reader.utils import public_fetch
 

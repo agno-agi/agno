@@ -82,7 +82,11 @@ agno knowledge refresh --verify
 
 `agno knowledge status` lists readable collections, their public source, published
 page count, latest successful refresh, latest attempt, active runs and available
-actions. It reads the catalog and run history without contacting the site.
+actions. History covers AgentOS runs. Pages published directly by the SDK count
+toward the total even when there is no recorded run. Status reads the catalog
+and history without contacting the site. If either read fails, the CLI reports
+the available data and exits nonzero. An unavailable count is `null` in JSON.
+
 `agno up` and `agno check` do not inspect or index collections.
 
 Select one collection by its AgentOS ID and use `--json` for automation.
@@ -101,7 +105,8 @@ The preview skips HTML crawling, full-site exports, page downloads and removal
 probes. A real refresh may find additional pages or encounter redirects. The
 shrink check applies to the preview count. A real refresh checks again under
 the collection lock. Incomplete discovery leaves potential removals unknown
-(`null`). A blocked or incomplete preview exits nonzero and includes its counts
+(`null`). When published pages depend on a skipped website export or HTML
+navigation, the shrink decision is also unknown. A blocked or incomplete preview exits nonzero and includes its counts
 in JSON. Even with `--reindex`, a dry run never queues a job or generates embeddings.
 
 With only Docker installed, use the API service name from your Compose file.
@@ -119,7 +124,8 @@ Use `--json` for a single result. Failed, partial, cancelled and incomplete wait
 return a nonzero exit code.
 
 - `--verify` checks for at least one published page after a successful refresh.
-  It requires read access and cannot be combined with `--dry-run`.
+  AgentOS checks read access before submitting the job. This flag cannot be
+  combined with `--dry-run`.
 - `--force` accepts an intentional drop below half the published page count.
   Verify discovery first. An empty index still fails and incomplete scans cannot prune.
 - `--reindex` regenerates embeddings even for unchanged pages and can incur

@@ -141,7 +141,9 @@ def test_status_in_compose(monkeypatch, tmp_path):
         run_id="partial",
         created_at=30,
         status="ERROR",
-        report=dict(status="partial", failed=2, uncertain=1, failed_paths=["/help.md"]),
+        report=dict(
+            status="partial", failed=2, uncertain=1, errors=["incomplete_discovery"], failed_paths=["/help.md"]
+        ),
     )
     active = dict(run_id="running", status="RUNNING", progress=dict(stage="publishing", processed=50, discovered=4122))
     items.extend(
@@ -170,12 +172,18 @@ def test_status_in_compose(monkeypatch, tmp_path):
         "partial",
         "2 failed",
         "1 uncertain",
+        "incomplete discovery",
         "/help.md",
         "50/4122",
         "refresh, cancel",
     ):
         assert detail in result.stdout
     assert json.loads(runner.invoke(app, ["knowledge", "status", "x", "--json"]).stdout)["collections"] == [empty]
+    items[1].update(page_count=None, error="Published count unavailable.")
+    partial = runner.invoke(app, ["knowledge", "status", "--json"])
+    assert partial.exit_code == 1 and json.loads(partial.stdout)["collections"] == items
+    human = runner.invoke(app, ["knowledge", "status"])
+    assert human.exit_code == 1 and "0 pages" in human.stdout and "Unavailable" in human.stdout
 
 
 @pytest.mark.parametrize("case", ["ok", "incomplete", "blocked", "old_server", "denied", "wrong_collection"])
@@ -226,7 +234,7 @@ def test_dry_run_never_submits_or_polls(monkeypatch, case):
         assert "Needs inspection" in human.stdout and "unchanged" not in human.stdout.lower()
 
 
-@pytest.mark.parametrize("count", [0, 5])
+@pytest.mark.parametrize("count", [None, 0, 5])
 def test_verify_resolved_collection(monkeypatch, count):
     monkeypatch.setenv("AGENTOS_URL", "http://localhost:8000")
     fake = FakeAgentOS()
@@ -236,14 +244,16 @@ def test_verify_resolved_collection(monkeypatch, count):
         if req.url.path in ("/health", "/info"):
             return fake.handler(req)
         if req.method == "POST":
-            assert req.url.path == "/knowledge/refresh"
+            assert req.url.path == "/knowledge/refresh" and req.url.params["require_read"] == "true"
             return httpx.Response(202, json=receipt)
         if req.url.path == "/knowledge/refresh/abc":
             return httpx.Response(
                 200, json=dict(receipt, status="COMPLETED", report=dict(status="unchanged", failed=0, uncertain=0))
             )
         assert req.url.path == "/knowledge/status" and req.url.params["knowledge_id"] == "docs"
-        return httpx.Response(200, json=[dict(knowledge_id="docs", page_count=count)])
+        return httpx.Response(
+            200, json=[dict(knowledge_id="docs", page_count=count, error="Unavailable" if count is None else None)]
+        )
 
     monkeypatch.setattr(agnoctl.http, "_transport_override", httpx.MockTransport(handle))
     result = runner.invoke(app, ["knowledge", "refresh", "--verify", "--json"])

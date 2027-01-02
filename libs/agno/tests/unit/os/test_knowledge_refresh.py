@@ -85,7 +85,7 @@ async def test_native_refresh(db, partial):
         assert config.status_code == 200, config.text
         info = config.json()["refresh"]
         status = (await api.get("/knowledge/status")).json()
-        assert status == [dict(info, knowledge_id=_knowledge_id(kb), name="Docs", history_available=True)]
+        assert status == [dict(info, knowledge_id=_knowledge_id(kb), name="Docs", history_available=True, error=None)]
         assert info["last_attempt"]["run_id"] == data["run_id"]
         assert bool(info["last_success"]) != partial
         assert set(info["actions"]) == {"refresh", "force", "reindex", "cancel"}
@@ -242,6 +242,9 @@ def test_declared_deployment_credential(db, monkeypatch, revoked):
         assert api.post(url, headers=headers, json={"reindex": True}).status_code == 403
         assert api.post("/knowledge/content", headers=headers).status_code == 403
         assert api.post(url, headers=signed(["knowledge:write"])).status_code == 403
+        assert api.post(url, params={"require_read": True}, headers=headers).status_code == 403
+        worker = app.state.queue_worker
+        assert api.portal.call(worker.store.claim_job, worker.worker_id, queue.lock_grace_seconds) is None
         receipt = api.post(url, headers=headers)
         assert receipt.status_code == 202, receipt.text
         poll = url + "/" + receipt.json()["run_id"]
@@ -553,3 +556,46 @@ async def test_status_without_managed_collections(db):
     async with client(app) as api:
         assert (await api.get("/knowledge/status")).json() == []
         assert (await api.post("/knowledge/refresh/preview")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_verify_checks_read_on_the_resolved_target_before_submission(db):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    docs_id, site_id = _knowledge_id(docs), _knowledge_id(site)
+    token = account(
+        db, "operator", docs_id, ["knowledge:refresh", f"knowledge:{docs_id}:read", f"knowledge:{site_id}:reindex"]
+    )
+    app = AgentOS(db=db, knowledge=[docs, site], telemetry=False).get_app()
+    app.state.service_account_verifier = ServiceAccountVerifier(db=db)
+    async with client(app, token) as api:
+        path = "/knowledge/refresh?require_read=true"
+        assert (await api.post(path)).status_code == 400
+        assert (await api.post(path, json={"reindex": True})).status_code == 403
+        assert (await api.post(path + "&require_read=false")).status_code == 422
+        assert (await api.post("/knowledge/refresh?dry_run=true")).status_code == 422
+        assert (await api.post("/knowledge/refresh/preview?require_read=true")).status_code == 422
+        docs.arefresh.assert_not_called()
+        site.arefresh.assert_not_called()
+        result = await api.post(path + "&knowledge_id=" + docs_id)
+        assert result.status_code == 202
+        assert (await wait(api, "/knowledge/refresh/" + result.json()["run_id"]))["status"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_status_isolates_unavailable_collection(db):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    site._apublished_page_count.side_effect = RuntimeError("private connection string")
+    app = AgentOS(db=db, knowledge=[site, docs], telemetry=False).get_app()
+    async with client(app) as api:
+        response = await api.get("/knowledge/status")
+        assert response.status_code == 200 and "private" not in response.text
+        items = {item["name"]: item for item in response.json()}
+        assert items["Docs"]["page_count"] == 2
+        assert items["Site"]["page_count"] is None
+        assert items["Site"]["error"]
+        assert docs.arefresh.await_count == site.arefresh.await_count == 0
+        db.get_runs = MagicMock(side_effect=RuntimeError("private connection string"))
+        response = await api.get("/knowledge/status", params={"knowledge_id": _knowledge_id(docs)})
+        assert response.status_code == 200 and "private" not in response.text
+        info = response.json()[0]
+        assert info["page_count"] == 2 and not info["history_available"] and info["error"]

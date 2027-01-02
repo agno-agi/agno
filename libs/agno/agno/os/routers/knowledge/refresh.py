@@ -26,6 +26,7 @@ from agno.os.job_queue import (
 from agno.os.routers.knowledge.refresh_schemas import (
     CollectionRefresh,
     CollectionStatus,
+    RefreshHistory,
     RefreshPreview,
     RefreshReceipt,
     RefreshReport,
@@ -40,6 +41,7 @@ from agno.run.cancel import acancel_run, acleanup_run
 from agno.run.workflow import WorkflowRunOutput
 from agno.session.workflow import WorkflowSession
 from agno.tools.knowledge.management import _knowledge_id, _ToolInputError
+from agno.utils.log import log_warning
 from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -295,20 +297,7 @@ def _public_source(kb: _PageKnowledge) -> str:
     return "" if kb.public_url.startswith("http://") and kb.public_url == kb.url else kb.public_url
 
 
-async def _collection_refresh(os: Any, kb: Any, *, include_untracked: bool = False) -> Optional[CollectionRefresh]:
-    if not isinstance(kb, _PageKnowledge):
-        return None
-    key = _knowledge_id(kb)
-    if not await _allowed(os, key, "read"):
-        return None
-    db = _history_db(os)
-    if db is None:
-        if not include_untracked:
-            return None
-        return CollectionRefresh(
-            source=_public_source(kb), page_count=await kb._apublished_page_count(), actions=[], active=[]
-        )
-
+async def _refresh_history(db: Any, key: str, kb: _PageKnowledge) -> RefreshHistory:
     async def runs(status: Optional[RunStatus] = None, limit: Optional[int] = 32) -> List[RefreshRun]:
         rows, _ = await _db_call(
             db,
@@ -327,13 +316,26 @@ async def _collection_refresh(os: Any, kb: Any, *, include_untracked: bool = Fal
     attempts = await runs()
     success = await runs(RunStatus.completed)
     active = await runs(RunStatus.pending, None) + await runs(RunStatus.running, None)
+    return RefreshHistory(
+        active=active,
+        last_attempt=next(iter(attempts), None),
+        last_success=next(iter(success), None),
+    )
+
+
+async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
+    if not isinstance(kb, _PageKnowledge):
+        return None
+    key = _knowledge_id(kb)
+    db = _history_db(os)
+    if db is None or not await _allowed(os, key, "read"):
+        return None
+    history = await _refresh_history(db, key, kb)
     return CollectionRefresh(
         source=_public_source(kb),
         page_count=await kb._apublished_page_count(),
         actions=await _actions(os, key),
-        active=active,
-        last_attempt=next(iter(attempts), None),
-        last_success=next(iter(success), None),
+        **history.model_dump(),
     )
 
 
@@ -356,9 +358,10 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
 def _attach_refresh(router: APIRouter, os: Any) -> None:
     submission_lock: Optional[asyncio.Lock] = None
 
-    def check_query(request: Request) -> None:
-        if set(request.query_params) - {"knowledge_id"} or len(request.query_params.getlist("knowledge_id")) > 1:
-            raise HTTPException(422, "Only knowledge_id is accepted as a query parameter.")
+    def check_query(request: Request, *, submission: bool = False) -> None:
+        allowed = {"knowledge_id", "require_read"} if submission else {"knowledge_id"}
+        if set(request.query_params) - allowed or any(len(request.query_params.getlist(key)) > 1 for key in allowed):
+            raise HTTPException(422, "Unexpected or repeated query parameter.")
 
     @router.get("/knowledge/status", operation_id="get_knowledge_status")
     async def get_knowledge_status(request: Request, knowledge_id: Optional[str] = None) -> List[CollectionStatus]:
@@ -368,19 +371,40 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         if knowledge_id is not None and knowledge_id not in inventory:
             raise HTTPException(404, "No matching DocsKnowledge or WebsiteKnowledge collection.")
         results = []
+        db = _history_db(os)
         for key, kb in inventory.items():
             if knowledge_id is not None and knowledge_id != key:
                 continue
-            info = await _collection_refresh(os, kb, include_untracked=True)
-            if info is not None:
-                results.append(
-                    CollectionStatus(
-                        knowledge_id=key,
-                        name=kb.name or key,
-                        history_available=_history_db(os) is not None,
-                        **info.model_dump(),
-                    )
+            if not await _allowed(os, key, "read"):
+                continue
+            # History and pages can live in different databases. Keep the readable
+            # parts of each collection without returning database diagnostics.
+            history = None
+            errors = []
+            if db is not None:
+                try:
+                    history = await _refresh_history(db, key, kb)
+                except Exception as exc:
+                    log_warning(f"Could not read refresh history for {key} ({type(exc).__name__})")
+                    errors.append("Refresh history unavailable.")
+            try:
+                count = await kb._apublished_page_count()
+            except Exception as exc:
+                log_warning(f"Could not count published pages for {key} ({type(exc).__name__})")
+                count = None
+                errors.append("Published count unavailable.")
+            results.append(
+                CollectionStatus(
+                    knowledge_id=key,
+                    name=kb.name or key,
+                    source=_public_source(kb),
+                    page_count=count,
+                    actions=await _actions(os, key),
+                    history_available=history is not None,
+                    error=" ".join(errors) or None,
+                    **(history.model_dump() if history else {}),
                 )
+            )
         if knowledge_id is not None and not results:
             raise HTTPException(403, "Permission to read this collection is required.")
         return results
@@ -408,14 +432,25 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         request: Request,
         body: Optional[RefreshRequest] = None,
         knowledge_id: Optional[str] = None,
+        require_read: bool = False,
         idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     ) -> RefreshReceipt:
-        """Refresh a configured collection. Reindexing may incur additional embedding costs."""
-        check_query(request)
+        """Refresh a configured collection. Reindexing may incur additional embedding costs.
+
+        Set require_read to check access for subsequent publication verification before submission.
+        """
+        check_query(request, submission=True)
         options = body or RefreshRequest()
         caller = _caller()
         token = normalize_idempotency_key(idempotency_key)
         session_id = generate_id(json.dumps(["knowledge_refresh", caller, token])) if token else str(uuid4())
+
+        async def resolve_submission(selected: Optional[str]) -> _PageKnowledge:
+            kb = await _resolve(os, selected, options)
+            # Resolving first preserves the usual ambiguity check for multi-collection deployments.
+            if require_read and not await _allowed(os, _knowledge_id(kb), "read"):
+                raise HTTPException(403, "Verification requires read access to this collection. No refresh submitted.")
+            return kb
 
         async def prior_receipt() -> Optional[RefreshReceipt]:
             db = _history_db(os)
@@ -430,7 +465,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
             key = previous.knowledge_id
             if previous.caller != caller or knowledge_id not in (None, key) or previous.options != options:
                 raise HTTPException(409, "Idempotency-Key was used for another refresh request.")
-            kb = await _resolve(os, key, options)
+            kb = await resolve_submission(key)
             if previous.target != _target(kb):
                 raise HTTPException(409, "The knowledge source changed since the original refresh.")
             return RefreshReceipt(run_id=rows[0]["run_id"], knowledge_id=key, status=RunStatus.pending)
@@ -454,7 +489,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                 previous = await prior_receipt()
                 if previous:
                     return previous
-            kb = await _resolve(os, knowledge_id, options)
+            kb = await resolve_submission(knowledge_id)
             key = _knowledge_id(kb)
             work = _Job(
                 knowledge_id=key,

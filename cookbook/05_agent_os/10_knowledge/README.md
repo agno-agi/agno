@@ -106,7 +106,9 @@ catalog can also store the runs when no AgentOS database is set.
 1. Send `POST /knowledge/refresh?knowledge_id=...` with an optional
    `Idempotency-Key` header. Omit the ID for one eligible collection. The JSON
    body is optional and accepts only `reason`, `force` and `reindex`. The two
-   flags default to false. A conflicting use of the same key returns 409.
+   flags default to false. To verify publication with status after the run,
+   include `require_read=true` in the query so AgentOS checks read access before
+   it starts any billable work. A conflicting use of the same key returns 409.
 2. Save the `run_id` in the 202 receipt. Poll `GET /knowledge/refresh/{run_id}`
    while the status is `PENDING` or `RUNNING`. Show `progress` while available.
    Require `COMPLETED` and a completed or unchanged report to pass a deployment.

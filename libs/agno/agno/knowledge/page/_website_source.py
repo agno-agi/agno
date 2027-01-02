@@ -133,13 +133,15 @@ class WebsitePageSource(PageSource):
                 )
             except (ValueError, InvalidPathError):
                 self._incomplete("Invalid or ambiguous website page path")
-        if not single_page and not self.index_only and not self._supplement(pages):
+        if not single_page and (self.index_only or not self._supplement(pages)):
             # The optional export could not establish which of its own pages disappeared.
             self.retained_paths = {
                 path
                 for path, previous in self.published.items()
                 if previous.url == self.base + "/llms-full.txt" and path not in pages
             }
+            if self.index_only and self.retained_paths:
+                self._incomplete("Some published pages came from the skipped website export", "export_skipped")
         if not pages:
             raise SyncFailed()
         self._destinations = {

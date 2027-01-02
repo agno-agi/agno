@@ -115,8 +115,9 @@ def _collections(client: httpx.Client, knowledge_id: Optional[str]) -> List[Dict
     if not isinstance(data, list) or any(
         not isinstance(item, dict)
         or not item.get("knowledge_id")
-        or type(item.get("page_count")) is not int
-        or item["page_count"] < 0
+        or "page_count" not in item
+        or (item["page_count"] is None and not item.get("error"))
+        or (item["page_count"] is not None and (type(item["page_count"]) is not int or item["page_count"] < 0))
         for item in data
     ):
         raise CLIError("Invalid knowledge status from AgentOS.")
@@ -136,7 +137,8 @@ def _run_summary(run: Optional[Dict[str, Any]]) -> str:
 def _print_collection(item: Dict[str, Any]) -> None:
     print_heading(f"{item['name']} ({item['knowledge_id']})")
     print_info(f"Source          {item['source'] or 'No public URL'}")
-    print_info(f"Published       {item['page_count']:,} pages")
+    count = item["page_count"]
+    print_info("Published       " + ("Unavailable" if count is None else f"{count:,} pages"))
     attempt = item.get("last_attempt")
     if item.get("history_available", True):
         print_info("Last success    " + _run_summary(item.get("last_success")))
@@ -148,6 +150,8 @@ def _print_collection(item: Dict[str, Any]) -> None:
     report = (attempt or {}).get("report")
     if report:
         print_info(f"Last report     {report['failed']} failed, {report['uncertain']} uncertain")
+        for error in dict.fromkeys(report.get("errors", [])):
+            print_info("                " + error.replace("_", " "))
         for path in report.get("failed_paths", []):
             print_info("                " + path)
     for run in item["active"]:
@@ -170,13 +174,16 @@ def status(
     payload: Dict[str, Any] = {}
     with _connection(payload, json_output) as client:
         collections = _collections(client, knowledge_id)
-        if json_output:
-            emit_json(dict(payload, collections=collections))
-        elif not collections:
-            print_info("No managed knowledge collections visible.")
-        else:
+        payload["collections"] = collections
+        if not json_output:
+            if not collections:
+                print_info("No managed knowledge collections visible. Check collection read permissions.")
             for item in collections:
                 _print_collection(item)
+        if any(item.get("error") for item in collections):
+            raise CLIError("Some collection details were unavailable. Check the AgentOS logs.")
+        if json_output:
+            emit_json(payload)
 
 
 def _print_preview(data: Dict[str, Any]) -> None:
@@ -244,6 +251,8 @@ def refresh(
             if json_output:
                 emit_json(payload)
             return
+        if verify:
+            params = {**(params or {}), "require_read": "true"}
         if not json_output:
             print_info("Refreshing knowledge at " + payload["target"])
         if reindex:
@@ -292,6 +301,8 @@ def refresh(
         if verify:
             count = _collections(client, receipt["knowledge_id"])[0]["page_count"]
             payload["page_count"] = count
+            if count is None:
+                raise CLIError("Refresh finished but the published count is unavailable.")
             if not count:
                 raise CLIError("Refresh finished but the collection has no published pages.")
             if not json_output:

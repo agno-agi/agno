@@ -248,15 +248,15 @@ class _PageKnowledge(Knowledge):
 
     def preview_refresh(self, *, force: bool = False, reindex: bool = False) -> PageRefreshPreview:
         """Compare index links with published paths using the AgentOS count guard, without fetching page bodies."""
-        from agno.knowledge.page._coordinator import SYNC_WORKERS
+        from agno.knowledge.page._coordinator import PREVIEW_WORKERS
 
-        return SYNC_WORKERS.run_sync(self._pages()._preview_refresh, force=force, reindex=reindex, seconds=45)
+        return PREVIEW_WORKERS.run_sync(self._pages()._preview_refresh, force=force, reindex=reindex, seconds=45)
 
     async def apreview_refresh(self, *, force: bool = False, reindex: bool = False) -> PageRefreshPreview:
         """Preview index discovery on a bounded worker without publishing or embedding."""
-        from agno.knowledge.page._coordinator import SYNC_WORKERS
+        from agno.knowledge.page._coordinator import PREVIEW_WORKERS
 
-        return await SYNC_WORKERS.run(self._pages()._preview_refresh, force=force, reindex=reindex, seconds=45)
+        return await PREVIEW_WORKERS.run(self._pages()._preview_refresh, force=force, reindex=reindex, seconds=45)
 
     def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
         return {"page_scope": self._pages()._catalog_scope}

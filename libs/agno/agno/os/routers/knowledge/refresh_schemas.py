@@ -44,17 +44,24 @@ class RefreshRun(RefreshReceipt):
     error: Optional[str] = None
 
 
-class CollectionRefresh(BaseModel):
-    source: str
-    page_count: int
-    actions: List[str]
-    active: List[RefreshRun]
+class RefreshHistory(BaseModel):
+    active: List[RefreshRun] = Field(default_factory=list)
     last_attempt: Optional[RefreshRun] = None
     last_success: Optional[RefreshRun] = None
 
 
-class CollectionStatus(CollectionRefresh):
+class CollectionRefresh(RefreshHistory):
+    source: str
+    page_count: int
+    actions: List[str]
+
+
+class CollectionStatus(RefreshHistory):
+    source: str
+    page_count: Optional[int]
+    actions: List[str]
     history_available: bool
+    error: Optional[str] = None
     knowledge_id: str
     name: str
 

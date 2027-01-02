@@ -79,6 +79,8 @@ from agno.vectordb.pgvector.index import HNSW
 _ENGINE_LOCK = Lock()
 READ_WORKERS = BoundedWorkers(8, "knowledge-read")
 SYNC_WORKERS = BoundedWorkers(2, "knowledge-sync")
+# A slow index must not occupy either worker reserved for publication.
+PREVIEW_WORKERS = BoundedWorkers(2, "knowledge-preview")
 MAX_JSON_BYTES = 24_000
 MAX_SEARCH_JSON_BYTES = 32_000
 # At most two searches may fan out, so readers doing serial work can always
@@ -570,6 +572,8 @@ class PageCoordinator:
         errors = sorted(source.issue_codes)
         if not complete:
             errors.insert(0, "incomplete_discovery" if found else "discovery_failed")
+        # A website refresh can discover more pages through navigation or an aggregate export.
+        count_known = bool(found) and not source.issue_codes.intersection({"navigation_required", "export_skipped"})
         return PageRefreshPreview(
             published=len(published),
             discovered=len(found),
@@ -581,7 +585,9 @@ class PageCoordinator:
             errors=tuple(errors),
             force=force,
             reindex=reindex,
-            shrink_blocked=_discovery_block(len(found), len(published), force=force) is not None if found else None,
+            shrink_blocked=_discovery_block(len(found), len(published), force=force) is not None
+            if count_known
+            else None,
         )
 
     def inspect_source(self, *, budget: WorkBudget) -> PageSourceBinding:

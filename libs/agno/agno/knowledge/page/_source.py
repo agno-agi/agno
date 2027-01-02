@@ -374,9 +374,9 @@ class PageSource:
             if not entries:
                 self._incomplete(f"{index}: no page links found", "empty_index")
             for entry in entries:
-                if is_non_page_file(entry.url):
-                    continue
                 try:
+                    if is_non_page_file(entry.url):
+                        continue
                     target = self._target(entry.url)
                     if target == self.base:
                         target += "/"
