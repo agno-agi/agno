@@ -165,3 +165,13 @@ live pass.
 **Result:** The Agent loaded with a `Person` model and the run returned a `Person` instance with `nickname: None`, a field the text did not state. The `uniqueItems` schema was refused with `invalid_request` and the reason `at properties/tags: unsupported keyword(s): uniqueItems`.
 
 ---
+
+### copy_agent.py
+
+**Status:** PASS
+
+**Description:** Copied Docs Agent into an owner-scoped draft and edited its instructions offline.
+
+**Result:** Both numbered drafts loaded with the expected instructions. The original stayed unchanged and the Studio agent had no published version.
+
+---

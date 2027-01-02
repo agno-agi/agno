@@ -133,7 +133,7 @@ class TestInitialization:
             DISCOVERY_TOOLS
             | LIFECYCLE_TOOLS
             | VERSIONING_TOOLS
-            | {"create_agent", "edit_agent", "run_agent"}
+            | {"create_agent", "copy_agent", "edit_agent", "run_agent"}
             | {"create_team", "edit_team", "run_team"}
             | {"create_workflow", "edit_workflow", "run_workflow"}
         )

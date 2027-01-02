@@ -2750,6 +2750,7 @@ def collect_components_from_agent(agent: Any, registry: Registry, visited: Set[i
     registry.add_model(getattr(agent, "reasoning_model", None))
     registry.add_model(getattr(agent, "parser_model", None))
     registry.add_model(getattr(agent, "output_model", None))
+    registry.add_model(getattr(agent, "followup_model", None))
     _collect_fallback_models(agent, registry)
 
     tools = getattr(agent, "tools", None)

@@ -10,6 +10,7 @@ Registry/Components HTTP contracts.
 
 | File | What it teaches |
 |---|---|
+| `copy_agent.py` | Copy a registered Docs Agent to a private draft, edit its instructions and reload both versions offline. The HTTP equivalent is `POST /components/{agent_id}/copy` with `new_agent_id` and `name`. |
 | `standalone_studio_agent.py` | Walk the full lifecycle ladder (create a draft, validate, preview, publish, edit, publish) without starting AgentOS, plus direct-Python workflow composition with a compound loop step. |
 | `studio_tools_agent.py` | Serve a Studio Agent beside code-defined Agents and create a published component over HTTP as an owning user. |
 | `studio_hitl_agent.py` | Resolve structured feedback, free-text input, and confirmation pauses in a console process. |

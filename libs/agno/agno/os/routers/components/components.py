@@ -23,6 +23,7 @@ from agno.exceptions import AgnoError
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.schema import (
+    AgentCopy,
     BadRequestResponse,
     ComponentConfigResponse,
     ComponentCreate,
@@ -43,6 +44,7 @@ from agno.os.schema import (
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import AgnoHTTPException, adraft_preview_identity, draft_preview_identity, may_read_draft_configs
 from agno.registry import Registry
+from agno.tools.studio_schema import StudioResult
 from agno.utils.log import log_error, log_warning
 from agno.utils.string import generate_component_id_from_name, hash_string_sha256, validate_component_id
 
@@ -746,6 +748,47 @@ def attach_routes(
         except Exception as e:
             log_error(f"Error listing components: {str(e)}")
             raise HTTPException(status_code=500, detail="Internal server error")
+
+    @router.post(
+        "/components/{agent_id}/copy",
+        status_code=201,
+        operation_id="copy_agent",
+        summary="Copy a code-defined agent into Studio as a draft",
+    )
+    async def copy_agent(request: Request, agent_id: str, body: AgentCopy) -> StudioResult:
+        from dataclasses import replace
+
+        from agno.os.authz.run_context import request_authorization
+        from agno.run import RunContext
+        from agno.run.authorization import authorization_scope
+        from agno.tools.studio import StudioTools
+
+        if registry is None:
+            raise HTTPException(status_code=404, detail="Code-defined agent not found")
+        actor = get_scoped_user_id(request) or getattr(request.state, "user_id", None)
+        authority = request_authorization(request)
+        # The HTTP entry point needs the same source and dependency checks as Platform Builder.
+        try:
+            with authorization_scope(lambda: replace(authority, enforce_tools=True) if authority else None):
+                result = await StudioTools(registry=registry, db=db).acopy_agent(
+                    agent_id,
+                    body.new_agent_id,
+                    body.name,
+                    _agno_run_context=RunContext(run_id="", session_id="", user_id=actor),
+                )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="Access denied to copy this agent") from exc
+
+        response = StudioResult.model_validate_json(result)
+        if response.error:
+            status = {
+                "component_not_found": 404,
+                "component_conflict": 409,
+                "tool_not_allowed": 403,
+                "internal_error": 500,
+            }.get(response.error.code, 400)
+            raise HTTPException(status_code=status, detail=response.error.message)
+        return response
 
     @router.post(
         "/components",
