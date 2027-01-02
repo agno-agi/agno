@@ -64,11 +64,20 @@ def actor(user="alice", grants=None):
 @pytest.fixture(params=["sqlite", "postgres"])
 def server(request, tmp_path):
     if request.param == "postgres":
-        if not os.getenv("TEST_DB_URL"):
-            pytest.skip("Set TEST_DB_URL for the Postgres variant")
+        pytest.importorskip("psycopg")
+        from sqlalchemy.exc import OperationalError
+
         from agno.db.postgres import PostgresDb
 
-        db = PostgresDb(db_url=os.environ["TEST_DB_URL"], db_schema="evaltools_" + uuid4().hex)
+        url = os.getenv("TEST_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai")
+        db = PostgresDb(db_url=url, db_schema="evaltools_" + uuid4().hex)
+        try:
+            with db.db_engine.connect():
+                pass
+        except OperationalError:
+            if "TEST_DB_URL" in os.environ or os.getenv("CI"):
+                raise
+            pytest.skip("Local PostgreSQL is not running")
     else:
         db = SqliteDb(db_file=str(tmp_path / "evals.db"))
     model = LocalModel(id="offline", provider="local")
@@ -89,6 +98,7 @@ def server(request, tmp_path):
 
         with db.db_engine.begin() as conn:
             conn.execute(DropSchema(db.db_schema, cascade=True))
+        db.close()
 
 
 def test_tool_surface_and_parity(server):
@@ -868,3 +878,22 @@ def test_sync_edits_fail_closed(server):
     sid = json.loads(tools.save_eval_suite("Guide", strict, _agno_run_context=actor()))["suite_id"]
     assert not json.loads(tools.save_eval_suite("Guide", CASES, sid, 1, actor()))["ok"]
     assert server.db.get_eval_suite(sid)["revision"] == 1
+
+
+@pytest.mark.parametrize("provision", [True, False])
+def test_chat_runs_in_the_store_that_saved_the_suite(tmp_path, provision):
+    path = str(tmp_path / "shared.db")
+    agent_db = SqliteDb(db_file=path, eval_table="agent_evals")
+    os_db = SqliteDb(db_file=path, eval_table="app_evals")
+    assert agent_db.id == os_db.id
+    model = LocalModel(id="offline", provider="local")
+    docs = Agent(id="docs", db=agent_db, model=model, tools=[lookup], telemetry=False)
+    service = AgentOS(db=os_db, agents=[docs], telemetry=False, user_isolation=True, auto_provision_dbs=provision)
+    with TestClient(service.get_app()):
+        tools = EvalTools(service)
+        ctx = actor()
+        sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+        run = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        assert run["ok"], run
+        assert os_db.get_eval_run(run["run_id"]).eval_input["suite_id"] == sid
+        assert agent_db.get_eval_run(run["run_id"]) is None
