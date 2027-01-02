@@ -1979,6 +1979,15 @@ class AgentOS:
                 if not getattr(component, "_registry_excluded", False)
             ]
         )
+        # An application can replace the built-in operation during resync. Release
+        # its ID before the registry filters the application's own components.
+        operation = self._knowledge_workflow
+        if operation is not None and operation.id:
+            from agno.os.manager.knowledge import _application_owns_workflow_id
+
+            if _application_owns_workflow_id(self):
+                self.workflows = [w for w in self.workflows or [] if w is not operation]
+                self.registry._excluded_component_ids.discard(operation.id)
         if self._manager is not None:
             self.registry.exclude_components(self._manager.components)
 

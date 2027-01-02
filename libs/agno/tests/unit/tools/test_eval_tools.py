@@ -425,3 +425,35 @@ def test_default_evals_honor_target_pre_hooks(server):
     assert calls == ["rejected"]
     assert result["summary"]["passed"] == 0
     assert not result["cases"][0].get("tools_called")
+
+
+def test_opt_out_revokes_run_copies_but_preserves_standalone_tools(server):
+    managed = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
+    copied = next(t for t in server._manager.builder.deep_copy().tools if isinstance(t, EvalTools))
+    ctx = actor()
+    sid = json.loads(copied.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    server._manager.config.manage_evals = False
+    server.resync(server._manager_app)
+    with pytest.raises(PermissionError, match="disabled"):
+        managed.get_evals(_agno_run_context=ctx)
+    with pytest.raises(PermissionError, match="disabled"):
+        copied.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx)
+    standalone = EvalTools(server)
+    assert json.loads(standalone.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0
+
+
+@pytest.mark.parametrize("target", ["agents", "teams"])
+def test_target_requires_callers_route_permission_as_well_as_api_resource_access(server, target):
+    class ReadOnlyTargets(ScopeAuthorizationProvider):
+        def authorize_route(self, ctx, required_scopes):
+            if ctx.resource_type in ("agents", "teams") and ctx.action == "run":
+                return False
+            return super().authorize_route(ctx, required_scopes)
+
+    tools = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
+    ctx = actor()
+    ctx.authorization = RunAuthorization(ReadOnlyTargets(), ctx.authorization.context)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    with pytest.raises(PermissionError, match=f"{target}:docs:run"):
+        tools.run_eval_suite(sid, 1, _agno_run_context=ctx, **{"agent_id" if target == "agents" else "team_id": "docs"})
+    assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0

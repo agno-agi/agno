@@ -108,12 +108,15 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         runner = self._runner()
         if server is None or runner is None:
             return _error("AgentOS is no longer running")
-        if not any(isinstance(t, _ManagerKnowledgeTools) for t in server.manager.tools):
-            return _error("Knowledge management is disabled")
         if current_authorization() is None and (server.authorization or _authorization_enforced(server._manager_app)):
             raise PermissionError("Knowledge management requires an authorized caller")
         if operation == "remove_content":
             runner._person(ctx, server._manager_app, "remove knowledge content")
+        live = server.manager.tools
+        if not isinstance(live, list) or not any(
+            isinstance(t, _ManagerKnowledgeTools) and operation in t.functions for t in live
+        ):
+            return _error("Knowledge management is disabled")
         return await super()._call(operation, ctx, knowledge_id, **args)
 
     async def _operation(
@@ -152,26 +155,42 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         return receipt
 
 
+def _application_owns_workflow_id(os: Any) -> bool:
+    # The registry reserves IDs across all component types.
+    return any(
+        component is not os._knowledge_workflow and component.id == _WORKFLOW_ID
+        for components in (
+            os.agents,
+            os.teams,
+            os.workflows,
+            os.registry.agents,
+            os.registry.teams,
+            os.registry.workflows,
+        )
+        for component in components or []
+    )
+
+
 def _bind_workflow(os: Any) -> bool:
     """Never dispatch a built-in operation to an application or Studio workflow."""
-    from agno.db.base import ComponentType
-
     operation = os._knowledge_workflow
     workflows = os.workflows or []
-    if any(w.id == _WORKFLOW_ID for w in [*workflows, *os.registry.workflows]):
+    if _application_owns_workflow_id(os):
         return False
     try:
-        if os.db.get_component(_WORKFLOW_ID, component_type=ComponentType.WORKFLOW, include_deleted=True) is not None:
+        if os.db.get_component(_WORKFLOW_ID, include_deleted=True) is not None:
             return False
     except NotImplementedError:
         pass
 
     if operation is None:
+        if _WORKFLOW_ID in os.registry.excluded_component_ids:
+            return False
         operation = knowledge_workflow(os)
         operation.store_events = True
         operation.propagate_run_hooks_in_background(os.run_hooks_in_background)
-        os.registry.exclude_components([operation])
         os._knowledge_workflow = operation
+    os.registry.exclude_components([operation])
     os.workflows = [*workflows, operation]
     return True
 
@@ -182,11 +201,15 @@ def bind_knowledge(os: Any) -> None:
     from agno.utils.log import log_warning
 
     team = os.manager
-    tools = [tool for tool in team.tools or [] if not isinstance(tool, _ManagerKnowledgeTools)]
+    instructions = os._manager.instructions
+    if not isinstance(team.tools, list):
+        instructions.knowledge = instructions.knowledge_jobs = False
+        return
+    tools = [tool for tool in team.tools if not isinstance(tool, _ManagerKnowledgeTools)]
     managed = None
     jobs = False
-    if _inventory(os):
-        runner = next(tool for tool in tools if isinstance(tool, BackgroundRunTools))
+    runner = next((tool for tool in tools if isinstance(tool, BackgroundRunTools)), None)
+    if runner is not None and _inventory(os) and not any(isinstance(t, KnowledgeManagementTools) for t in tools):
         try:
             managed = _ManagerKnowledgeTools(os, runner)
         except ValueError as exc:
@@ -202,8 +225,8 @@ def bind_knowledge(os: Any) -> None:
     if managed is not None:
         tools.append(managed)
     team.tools = tools
-    team.instructions.knowledge = managed is not None
-    team.instructions.knowledge_jobs = jobs
+    instructions.knowledge = managed is not None
+    instructions.knowledge_jobs = jobs
 
 
 def _validate_discovery(discovered: int, published: int) -> None:

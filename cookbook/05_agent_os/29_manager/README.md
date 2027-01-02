@@ -137,9 +137,11 @@ Disable either capability independently or both together.
 manager = OSManager(manage_knowledge=False, manage_evals=False)
 ```
 
-An application tool with a matching name takes precedence over the corresponding
-built-in toolset. AgentOS also leaves an existing `manage-knowledge` workflow
-in place. Call `agent_os.resync(app)` after changing the registered components.
+If you supply a restricted `KnowledgeManagementTools` or `EvalTools` toolkit,
+Super Agent keeps its restrictions. A matching application tool name also
+takes precedence over the corresponding built-in toolset. AgentOS leaves
+an existing `manage-knowledge` component in place. Call `agent_os.resync(app)`
+after changing the registered components or management settings.
 
 These defaults grant no permissions. With authorization off, anyone who can
 reach Super Agent can request real changes and runs. Keep local development
@@ -251,7 +253,9 @@ persisted team/workflow members.
 | `name` | `Super Agent` | Display name only; the ID and member are fixed. |
 | `root` | `None` | Directory or `WorkspaceContextProvider` that Super Agent reads with `list_files`, `read_file` and `search_content`. |
 | `access_docs` | `True` | Gives Super Agent the Agno docs tools. Connection failures are nonfatal; set `False` for offline deployments. |
-| `tools`, `knowledge`, `learning` | Empty / `None` | Extra resources for Super Agent; not automatically available for builds. |
+| `tools`, `learning` | Empty / `None` | Extra resources for Super Agent. |
+| `manage_knowledge` | `True` | Manage eligible collections registered on AgentOS. Set to `False` to disable the built-in tools and workflow. |
+| `manage_evals` | `True` | Give Platform Builder saved evaluation tools when storage and targets are available. Set to `False` to disable them. |
 | `notes` | `None` | A `FileSystem` Super Agent keeps notes in, through tools named `notes_...`. Without one it has no notes and says it has nowhere to keep one. Left with `user_scoped` unset it is shared: one notebook for everyone, including when user isolation is on. Put the same FileSystem's `tools()` in the registry to give the notebook to built agents. |
 | `instructions` | `None` | Appends instructions to Super Agent's prompt. |
 | `required_env` | Empty | Names whose presence diagnostics checks; values are never returned. |

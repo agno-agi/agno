@@ -207,3 +207,67 @@ async def test_local_development_and_public_request_isolation(db):
             await evals.aget_evals(_agno_run_context=ctx)
     finally:
         _public_request.reset(token)
+
+
+def test_explicit_knowledge_toolkit_controls_the_entire_capability(db):
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    custom = KnowledgeManagementTools(kb, ingest_text=True, include_tools=["ingest_text"])
+    server = AgentOS(
+        db=db, knowledge=[kb], manager=OSManager(model=MODEL, access_docs=False, tools=[custom]), telemetry=False
+    )
+    server.resync(server.get_app())
+    assert [t for t in server.manager.tools if isinstance(t, KnowledgeManagementTools)] == [custom]
+    assert not server.workflows
+
+
+def test_resync_preserves_application_tools_and_instructions(db):
+    server = AgentOS(
+        db=db,
+        agents=[Agent(id="docs", model=MODEL)],
+        knowledge=[Knowledge(db=db, name="Docs")],
+        manager=OSManager(model=MODEL, access_docs=False),
+        telemetry=False,
+    )
+    app = server.get_app()
+    builder = server._manager.builder
+    custom = EvalTools(server, include_tools=["get_evals"])
+    builder.tools.append(custom)
+    builder.instructions.append("Check with the operator.")
+    server.resync(app)
+    assert [t for t in builder.tools if isinstance(t, EvalTools)] == [custom]
+    assert BUILDER_EVAL_INSTRUCTIONS not in builder.instructions
+    assert EVAL_INSTRUCTIONS not in server.manager.instructions()
+    assert "Check with the operator." in builder.instructions
+
+    builder.tools.remove(custom)
+    server.manager.instructions = ["Application instructions"]
+    server.resync(app)
+    assert server.manager.instructions == ["Application instructions"]
+    assert "Check with the operator." in builder.instructions
+    assert builder.instructions.count(BUILDER_EVAL_INSTRUCTIONS) == 1
+
+
+def test_existing_agent_keeps_its_registry_id(db):
+    agent = Agent(id="manage-knowledge", model=MODEL)
+    server = AgentOS(
+        db=db,
+        agents=[agent],
+        knowledge=[Knowledge(db=db, name="Docs", vector_db=MagicMock())],
+        manager=OSManager(model=MODEL, access_docs=False),
+        telemetry=False,
+    )
+    server.resync(server.get_app())
+    assert agent in server.registry.agents
+    assert not server.registry.is_component_excluded(agent)
+    assert not server.workflows
+
+
+def test_partial_storage_does_not_advertise_evals(db, monkeypatch):
+    monkeypatch.setattr(db, "get_eval_runs", None)
+    server = AgentOS(
+        db=db,
+        agents=[Agent(id="docs", model=MODEL)],
+        manager=OSManager(model=MODEL, access_docs=False),
+        telemetry=False,
+    )
+    _assert_management(server, knowledge=False, evals=False)

@@ -4,7 +4,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
-from weakref import ref
+from weakref import ReferenceType, ref
 
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
@@ -15,7 +15,7 @@ from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.evals.saved import _call, _suite
 from agno.os.routers.evals.schemas import SavedEvalCase, SavedEvalSuiteDefinition, SavedEvalSuiteRunInput
 from agno.run import RunContext
-from agno.run.authorization import requires_permission
+from agno.run.authorization import current_authorization, requires_permission
 from agno.tools.toolkit import Toolkit
 from agno.utils.log import log_error
 
@@ -146,6 +146,9 @@ class EvalTools(Toolkit):
     """
 
     _private_management = True
+    # Per-run copies keep a weak reference to the original builder registration.
+    # Standalone EvalTools are independent of the Super Agent settings.
+    _manager_binding: Optional["ReferenceType[EvalTools]"] = None
 
     def __init__(self, agent_os: "AgentOS", *, max_cases: int = 20, **kwargs: Any):
         self._os = ref(agent_os)
@@ -173,6 +176,15 @@ class EvalTools(Toolkit):
             raise ValueError("A local AgentOS database is required.")
         if _public_request.get() is not None:
             raise PermissionError("Public runs cannot manage evals.")
+        if self._manager_binding is not None:
+            manager = server._manager
+            if (
+                manager is None
+                or not manager.config.manage_evals
+                or manager.eval_tools is None
+                or manager.eval_tools is not self._manager_binding()
+            ):
+                raise PermissionError("Super Agent evaluation management is disabled.")
         _require_human_creation(ctx, "manage evals")
         authority, user = _run_context_identity(ctx)
         app = server._manager_app or server._schedule_app or server.get_app()
@@ -374,6 +386,11 @@ class EvalTools(Toolkit):
         target = SavedEvalSuiteRunInput(agent_id=agent_id, team_id=team_id, revision=revision, version=version)
         if (agent_id or team_id) in RESERVED_MANAGER_IDS:
             raise ValueError("Choose a user agent or team.")
+        # The run authority can be narrower than the deployment provider used by
+        # the saved-suite endpoint. Require both the route grant and its resource check.
+        authority = current_authorization()
+        if authority is not None:
+            await authority.arequire("agents" if agent_id else "teams", "run", agent_id or team_id)
         suite = _suite(await access.call(access.db.get_eval_suite, suite_id))
         if len(suite.cases) > self.max_cases:
             raise ValueError(f"This chat can run up to {self.max_cases} cases at once.")

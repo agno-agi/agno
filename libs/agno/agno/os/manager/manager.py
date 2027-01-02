@@ -58,6 +58,7 @@ from agno.team import Team
 
 if TYPE_CHECKING:
     from agno.os.app import AgentOS
+    from agno.tools.eval import EvalTools
 
 
 @dataclass
@@ -67,14 +68,15 @@ class _Manager:
     config: OSManager
     team: Team
     builder: Agent
+    instructions: "_ManagerInstructions"
+    eval_tools: Optional["EvalTools"] = None
 
     def _bind_management(self, os: "AgentOS") -> None:
         """Refresh private tools and their instructions after component discovery."""
         from agno.db.base import BaseDb
         from agno.os.routers.evals.schemas import EvalSuiteInput
 
-        instructions = cast(_ManagerInstructions, self.team.instructions)
-        if (self.config.manage_knowledge and os.knowledge_instances) or instructions.knowledge:
+        if (self.config.manage_knowledge and os.knowledge_instances) or self.instructions.knowledge:
             from agno.os.manager.knowledge import bind_knowledge
 
             bind_knowledge(os)
@@ -88,33 +90,56 @@ class _Manager:
             and isinstance(db, BaseDb)
             and all(
                 callable(getattr(db, method, None)) and getattr(type(db), method, None) is not getattr(BaseDb, method)
-                for method in ("create_eval_suite", "get_eval_suite", "get_eval_suites", "update_eval_suite")
+                for method in (
+                    "create_eval_suite",
+                    "get_eval_suite",
+                    "get_eval_suites",
+                    "update_eval_suite",
+                    "create_eval_run",
+                    "get_eval_run",
+                    "get_eval_runs",
+                )
             )
             and (
                 versioned
                 or any(agent.id not in RESERVED_MANAGER_IDS for agent in os._agents)
                 or any(team.id not in RESERVED_MANAGER_IDS for team in os._teams)
             )
-            and not _tool_names(self.config.tools).intersection({"get_evals", "save_eval_suite", "run_eval_suite"})
         )
-        if enabled == instructions.evals:
-            return
-        from agno.tools.eval import EvalTools
+        # A restricted application toolkit owns the whole capability. Never invoke
+        # application tool factories at discovery time or replace their results.
+        managed = None
+        tools = self.builder.tools
+        if enabled and isinstance(tools, list) and isinstance(self.team.tools, list):
+            from agno.tools.eval import EvalTools
 
-        assert isinstance(self.builder.tools, list)
-        tools = [tool for tool in self.builder.tools if not isinstance(tool, EvalTools)]
-        prompts = [BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS]
-        if enabled:
-            tools.append(EvalTools(os))
-            prompts.append(BUILDER_EVAL_INSTRUCTIONS)
-            prompts.append(
+            custom = [t for t in [*self.team.tools, *tools] if t is not self.eval_tools]
+            if not any(isinstance(t, EvalTools) for t in custom) and not _tool_names(custom).intersection(
+                {"get_evals", "save_eval_suite", "run_eval_suite"}
+            ):
+                if self.eval_tools is not None and self.eval_tools in tools:
+                    return
+                managed = EvalTools(os)
+                managed._manager_binding = ref(managed)
+
+        if managed is self.eval_tools:
+            return
+        if isinstance(tools, list):
+            self.builder.tools = [t for t in tools if t is not self.eval_tools]
+            if managed is not None:
+                self.builder.tools.append(managed)
+        self.eval_tools = managed
+        self.instructions.evals = managed is not None
+        if isinstance(self.builder.instructions, list):
+            guidance = (
                 "Omit version for code-defined targets. Pin the exact Studio version for drafts."
                 if versioned
                 else "Only registered targets support evals here. Omit version. Decline requests for Studio versions."
             )
-        self.builder.tools = tools
-        self.builder.instructions = prompts
-        instructions.evals = enabled
+            prompts = [p for p in self.builder.instructions if p not in (BUILDER_EVAL_INSTRUCTIONS, guidance)]
+            if managed is not None:
+                prompts.extend([BUILDER_EVAL_INSTRUCTIONS, guidance])
+            self.builder.instructions = prompts
 
     @property
     def components(self) -> List[Any]:
@@ -837,6 +862,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     if config.instructions:
         instructions.append(config.instructions)
 
+    manager_instructions = _ManagerInstructions(instructions, runner, config, company_db)
     team = Team(
         id=config.id,
         # Saves the conversation state after each tool batch, so a cut turn's started work is on record.
@@ -849,7 +875,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         learning=config.learning,
         tools=tools,
         members=[builder],
-        instructions=_ManagerInstructions(instructions, runner, config, company_db),
+        instructions=manager_instructions,
         # Nothing in the system message or the person's message is a template. The one template,
         # OSManager(instructions=...), is filled in where the instructions are built.
         resolve_in_context=False,
@@ -904,12 +930,12 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     # message.
     if not block_is_sent():
         team.add_datetime_to_context = True
-    team.instructions.linked_work = block_is_sent  # type: ignore[union-attr]
+    manager_instructions.linked_work = block_is_sent
     if config.proactive is not None:
         from agno.os.manager.proactive import _instructions
 
         # Said at each run: Slack is attached, and the channel is looked up, after Super Agent is built.
-        team.instructions.proactive = lambda: _instructions(agent_os)  # type: ignore[union-attr]
+        manager_instructions.proactive = lambda: _instructions(agent_os)
     registry.reserve_component_ids(RESERVED_MEMBER_IDS | {config.id})
     registry.exclude_components([team, builder])
-    return _Manager(config=config, team=team, builder=builder)
+    return _Manager(config=config, team=team, builder=builder, instructions=manager_instructions)

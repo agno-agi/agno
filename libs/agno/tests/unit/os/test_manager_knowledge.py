@@ -99,7 +99,8 @@ def test_defaults_and_inventory_resync(tmp_path):
     assert sum(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools) == 1
 
 
-def test_resync_preserves_builtin_workflow_identity(tmp_path):
+@pytest.mark.parametrize("replace", [True, False])
+def test_resync_preserves_builtin_workflow_identity(tmp_path, replace):
     from agno.workflow import Workflow
 
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
@@ -112,9 +113,11 @@ def test_resync_preserves_builtin_workflow_identity(tmp_path):
     server.resync(app)
     assert server._workflows == [original]
     assert not server.registry.workflows
-    server.workflows = [Workflow(id="manage-knowledge", name="Application workflow")]
+    custom = Workflow(id="manage-knowledge", name="Application workflow")
+    server.workflows = [custom] if replace else [original, custom]
     server.resync(app)
     assert server._workflows[0].name == "Application workflow"
+    assert server.registry.workflows == server._workflows
     assert len(server._workflows) == 1
     assert not any(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools)
 
