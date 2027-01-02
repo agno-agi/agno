@@ -3024,6 +3024,12 @@ class Knowledge(RemoteKnowledge):
         if not content.url:
             raise ValueError("No url provided")
 
+        # Identify legacy uploads before adding source metadata or deriving a name.
+        # New sites can skip the unscoped catalog lookup for every page.
+        legacy_site = self.contents_db is not None and content.content_hash == self._build_content_hash(
+            content, scoped=False
+        )
+
         # Store URL source metadata in _agno for source tracking
         content.metadata = set_agno_metadata(content.metadata, "source_type", "url")
         content.metadata = set_agno_metadata(content.metadata, "source_url", content.url)
@@ -3174,6 +3180,7 @@ class Knowledge(RemoteKnowledge):
                 name_was_auto,
                 discovery_incomplete=discovery_incomplete,
                 legacy_promotion=previous_row_owned_vectors and not previous_children,
+                legacy_site=legacy_site,
             )
             return
 
@@ -3214,6 +3221,12 @@ class Knowledge(RemoteKnowledge):
 
         if not content.url:
             raise ValueError("No url provided")
+
+        # Identify legacy uploads before adding source metadata or deriving a name.
+        # New sites can skip the unscoped catalog lookup for every page.
+        legacy_site = self.contents_db is not None and content.content_hash == self._build_content_hash(
+            content, scoped=False
+        )
 
         # Store URL source metadata in _agno for source tracking
         content.metadata = set_agno_metadata(content.metadata, "source_type", "url")
@@ -3358,6 +3371,7 @@ class Knowledge(RemoteKnowledge):
                 name_was_auto,
                 discovery_incomplete=discovery_incomplete,
                 legacy_promotion=previous_row_owned_vectors and not previous_children,
+                legacy_site=legacy_site,
             )
             return
 
@@ -3856,6 +3870,7 @@ class Knowledge(RemoteKnowledge):
         name_was_auto: bool,
         discovery_incomplete: bool = False,
         legacy_promotion: bool = False,
+        legacy_site: bool = False,
     ) -> None:
         """Land a multi-page read as one content row per page under the site row.
 
@@ -3903,7 +3918,6 @@ class Knowledge(RemoteKnowledge):
         source_kind: Optional[str] = None
         site_owns_vectors = False
 
-        previous_ids = set(previous_children)
         for source_url, source_docs in docs_by_source.items():
             child, digest, error, extractor, doc_source = self._prepare_page_child(content, source_url, source_docs)
             if child.id == content.id:
@@ -3927,9 +3941,9 @@ class Knowledge(RemoteKnowledge):
             assert child.id is not None
             previous_digest: Optional[str] = None
             if self.contents_db is not None:
-                # A legacy site can still reference a page another upload took over.
-                # Reuse its ID only if the catalog confirms the same owner and parent.
-                legacy = await self._acatalog_row(child.id, content.user_id) if child.id in previous_ids else None
+                # A restart can leave a page out of the site's list, and a takeover
+                # can leave a stale entry. The page row records its current owner.
+                legacy = await self._acatalog_row(child.id, content.user_id) if legacy_site else None
                 if legacy is not None and self._owns_upload(legacy, child, content.id):
                     previous_digest = get_agno_metadata(legacy.metadata, "content_digest")
                 else:
@@ -4081,6 +4095,7 @@ class Knowledge(RemoteKnowledge):
         name_was_auto: bool,
         discovery_incomplete: bool = False,
         legacy_promotion: bool = False,
+        legacy_site: bool = False,
     ) -> None:
         """Synchronous version of _aload_url_page_groups."""
         from agno.vectordb import VectorDb
@@ -4114,7 +4129,6 @@ class Knowledge(RemoteKnowledge):
         source_kind: Optional[str] = None
         site_owns_vectors = False
 
-        previous_ids = set(previous_children)
         for source_url, source_docs in docs_by_source.items():
             child, digest, error, extractor, doc_source = self._prepare_page_child(content, source_url, source_docs)
             if child.id == content.id:
@@ -4136,9 +4150,9 @@ class Knowledge(RemoteKnowledge):
             assert child.id is not None
             previous_digest: Optional[str] = None
             if self.contents_db is not None:
-                # A legacy site can still reference a page another upload took over.
-                # Reuse its ID only if the catalog confirms the same owner and parent.
-                legacy = self._catalog_row(child.id, content.user_id) if child.id in previous_ids else None
+                # A restart can leave a page out of the site's list, and a takeover
+                # can leave a stale entry. The page row records its current owner.
+                legacy = self._catalog_row(child.id, content.user_id) if legacy_site else None
                 if legacy is not None and self._owns_upload(legacy, child, content.id):
                     previous_digest = get_agno_metadata(legacy.metadata, "content_digest")
                 else:

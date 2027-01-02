@@ -1243,7 +1243,8 @@ async def test_same_site_in_two_collections_keeps_separate_pages_and_vectors(vec
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-async def test_upgrade_reuses_only_pages_still_owned_by_the_site(vector_db, tmp_path, use_async):
+@pytest.mark.parametrize("site_state", ["completed", "interrupted_insert", "interrupted_refresh"])
+async def test_upgrade_reuses_only_pages_still_owned_by_the_site(vector_db, tmp_path, use_async, site_state):
     kb = _kb(tmp_path, vector_db)
 
     # Before URL scoping, inserting a sitemap with and without its default
@@ -1267,8 +1268,15 @@ async def test_upgrade_reuses_only_pages_still_owned_by_the_site(vector_db, tmp_
             )
         )
 
-    seed(site_id, kb.name, children=[first, second, stale])
-    seed(first, kb.name, parent_id=site_id)
+    # A restart after writing the first page can leave no child list on
+    # initial ingestion, or the old list on refresh.
+    if site_state == "interrupted_insert":
+        seed(site_id, kb.name)
+    elif site_state == "interrupted_refresh":
+        seed(site_id, kb.name, children=[second, stale])
+    else:
+        seed(site_id, kb.name, children=[first, second, stale])
+    seed(first, kb.name, parent_id=site_id, content_digest=hashlib.sha256(b"one").hexdigest())
     seed(other_site, "Manual", children=[second, stale])
     seed(second, "Manual", parent_id=other_site)
     seed(stale, "Manual", parent_id=other_site)
@@ -1282,7 +1290,10 @@ async def test_upgrade_reuses_only_pages_still_owned_by_the_site(vector_db, tmp_
 
     own_ids = {row.id for row in kb.get_content()[0]}
     assert len(own_ids) == 3 and {site_id, first} < own_ids
+    assert len(vector_db.inserted_documents) == 1
+    assert vector_db.inserted_documents[0].content_id == _child_by_url(_rows(kb), PAGE_TWO).id
     assert set(get_agno_metadata(kb.get_content_by_id(site_id).metadata, "children")) == own_ids - {site_id}
     assert await kb.aremove_content_by_id(site_id)
+    assert first in {key for key, _ in deleted}
     assert {r.id for r in _rows(kb)} == {other_site, second, stale}
     assert {other_site, second, stale}.isdisjoint(key for key, _ in deleted)

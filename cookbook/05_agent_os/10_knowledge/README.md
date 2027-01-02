@@ -132,6 +132,14 @@ pages returned by a multi-page URL reader. Re-uploading preserves existing
 IDs for rows still owned by that collection and user. If an earlier upload
 replaced another collection’s row, re-ingest the URL in the affected collection.
 
+If you add a catalog to a vector-only collection or replace its catalog,
+restore the matching catalog rows or re-ingest into a fresh vector table.
+Without those rows, Agno cannot verify ownership and re-ingesting into
+the old table can duplicate search results.
+
+When switching between the SDK and HTTP uploads, pass the same explicit
+`name` for the URL. Their default names differ and can create separate rows.
+
 Managed sites can share a display name on AgentOS routes when their IDs and
 storage namespaces differ. Saved components still resolve knowledge by name
 in the registry.
