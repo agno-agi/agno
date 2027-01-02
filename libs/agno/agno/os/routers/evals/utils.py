@@ -340,8 +340,8 @@ def build_posted_suite(
         )
         for case_input, judge_model in zip(eval_suite_input.cases, judge_models)
     )
-    # The posted suite exists for this request only, so it gets a throwaway id.
-    return EvalSuite(id=str(uuid4()), name=eval_suite_input.name, cases=cases)
+    saved = eval_suite_input._saved_definition
+    return EvalSuite(id=saved.id if saved else str(uuid4()), name=eval_suite_input.name, cases=cases)
 
 
 def apply_case_overrides(selected: Tuple[Case, ...], overrides: Dict[str, Any]) -> Tuple[Case, ...]:

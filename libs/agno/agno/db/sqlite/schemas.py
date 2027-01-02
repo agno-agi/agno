@@ -89,6 +89,17 @@ USER_MEMORY_TABLE_SCHEMA = {
     "updated_at": {"type": BigInteger, "nullable": True, "index": True},
 }
 
+EVAL_SUITES_TABLE_SCHEMA = {
+    "id": {"type": String, "primary_key": True, "nullable": False},
+    "name": {"type": String, "nullable": False},
+    "revision": {"type": Integer, "nullable": False},
+    "user_id": {"type": String, "nullable": True, "index": True},
+    "cases": {"type": JSON, "nullable": False},
+    "default_timeout": {"type": Integer, "nullable": False},
+    "created_at": {"type": BigInteger, "nullable": False},
+    "updated_at": {"type": BigInteger, "nullable": False, "index": True},
+}
+
 EVAL_TABLE_SCHEMA = {
     "run_id": {"type": String, "primary_key": True, "nullable": False},
     "eval_type": {"type": String, "nullable": False},
@@ -701,6 +712,7 @@ def get_table_schema_definition(
         "sessions": SESSION_TABLE_SCHEMA,
         # "runs" is handled by _get_run_table_schema above (needs session_table_name)
         "evals": EVAL_TABLE_SCHEMA,
+        "eval_suites": EVAL_SUITES_TABLE_SCHEMA,
         "metrics": METRICS_TABLE_SCHEMA,
         "component_metrics": COMPONENT_METRICS_TABLE_SCHEMA,
         "aggregate_metrics": AGGREGATE_METRICS_TABLE_SCHEMA,

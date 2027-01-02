@@ -37,6 +37,7 @@ from agno.os.middleware.user_scope import (
     caller_is_admin,
     get_scoped_user_id,
 )
+from agno.os.routers.evals.saved import attach_saved_eval_routes, suite_run_input_snapshot
 from agno.os.routers.evals.schemas import (
     DeleteEvalRunsRequest,
     EvalRunInput,
@@ -428,6 +429,8 @@ def attach_routes(
             raise HTTPException(status_code=400, detail="Select two distinct registered suite runs")
         baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
         try:
+            if inputs.get("suite_revision") != baseline["eval_input"].get("suite_revision"):
+                raise ValueError("Comparison requires the same saved suite revision")
             return compare_runs(
                 candidate_run_id,
                 candidate["eval_data"],
@@ -1444,7 +1447,7 @@ def attach_routes(
             timeout=eval_suite_input.default_timeout,
             # A run's dependencies are never stored, as on the run routes, so they stay out of the saved
             # eval_input that GET /eval-runs returns to every evals:read caller.
-            eval_input=eval_suite_input.model_dump(exclude={"cases": {"__all__": {"dependencies"}}}),
+            eval_input=suite_run_input_snapshot(eval_suite_input),
             background=background,
             # The queue worker reruns the posted cases, so its ticket keeps their dependencies, as a queued
             # agent run's ticket keeps the run's.
@@ -1454,6 +1457,7 @@ def attach_routes(
             response.status_code = 202
         return eval_run
 
+    attach_saved_eval_routes(router, dbs, run_eval_suite_from_body)
     return router
 
 

@@ -1,8 +1,8 @@
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from agno.db.schemas.evals import EvalType
 from agno.eval import AccuracyResult, AgentAsJudgeResult, PerformanceResult, ReliabilityResult
@@ -225,14 +225,12 @@ class EvalSchema(BaseModel):
         )
 
 
-class EvalSuiteCaseInput(BaseModel):
+class _EvalCaseChecks(BaseModel):
     # A field Case does not have is refused, as Case(...) refuses an unknown keyword.
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., description="Name of the case", min_length=1, max_length=255)
     input: str = Field(..., description="Input text/query for the case", min_length=1)
-    agent_id: Optional[str] = Field(None, description="Agent ID the case runs; exactly one of agent_id or team_id")
-    team_id: Optional[str] = Field(None, description="Team ID the case runs; exactly one of agent_id or team_id")
     tags: List[str] = Field(default_factory=list, description="Tags the case can be selected by")
     timeout_seconds: Optional[int] = Field(None, description="Per-case timeout in seconds", ge=1)
     criteria: Optional[str] = Field(None, description="What the judge checks the output for", min_length=1)
@@ -244,6 +242,21 @@ class EvalSuiteCaseInput(BaseModel):
         None, description="Model ID that judges this case; defaults to the eval judge"
     )
     judge_model_provider: Optional[str] = Field(None, description="Provider of judge_model_id, e.g. anthropic")
+
+    @model_validator(mode="after")
+    def validate_checks(self) -> "_EvalCaseChecks":
+        if bool(self.judge_model_id) != bool(self.judge_model_provider):
+            raise ValueError("judge_model_id and judge_model_provider must be set together")
+        if self.criteria and not self.criteria.strip():
+            raise ValueError("criteria cannot be whitespace")
+        if not self.criteria and not self.expected_tool_calls:
+            raise ValueError("Each case requires criteria or expected_tool_calls")
+        return self
+
+
+class EvalSuiteCaseInput(_EvalCaseChecks):
+    agent_id: Optional[str] = Field(None, description="Agent ID the case runs; exactly one of agent_id or team_id")
+    team_id: Optional[str] = Field(None, description="Team ID the case runs; exactly one of agent_id or team_id")
     session_id: Optional[str] = Field(None, description="Session to run in; cases sharing one continue a conversation")
     session_state: Optional[Dict[str, Any]] = Field(None, description="Session state for the run")
     dependencies: Optional[Dict[str, Any]] = Field(None, description="Dependencies for the run")
@@ -254,16 +267,76 @@ class EvalSuiteCaseInput(BaseModel):
     def validate_case(self) -> "EvalSuiteCaseInput":
         if bool(self.agent_id) == bool(self.team_id):
             raise ValueError("Each case requires exactly one of agent_id or team_id")
-        if bool(self.judge_model_id) != bool(self.judge_model_provider):
-            raise ValueError("judge_model_id and judge_model_provider must be set together")
-        if self.criteria and not self.criteria.strip():
-            raise ValueError("criteria cannot be whitespace")
-        if not self.criteria and not self.expected_tool_calls:
-            raise ValueError("Each case requires criteria or expected_tool_calls")
         return self
 
 
+class SavedEvalCase(_EvalCaseChecks):
+    conversation: Optional[str] = Field(
+        None, min_length=1, description="Turns with the same label share a fresh session in each run"
+    )
+    sources: List[str] = Field(default_factory=list, description="Supporting references for maintainers")
+
+
+class SavedEvalSuiteDefinition(BaseModel):
+    """Reusable checks with no executable target or session credentials."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=255, pattern=r"\S")
+    cases: List[SavedEvalCase] = Field(min_length=1)
+    default_timeout: int = Field(120, ge=1, le=2**31 - 1)
+
+    def _definition_payload(self) -> Dict[str, Any]:
+        # A fetched suite can be edited and submitted again. Keep its server-owned fields out.
+        return self.model_dump(mode="json", include=set(SavedEvalSuiteDefinition.model_fields))
+
+    @model_validator(mode="after")
+    def unique_cases(self) -> "SavedEvalSuiteDefinition":
+        _validate_case_names(self.cases)
+        return self
+
+
+class SavedEvalSuiteSummary(BaseModel):
+    id: str
+    name: str
+    revision: int
+    created_at: int
+    updated_at: int
+
+
+class SavedEvalSuite(SavedEvalSuiteDefinition):
+    id: str
+    revision: int
+    created_at: int
+    updated_at: int
+    user_id: Optional[str] = None
+
+
+class SavedEvalSuiteRunInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int = Field(ge=1, strict=True, description="Run only if this is still the current suite revision")
+    agent_id: Optional[str] = Field(None, min_length=1)
+    team_id: Optional[str] = Field(None, min_length=1)
+    version: Optional[int] = Field(
+        None, strict=True, ge=1, le=2**31 - 1, description="Pinned target version on servers supporting versioned evals"
+    )
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "SavedEvalSuiteRunInput":
+        if bool(self.agent_id) == bool(self.team_id):
+            raise ValueError("Specify exactly one of agent_id or team_id")
+        return self
+
+
+def _validate_case_names(cases: Sequence[_EvalCaseChecks]) -> None:
+    if len({c.name for c in cases}) != len(cases) or any(not c.name.strip() or c.name.strip() != c.name for c in cases):
+        raise ValueError("case names must be unique and nonblank without surrounding whitespace")
+
+
 class EvalSuiteInput(BaseModel):
+    # Populated by the server only. Posted cases cannot claim to be a saved revision.
+    _saved_definition: Optional[SavedEvalSuite] = PrivateAttr(default=None)
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., description="Name for the suite run", min_length=1, max_length=255)
@@ -274,10 +347,7 @@ class EvalSuiteInput(BaseModel):
 
     @model_validator(mode="after")
     def unique_cases(self) -> "EvalSuiteInput":
-        if len({c.name for c in self.cases}) != len(self.cases) or any(
-            not c.name.strip() or c.name.strip() != c.name for c in self.cases
-        ):
-            raise ValueError("case names must be unique and nonblank without surrounding whitespace")
+        _validate_case_names(self.cases)
         return self
 
 
