@@ -486,12 +486,63 @@ def test_sync_and_rest_evaluations_share_the_serving_loop(tmp_path, monkeypatch)
         assert len(loops) >= 3 and len(set(loops)) == 1
 
 
+def test_sync_tools_share_the_rest_asyncpg_pool():
+    if not os.getenv("TEST_DB_URL"):
+        pytest.skip("Set TEST_DB_URL for async Postgres")
+    pytest.importorskip("asyncpg")
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.schema import DropSchema
+
+    from agno.db.postgres import AsyncPostgresDb
+
+    url = make_url(os.environ["TEST_DB_URL"]).set(drivername="postgresql+asyncpg")
+    # Reuse the connection opened by REST so a second event loop cannot go unnoticed.
+    engine = create_async_engine(url, pool_size=1, max_overflow=0)
+    db = AsyncPostgresDb(db_engine=engine, db_schema="evaltools_" + uuid4().hex)
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=db,
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        goals=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+
+    async def cleanup():
+        async with engine.begin() as conn:
+            await conn.execute(DropSchema(db.db_schema, cascade=True, if_exists=True))
+
+    with TestClient(server.get_app()) as client:
+        try:
+            response = client.post("/saved-eval-suites", json={"name": "Guide", "cases": CASES})
+            assert response.status_code == 201, response.text
+            sid = response.json()["id"]
+            detail = json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))
+            assert detail["ok"] and detail["suite"]["revision"] == 1, detail
+            saved = json.loads(tools.save_eval_suite("Updated", CASES, sid, 1, ctx))
+            assert saved["ok"] and saved["revision"] == 2, saved
+            run = json.loads(tools.run_eval_suite(sid, 2, "docs", _agno_run_context=ctx))
+            assert run["ok"] and run["summary"]["passed"] == 1, run
+            inspected = json.loads(tools.get_evals(run_id=run["run_id"], _agno_run_context=ctx))
+            assert inspected["revision"] == 2 and inspected["cases"][0]["tools_called"] == ["lookup"]
+            assert client.get(f"/saved-eval-suites/{sid}").json()["name"] == "Updated"
+        finally:
+            client.portal.call(cleanup)
+
+
 @pytest.mark.asyncio
 async def test_sync_eval_does_not_block_its_own_serving_loop(tmp_path):
     server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "local.db")), manager=False, telemetry=False)
     app = server.get_app()
     tools = EvalTools(server)
     async with app.router.lifespan_context(app):
+        with pytest.raises(RuntimeError, match="await aget_evals"):
+            tools.get_evals()
+        with pytest.raises(RuntimeError, match="await asave_eval_suite"):
+            tools.save_eval_suite("Guide", CASES)
         with pytest.raises(RuntimeError, match="await arun_eval_suite"):
             tools.run_eval_suite("suite", 1, "docs")
     assert server._serving_loop is None
@@ -552,6 +603,10 @@ def test_team_run_filter(server, monkeypatch):
     assert result["ok"] and result["summary"]["passed"] == 1, result
     runs = json.loads(tools.get_evals(team_id="helpers", _agno_run_context=ctx))
     assert runs["total"] == 1 and runs["runs"][0]["run_id"] == result["run_id"]
+    filters = {"suite_id": sid, "run_id": result["run_id"], "_agno_run_context": ctx}
+    assert json.loads(tools.get_evals(team_id="helpers", **filters))["cases"]
+    mismatch = json.loads(tools.get_evals(team_id="other", **filters))
+    assert not mismatch["ok"] and "cases" not in mismatch
     assert json.loads(tools.get_evals(team_id="other", _agno_run_context=ctx))["total"] == 0
     assert json.loads(tools.get_evals(team_id="helpers", _agno_run_context=actor("bob")))["total"] == 0
     assert not json.loads(tools.get_evals(team_id="helpers", agent_id="docs", _agno_run_context=ctx))["ok"]

@@ -3,6 +3,7 @@
 import asyncio
 import atexit
 import json
+from collections.abc import Coroutine
 from contextlib import ExitStack
 from dataclasses import dataclass
 from threading import Lock
@@ -191,6 +192,20 @@ class EvalTools(Toolkit):
             **kwargs,
         )
 
+    def _call_sync(self, method: Callable[..., Coroutine[Any, Any, str]], *args: Any) -> str:
+        """Keep database connections and model clients on the same event loop as REST."""
+        server = self._os()
+        loop = server._serving_loop if server is not None else None
+        if loop is None:
+            return _sync_portal().call(method, *args)
+        try:
+            caller_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            caller_loop = None
+        if caller_loop is loop:
+            raise RuntimeError(f"Use await {method.__name__}() on the AgentOS serving loop.")
+        return asyncio.run_coroutine_threadsafe(method(*args), loop).result()
+
     async def _access(self, ctx: Optional[RunContext], method: str, path: str, *actions: str) -> _Access:
         from agno.company.routines import _person_request
         from agno.os._public_context import _public_request
@@ -231,7 +246,7 @@ class EvalTools(Toolkit):
         team_id: Optional[str] = None,
     ) -> str:
         """Call without filters to list saved suites. suite_id returns a suite and recent runs. Use agent_id or team_id to filter runs by target. Pass run_id for answers, optionally compare_with a baseline run ID. With run_id, any suite_id, agent_id or team_id filter must match the run. Each case's tools_called comes from that turn's run, including nested team members. Pages start at 1, limit 1 to 50."""
-        return _sync_portal().call(
+        return self._call_sync(
             self.aget_evals, suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context, team_id
         )
 
@@ -334,7 +349,7 @@ class EvalTools(Toolkit):
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
         """Create a saved suite or replace all cases using suite_id and expected_revision. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Set allow_additional_tool_calls=false to fail if other tools are called. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
-        return _sync_portal().call(self.asave_eval_suite, name, cases, suite_id, expected_revision, _agno_run_context)
+        return self._call_sync(self.asave_eval_suite, name, cases, suite_id, expected_revision, _agno_run_context)
 
     @requires_permission()
     async def asave_eval_suite(
@@ -392,19 +407,9 @@ class EvalTools(Toolkit):
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
         """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Each case reports expected tools, whether extras were allowed and tools_called from that turn's run, including nested team members. The target's tools really execute."""
-        # REST and chat share the target model and its loop-bound HTTP connections.
-        args = (suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
-        server = self._os()
-        loop = server._serving_loop if server is not None else None
-        if loop is None:
-            return _sync_portal().call(self.arun_eval_suite, *args)
-        try:
-            caller_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            caller_loop = None
-        if caller_loop is loop:
-            raise RuntimeError("Use await arun_eval_suite() on the AgentOS serving loop.")
-        return asyncio.run_coroutine_threadsafe(self.arun_eval_suite(*args), loop).result()
+        return self._call_sync(
+            self.arun_eval_suite, suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context
+        )
 
     @requires_permission()
     async def arun_eval_suite(

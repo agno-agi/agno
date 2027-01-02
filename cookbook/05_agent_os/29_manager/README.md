@@ -147,6 +147,17 @@ Each chat execution runs at most 20 cases by default. Use a sign-in that
 allows fresh sessions. AgentOS keeps the caller’s tenant settings for each
 case and refuses a run if the verified request and run identities disagree.
 
+When calling `EvalTools` from async code on the AgentOS event loop, use
+`await tools.aget_evals(...)`, `await tools.asave_eval_suite(...)` and
+`await tools.arun_eval_suite(...)`. Synchronous calls from other threads
+share that loop while AgentOS is running. If you already have a FastAPI
+app, use `AgentOS(base_app=app, ...)` so the AgentOS lifespan runs.
+
+For preflight checks, run evaluations inside the server lifespan if they
+use the same models or async database as REST. For separate runs before
+startup or after shutdown, create fresh model instances and async database
+pools. Cached connections can be tied to the event loop that opened them.
+
 Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
 models drive real manager chat requests and database operations. With private
 history, Studio copy and pinned eval targets available it also reviews a
