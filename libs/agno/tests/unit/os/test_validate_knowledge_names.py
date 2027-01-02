@@ -40,7 +40,7 @@ class TestValidateKnowledgeInstanceNames:
             _make_knowledge("shared_name", "db1", "knowledge"),
             _make_knowledge("shared_name", "db1", "knowledge"),
         ]
-        with pytest.raises(ValueError, match="Duplicate knowledge ID"):
+        with pytest.raises(ValueError, match="distinct names"):
             os._validate_knowledge_instance_names()
 
     def test_empty_list_passes(self):
@@ -65,7 +65,7 @@ class TestValidateKnowledgeInstanceNames:
             _make_knowledge(None, "same_db", "knowledge"),
             _make_knowledge(None, "same_db", "knowledge"),
         ]
-        with pytest.raises(ValueError, match="Duplicate knowledge ID"):
+        with pytest.raises(ValueError, match="distinct names"):
             os._validate_knowledge_instance_names()
 
     def test_fallback_name_unique_db_ids(self):
@@ -77,14 +77,14 @@ class TestValidateKnowledgeInstanceNames:
         ]
         os._validate_knowledge_instance_names()
 
-    def test_error_message_contains_duplicate_id(self):
+    def test_error_message_contains_duplicate_name(self):
         os = AgentOS.__new__(AgentOS)
         os.knowledge_instances = [
             _make_knowledge("dup_name", "db1", "knowledge"),
             _make_knowledge("dup_name", "db1", "knowledge"),
             _make_knowledge("unique", "db3"),
         ]
-        with pytest.raises(ValueError, match="dup-name"):
+        with pytest.raises(ValueError, match="dup_name.*distinct names"):
             os._validate_knowledge_instance_names()
 
     def test_multiple_different_duplicates(self):
@@ -95,5 +95,5 @@ class TestValidateKnowledgeInstanceNames:
             _make_knowledge("name_b", "db3", "tbl"),
             _make_knowledge("name_b", "db3", "tbl"),
         ]
-        with pytest.raises(ValueError, match="Duplicate knowledge ID"):
+        with pytest.raises(ValueError, match="distinct names"):
             os._validate_knowledge_instance_names()

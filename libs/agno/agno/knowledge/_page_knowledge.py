@@ -26,7 +26,8 @@ from agno.knowledge.page import (
 )
 from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reranker.base import Reranker
-from agno.knowledge.utils import _validate_knowledge_id
+from agno.knowledge.utils import _valid_knowledge_id
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.db.postgres import PostgresDb
@@ -132,7 +133,8 @@ class _PageKnowledge(Knowledge):
                 _identifier(table)
         if vector_db is not None and embedder is not None:
             raise ValueError("Configure the embedder on the supplied vector_db instead of passing both")
-        _validate_knowledge_id(id)
+        if id is not None and (not isinstance(id, str) or not id.strip()):
+            raise ValueError("id must be a non-empty string")
         self.url = self._site_url(url)
         self._setup_lock = Lock()
         self._pending_setup: Optional[Future[None]] = None
@@ -161,6 +163,11 @@ class _PageKnowledge(Knowledge):
         # must not move its default namespace or vector table.
         storage_seed = id or self._prefix + "-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
         key = hashlib.sha256(storage_seed.encode()).hexdigest()[:32]
+        if id is not None and not _valid_knowledge_id(id):
+            # Older sites accepted any nonblank storage seed. Keep using it
+            # for storage, but never put an unsafe value in a permission scope.
+            log_warning("Using the legacy site id for storage only. Read .id for the generated AgentOS collection ID.")
+            id = None
         if page_store is None:
             page_store = FileSystem(
                 DbFileSystem(

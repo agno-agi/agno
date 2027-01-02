@@ -41,8 +41,11 @@ def test_configuration_and_identity(db):
         assert other.id != docs.id and other.vector_db.table_name == vector.table_name
         assert other.page_store.namespace == store.namespace and other.index_url == docs.index_url
     assert DocsKnowledge(db=db, url=SITE + "2").id != docs.id
+    legacy = DocsKnowledge(db=db, url=SITE, id="Mixed / '; DROP TABLE docs; --" * 50)
+    assert re.fullmatch("[a-z_][a-z0-9_]{0,62}", legacy.vector_db.table_name)
+    assert legacy.id == legacy.id.strip() and "/" not in legacy.id
     with pytest.raises(ValueError, match="id"):
-        DocsKnowledge(db=db, url=SITE, id="Mixed / '; DROP TABLE docs; --" * 50)
+        DocsKnowledge(db=db, url=SITE, id="  ")
     risky = DocsKnowledge(db=db, url=SITE, id="Manual.V2-Docs")
     assert re.fullmatch("[a-z_][a-z0-9_]{0,62}", risky.vector_db.table_name)
     assert risky.page_store.namespace != store.namespace

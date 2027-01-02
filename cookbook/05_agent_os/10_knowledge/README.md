@@ -98,38 +98,51 @@ become `product-docs`. AgentOS publishes that ID in `/config`. Use
 `agno knowledge refresh product-docs` or pass `knowledge_id=docs.id` to the
 Python client.
 
-If generated IDs collide, AgentOS rejects the configuration, even across
-databases. Pass a distinct `id=` to disambiguate a collection or keep its ID
-across renames. Also pass an ID if the generated value is unsuitable for a
-permission scope. IDs must start with an ASCII letter or digit and contain
-up to 128 ASCII letters, digits, dots, underscores or hyphens.
+If two names generate the same ID, pass a distinct `id=` to disambiguate
+them, even across databases. AgentOS still starts and agents can search
+their own collections. Until you resolve the conflict, AgentOS logs the
+problem, publishes an empty collection list and returns HTTP 409 on
+knowledge routes. A conflicting resync leaves the previous bindings in place.
 
 ```python
 docs = DocsKnowledge(id="public-docs", name="Product docs", db=db, url=environ["DOCS_URL"])
 ```
 
-Ordinary collections in the same catalog table still need distinct names
-because their content is grouped by name. Managed sites can share a display
-name for AgentOS routes when their IDs and storage namespaces differ.
-If you load saved components through the registry, keep names unique there
-because saved components resolve knowledge by name.
+Ordinary collections sharing a catalog table must each have a distinct name.
+An unnamed collection lists the whole table, even with an explicit ID. Managed sites can share a display name for
+AgentOS routes when their IDs and storage namespaces differ. Saved
+components still resolve knowledge by name in the registry.
 
-Without a name or ID, managed sites use a URL-based default name and
-ordinary collections retain their database-derived ID.
+IDs start with an ASCII letter or digit and allow up to 128 ASCII letters,
+digits, dots, underscores or hyphens. When the name produces an unsafe
+ID, such as `Docs (v2)`, AgentOS keeps the original catalog-derived ID.
+Unnamed ordinary collections use the same fallback. With no usable name,
+explicit ID or catalog, `Knowledge.id` is `None`.
 
-For managed sites, the URL seeds the default storage namespace and vector table
-unless you pass `id=`. An explicit ID also seeds those storage defaults. When
-reusing an index, keep its existing settings or specify `namespace`, `files_table`
-and `vectors_table` directly. Changing the collection ID requires updating grants
-and starts a separate refresh history. This includes upgrading from the
-previous generated IDs based on the name, database ID and table.
+### Reuse an existing managed index
 
-If you previously used `docs.id` to locate page storage, use
-`docs.page_store.namespace` and `docs.vector_db.table_name` for those settings.
-Existing explicit IDs now also identify the collection in AgentOS. With an
-explicit ID, a display name change keeps managed refresh history. Moving to
-a different database ID or changing index tables starts a separate history
-and prevents old queued refreshes from writing to the new index.
+Managed sites use the URL to seed the default name and storage unless you
+pass `id=`. A legacy ID such as `"agno docs"` still opens the original
+storage. Agno logs a warning and generates a safe public ID for permissions.
+To switch to an explicit public ID while retaining storage, read the existing
+settings locally before building the replacement.
+
+```python
+old = DocsKnowledge(id="agno docs", db=db, url=environ["DOCS_URL"])
+docs = DocsKnowledge(
+    id="public-docs",
+    name="Product docs",
+    db=db,
+    url=environ["DOCS_URL"],
+    namespace=old.page_store.namespace,
+    files_table=old.page_store.backend.table_name,
+    vectors_table=old.vector_db.table_name,
+)
+```
+
+Use `docs.id` in clients and grants that previously used the catalog hash.
+An explicit public ID keeps managed refresh history across display name
+changes. A new ID or a different index starts a separate history.
 
 ### Control Plane and deployment clients
 

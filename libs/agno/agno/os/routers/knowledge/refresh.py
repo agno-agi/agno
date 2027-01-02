@@ -289,6 +289,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
     if not isinstance(kb, _PageKnowledge):
         return None
     key = kb.id
+    assert key is not None
     if not await _allowed(os, key, "read"):
         return None
     db = _history_db(os)
@@ -396,6 +397,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                     return previous
             kb = await _resolve(os, knowledge_id, options)
             key = kb.id
+            assert key is not None
             work = _Job(
                 knowledge_id=key,
                 target=_target(kb),

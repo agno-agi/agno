@@ -95,3 +95,18 @@ class TestSingleDeleteLeavesNoOrphanedVectors:
 
         assert SHARED in _rows(knowledge)
         assert _vectors_deleted(vector_db) == []
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_unnamed_collection_only_deletes_its_own_rows(knowledge, vector_db, use_async):
+    db = knowledge.db
+    db.upsert_knowledge_content(KnowledgeRow(id="own", name="own", description="own", linked_to=""))
+    db.upsert_knowledge_content(KnowledgeRow(id="legacy", name="legacy", description="legacy", linked_to=None))
+    other = Knowledge(id="other", db=db, vector_db=vector_db)
+    if use_async:
+        assert not await other.aremove_content_by_id(SHARED)
+    else:
+        assert not other.remove_content_by_id(SHARED)
+    removed = await other.aremove_all_content() if use_async else other.remove_all_content()
+    assert removed and _rows(knowledge) == sorted([ALICE, BOB, SHARED])
+    assert _vectors_deleted(vector_db) == ["legacy", "own"]

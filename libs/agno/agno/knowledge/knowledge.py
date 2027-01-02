@@ -64,7 +64,7 @@ from agno.knowledge.utils import (
     _generate_knowledge_id,
     _is_managed_page,
     _knowledge_catalog_key,
-    _validate_knowledge_id,
+    _valid_knowledge_id,
     get_agno_metadata,
     merge_user_metadata,
     set_agno_metadata,
@@ -191,7 +191,11 @@ class Knowledge(RemoteKnowledge):
         # asdict() and replace() pass the stored override. Never pin a generated
         # ID when replacing the name or database on a copy.
         self._id = _id if id is _UNSET else id
-        _validate_knowledge_id(self._id)
+        if self._id is not None and not _valid_knowledge_id(self._id):
+            raise ValueError(
+                "Knowledge id must start with an ASCII letter or digit and contain up to "
+                "128 ASCII letters, digits, dots, underscores or hyphens."
+            )
         self.name = name
         self.description = description
         self.vector_db = vector_db
@@ -228,18 +232,21 @@ class Knowledge(RemoteKnowledge):
         self.__post_init__()
 
     @property
-    def id(self) -> str:
+    def id(self) -> Optional[str]:
         """Collection ID for AgentOS routes, tools and permission scopes.
 
         Resolved locally from the current configuration, before AgentOS starts.
-        Unnamed collections without an explicit ID use the content catalog.
+        If the name cannot form a safe ID, use the original catalog ID.
+        Without a usable name, explicit ID or catalog there is no collection ID.
         """
         if self._id is not None:
             return self._id
         if self.name:
             ident = generate_id_from_name(self.name)
-            _validate_knowledge_id(ident)
-            return ident
+            if _valid_knowledge_id(ident):
+                return ident
+        if self.db is None or not self.db.id:
+            return None
         return _generate_knowledge_id(*_knowledge_catalog_key(self))
 
     @property
@@ -935,7 +942,7 @@ class Knowledge(RemoteKnowledge):
                 self.page_store is not None
                 or (
                     (row.linked_to or "") == (self.name or "")
-                    and not self._other_website_collection(row)
+                    and not self._other_collection(row)
                     and not _is_managed_page(row.type, row.metadata)
                 )
             )
@@ -1859,18 +1866,22 @@ class Knowledge(RemoteKnowledge):
             return await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         return await self._catalog_io(self.contents_db.get_knowledge_content, content_id, user_id=user_id, **filters)
 
-    def _other_website_collection(self, row: KnowledgeRow) -> bool:
+    def _other_collection(self, row: KnowledgeRow) -> bool:
+        # An unnamed catalog lists unfiltered rows, including legacy NULLs.
+        # Its bulk delete must never treat a named sibling's rows as its own.
+        if not self.name and row.linked_to and not _is_managed_page(row.type, row.metadata):
+            return True
         return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
             row.metadata, "knowledge_name"
         ) != (self.name or "")
 
     def get_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
         row = self._catalog_row(content_id, user_id)
-        return self._content_row_to_content(row) if row and not self._other_website_collection(row) else None
+        return self._content_row_to_content(row) if row and not self._other_collection(row) else None
 
     async def aget_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
         row = await self._acatalog_row(content_id, user_id)
-        return self._content_row_to_content(row) if row and not self._other_website_collection(row) else None
+        return self._content_row_to_content(row) if row and not self._other_collection(row) else None
 
     def get_content_status(
         self, content_id: str, user_id: Optional[str] = None
@@ -1887,7 +1898,7 @@ class Knowledge(RemoteKnowledge):
         return self._catalog_status(await self._acatalog_row(content_id, user_id))
 
     def _catalog_status(self, row: Optional[KnowledgeRow]) -> Tuple[Optional[ContentStatus], Optional[str]]:
-        if row is None or self._other_website_collection(row):
+        if row is None or self._other_collection(row):
             return None, "Content not found"
         message = row.status_message
         if get_agno_metadata(row.metadata, "source_type") == "website_ingest":
@@ -5318,7 +5329,7 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
-            if self._other_website_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
+            if self._other_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # Shared content is readable by a scoped caller but not theirs to change
@@ -5376,7 +5387,7 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
-            if self._other_website_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
+            if self._other_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # See the matching guard in ``_update_content``.

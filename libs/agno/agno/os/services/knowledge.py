@@ -71,7 +71,17 @@ def _target(kb: Knowledge) -> str:
             kb.vector_db.table.fullname,
         ]
         return generate_id(json.dumps(target))
-    return generate_id(json.dumps(_knowledge_catalog_key(kb)))
+    # Ordinary collections may share a catalog while writing different vector
+    # indexes. PgVector's default ID includes the table, but omits its schema.
+    vector = kb.vector_db
+    storage = {
+        key: value
+        for key in ("id", "schema", "table_name", "collection_name", "index_name", "namespace")
+        if isinstance(value := getattr(vector, key, None), str)
+    }
+    return generate_id(
+        json.dumps([_knowledge_catalog_key(kb), getattr(kb.db, "db_schema", None), type(vector).__name__, storage])
+    )
 
 
 def _validate_discovery(discovered: int, published: int, *, force: bool = False) -> None:

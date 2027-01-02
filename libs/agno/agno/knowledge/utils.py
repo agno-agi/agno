@@ -504,16 +504,10 @@ def get_all_chunkers_info() -> List[Dict]:
     return chunkers_info
 
 
-def _validate_knowledge_id(value: Optional[str]) -> None:
+def _valid_knowledge_id(value: Optional[str]) -> bool:
     # IDs appear in both URL paths and resource-scoped permissions. In particular,
     # '*' would grant access to every collection and ':' separates scope fields.
-    if value is not None and (
-        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value)
-    ):
-        raise ValueError(
-            "Pass a valid knowledge id explicitly. Start with an ASCII letter or digit and use "
-            "up to 128 letters, digits, '.', '_' or '-'."
-        )
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) is not None
 
 
 def _knowledge_catalog_key(knowledge: "Union[Knowledge, RemoteKnowledge]") -> Tuple[str, str, str]:
@@ -526,13 +520,17 @@ def _knowledge_catalog_key(knowledge: "Union[Knowledge, RemoteKnowledge]") -> Tu
 
 
 def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
-    """Preserve deterministic catalog IDs for unnamed collections and remote proxies."""
+    """Preserve the catalog ID for names unsuitable for scopes and for remote proxies."""
     import hashlib
 
     id_seed = f"{db_id}:{table_name}:{name}"
     # Use SHA256 instead of MD5 for FIPS compliance
     hash_hex = hashlib.sha256(id_seed.encode()).hexdigest()
     return f"{hash_hex[:8]}-{hash_hex[8:12]}-{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"
+
+
+class _KnowledgeConflict(ValueError):
+    """Two collections cannot be safely exposed together."""
 
 
 def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]:
@@ -543,29 +541,44 @@ def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]
     result: Dict[str, _Collection] = {}
     catalogs: Dict[Tuple[str, str, str], _Collection] = {}
     namespaces: Dict[Tuple[str, str, str], _Collection] = {}
+    tables: Dict[Tuple[str, str], _Collection] = {}
     for kb in instances:
         if not getattr(kb.contents_db, "id", None):
             continue
         key = _knowledge_catalog_key(kb)
-        # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
-        ident = kb.id if isinstance(kb, Knowledge) else _generate_knowledge_id(*key)
-        if result.setdefault(ident, kb) is not kb:
-            raise ValueError(f"Duplicate knowledge ID '{ident}'. Pass a distinct id explicitly for each collection.")
-
         # Ordinary content is scoped by linked_to (the name). Managed pages
-        # instead use the storage namespace, even when names are identical.
+        # use the storage namespace, even when display names are identical.
         name, db_id, table = key
+        # An unnamed ordinary collection lists the entire table. A public ID
+        # alone cannot turn that unfiltered catalog into an isolated collection.
+        first = tables.setdefault((db_id, table), kb)
+        if first is not kb and any(isinstance(item, Knowledge) and not item.name for item in (first, kb)):
+            raise _KnowledgeConflict(
+                f"Unnamed knowledge collection in shared table '{table}'. Give all collections distinct names."
+            )
         previous = catalogs.setdefault(key, kb)
+        if previous is not kb and not (isinstance(previous, _PageKnowledge) and isinstance(kb, _PageKnowledge)):
+            raise _KnowledgeConflict(
+                f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
+                "Give ordinary collections in the same table distinct names. Changing id alone cannot isolate content."
+            )
         if isinstance(kb, _PageKnowledge):
             assert kb.page_store is not None
             scope = (kb.page_store.namespace, db_id, table)
             if namespaces.setdefault(scope, kb) is not kb:
-                raise ValueError(f"Duplicate knowledge namespace '{scope[0]}' in table '{table}'.")
-            if isinstance(previous, _PageKnowledge):
-                continue
-        if previous is not kb:
-            raise ValueError(
-                f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
-                "Give ordinary collections in the same database table distinct names."
+                raise _KnowledgeConflict(
+                    f"Duplicate knowledge namespace '{scope[0]}' in table '{table}'. "
+                    "Use distinct storage namespaces for managed collections."
+                )
+
+        # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
+        ident = kb.id if isinstance(kb, Knowledge) else _generate_knowledge_id(*key)
+        assert ident is not None  # A database-backed collection always has a catalog ID.
+        existing = result.setdefault(ident, kb)
+        if existing is not kb:
+            other_name = _knowledge_catalog_key(existing)[0]
+            raise _KnowledgeConflict(
+                f"Duplicate knowledge ID '{ident}' for '{other_name}' and '{name}'. "
+                "Pass a distinct id explicitly for each collection."
             )
     return result

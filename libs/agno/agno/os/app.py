@@ -27,7 +27,7 @@ from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _index_knowledge, _knowledge_catalog_key
+from agno.knowledge.utils import _index_knowledge, _knowledge_catalog_key, _KnowledgeConflict
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.os.config import (
     AgentOSConfig,
@@ -84,7 +84,6 @@ from agno.os.settings import AgentOSSettings
 from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _is_cors_middleware,
-    _knowledge_by_id,
     collect_components_from_os,
     collect_mcp_tools_from_registry,
     collect_mcp_tools_from_team,
@@ -1217,7 +1216,7 @@ class AgentOS:
         app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
-        self._auto_discover_knowledge_instances()
+        self._auto_discover_knowledge_instances(resync=True)
         self._populate_registry_knowledge()
 
         # Collect models, tools, dbs and vector dbs from the agent/team/workflow tree
@@ -3696,7 +3695,7 @@ class AgentOS:
         else:
             registered_dbs[db.id] = [db]
 
-    def _auto_discover_knowledge_instances(self) -> None:
+    def _auto_discover_knowledge_instances(self, *, resync: bool = False) -> None:
         """Auto-discover the knowledge instances used by all contextual agents, teams and workflows."""
         seen_instances: set[int] = set()  # Track by object identity
         knowledge_instances: List[Union[Knowledge, RemoteKnowledge]] = []
@@ -3740,8 +3739,17 @@ class AgentOS:
                     continue
                 _add_knowledge_if_not_duplicate(knowledge_base)
 
-        # A failed resync must leave the previous collection bindings in service.
-        self._validate_knowledge_instance_names(knowledge_instances)
+        try:
+            self._validate_knowledge_instance_names(knowledge_instances)
+        except _KnowledgeConflict as exc:
+            if resync:
+                # Leave the previous collection bindings in service.
+                raise
+            # Agents can still search their own knowledge. Routes recheck the
+            # inventory and return 409 until the conflict is resolved.
+            log_error(f"Knowledge management unavailable. {exc}")
+            self.knowledge_instances = knowledge_instances
+            return
         self.knowledge_instances = knowledge_instances
         if self._knowledge_workflow is not None:
             from agno.os.manager.knowledge import bind_knowledge
@@ -3941,17 +3949,16 @@ class AgentOS:
 
         if knowledge_config.dbs is None:
             knowledge_config.dbs = []
-        if knowledge_config.knowledge_instances is None:
-            knowledge_config.knowledge_instances = []
+        # Configured entries may refer to a previous deployment. Advertise
+        # only collections that can actually be resolved by the live routes.
+        knowledge_config.knowledge_instances = []
+        try:
+            live = _index_knowledge(self.knowledge_instances)
+        except _KnowledgeConflict:
+            return knowledge_config
 
-        # Route and describe the same registered collection even if a supplied
-        # configuration still contains a snapshot from an earlier deployment.
-        entries = {entry.id: entry for entry in knowledge_config.knowledge_instances}
-        # Collect db_id → table_names from knowledge instances for building dbs below
         discovered_db_tables: Dict[str, set] = {}
-
-        # Build flat list of knowledge instances
-        for knowledge_id, knowledge in _knowledge_by_id(self.knowledge_instances).items():
+        for knowledge_id, knowledge in live.items():
             knowledge_name, db_id, table_name = _knowledge_catalog_key(knowledge)
 
             # Collect table names per db_id for building dbs list
@@ -3959,14 +3966,15 @@ class AgentOS:
                 discovered_db_tables[db_id] = set()
             discovered_db_tables[db_id].add(table_name)
 
-            entries[knowledge_id] = KnowledgeInstanceConfig(
-                id=knowledge_id,
-                name=knowledge_name,
-                description=getattr(knowledge, "description", None),
-                db_id=db_id,
-                table=table_name,
+            knowledge_config.knowledge_instances.append(
+                KnowledgeInstanceConfig(
+                    id=knowledge_id,
+                    name=knowledge_name,
+                    description=getattr(knowledge, "description", None),
+                    db_id=db_id,
+                    table=table_name,
+                )
             )
-        knowledge_config.knowledge_instances = list(entries.values())
 
         # Build KnowledgeDatabaseConfig for each db with its tables (as strings)
         dbs_with_specific_config = [db.db_id for db in knowledge_config.dbs]

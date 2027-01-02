@@ -271,3 +271,11 @@ No tests recorded yet.
 **Result:** Alice 2 results, Bob 2, admin 3. All assertions passed; the agent did not state Bob's salary.
 
 ---
+
+### 09_archive/os/multiple_knowledge_instances.py
+
+**Status:** PASS
+
+**Description:** Started the cookbook app with a disposable PostgreSQL database and FastAPI TestClient. Checked discovery and collection selection without model calls.
+
+**Result:** `/config` advertised three distinct IDs and `/knowledge/config` returned 200 for each. The registry warned that saved components cannot reliably distinguish the two company catalogs by name.

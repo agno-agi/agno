@@ -24,7 +24,7 @@ from agno.factory import (
     RequestContext,
 )
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _index_knowledge
+from agno.knowledge.utils import _index_knowledge, _KnowledgeConflict
 from agno.media import Audio, Image, Video
 from agno.media import File as FileMedia
 from agno.models.message import Message
@@ -1134,10 +1134,8 @@ def _knowledge_by_id(
     # ambiguous grant can never be resolved by list order.
     try:
         return _index_knowledge(instances)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=409, detail="Conflicting knowledge collections. Check the configuration."
-        ) from exc
+    except _KnowledgeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def get_knowledge_instance(
