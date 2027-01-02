@@ -138,6 +138,31 @@ def test_format_file_mime_type_guessed_from_filepath():
         Path(tmp_path).unlink()
 
 
+def test_format_file_mime_type_csv_from_in_memory_bytes():
+    """In-memory CSV bytes with a .csv filename should default to text/csv."""
+    file = File(content=b"a,b,c\n1,2,3\n", filename="report.csv")
+    result = OpenAIResponses._format_file_for_input(file)
+
+    assert result is not None
+    assert result["file_data"].startswith("data:text/csv;base64,")
+
+
+def test_format_file_mime_type_csv_from_filepath():
+    """CSV files supplied via filepath should default to text/csv."""
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False, mode="w") as f:
+        f.write("a,b,c\n1,2,3\n")
+        tmp_path = f.name
+
+    try:
+        file = File(filepath=tmp_path)
+        result = OpenAIResponses._format_file_for_input(file)
+
+        assert result is not None
+        assert result["file_data"].startswith("data:text/csv;base64,")
+    finally:
+        Path(tmp_path).unlink()
+
+
 def test_format_file_mime_type_fallback():
     """Unknown extensions should fall back to application/octet-stream."""
     file = File(content=b"\x00\x01\x02", filename="data.qzx9")
@@ -303,3 +328,18 @@ def test_format_messages_no_files_unchanged():
 
     user_msgs = [m for m in formatted if isinstance(m, dict) and m.get("role") == "user"]
     assert user_msgs[0]["content"] == "Hello"
+
+
+def test_format_messages_in_memory_csv_file_defaults_to_text_csv():
+    """In-memory CSV files (content + filename) should default to text/csv."""
+    model = OpenAIResponses(id="gpt-4o")
+    msg = Message(role="user", content="Analyze this CSV")
+    msg.files = [File(content=b"a,b\n1,2\n", filename="report.csv")]
+
+    formatted = model._format_messages([msg])
+
+    user_msgs = [m for m in formatted if isinstance(m, dict) and m.get("role") == "user"]
+    content = user_msgs[0]["content"]
+    input_files = [c for c in content if c.get("type") == "input_file"]
+    assert len(input_files) == 1
+    assert input_files[0].get("file_data", "").startswith("data:text/csv;base64,")
