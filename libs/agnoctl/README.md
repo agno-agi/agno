@@ -29,6 +29,40 @@ Or set it up manually: add your secrets to `.env`, then run:
 uvx agno up
 ```
 
+### Verify a platform
+
+Run `agno up` to start Compose and check the project's published API and MCP endpoint.
+Repeat the read-only check with `agno check` or `agno check --json`. A failed check
+leaves containers running. Inspect `docker compose logs` and retry. An empty index
+is healthy. Verification initializes MCP and lists tools without running them.
+OAuth servers can answer with a sign-in challenge.
+
+For Compose discovery the API service's `AGENTOS_URL` must use loopback and the
+container port. For example, with `8100:8000`, use `http://127.0.0.1:8000` inside
+the service. The CLI checks port 8100 on the host. If the service needs a public
+origin for OAuth, start it with Docker Compose, then export the desired URL in
+your shell and run `agno check`.
+
+Inside an API container, `agno check` uses the exported `AGENTOS_URL` directly.
+Outside Compose, export that variable to select a deployment. Startup always checks
+the project it started. Use `agno check -f other.yml` to repeat the check for a
+specific Compose file, even when a different URL is exported.
+
+Checks try MCP anonymously first. To use credentials with a trusted server,
+export `AGENTOS_URL` with the exact URL printed by the check and set
+`AGNO_ADMIN_TOKEN` or `OS_SECURITY_KEY` for that server. Then run
+`agno check --use-env-credentials` or `agno up --use-env-credentials`.
+Both commands require the flag because different projects can reuse the same
+local port. Remote credentials require HTTPS.
+
+The CLI checks the path advertised in `/info` as `readiness_path` (currently
+`/readyz`). It skips readiness when the field is missing or null.
+Public-only deployments keep `/info` closed and advertise MCP through `/readyz`.
+If `/readyz` lacks `agentos_mcp`, upgrade agno in the API image and rebuild it.
+
+With only Docker installed, run `docker compose up -d --build` and then
+`docker compose exec agentos-api agno check`. Use your API service's name.
+
 For automation, pass the project name and optional template explicitly:
 
 ```bash

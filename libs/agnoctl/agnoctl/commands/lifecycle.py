@@ -15,37 +15,17 @@ from typing import Any, Dict, List, Optional
 import typer
 
 from agnoctl.commands._common import handle_cli_error
+from agnoctl.commands.check import CredentialsOption, check_platform
 from agnoctl.console import emit_json, print_info, print_success
+from agnoctl.discovery import COMPOSE_FILE_NAMES as COMPOSE_FILE_NAMES
+from agnoctl.discovery import find_compose_file as find_compose_file
 from agnoctl.errors import CLIError
-
-# Same names and order the legacy CLI recognized.
-COMPOSE_FILE_NAMES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"]
 
 COMPOSE_TIMEOUT = 600.0
 
 JsonOption = typer.Option(False, "--json", help="Emit a single JSON document for machine consumption.")
 FileOption = typer.Option(None, "--file", "-f", help="Compose file to use (default: autodetect in ./ and ./infra).")
 DryRunOption = typer.Option(False, "--dry-run", "-dr", help="Print the docker compose command without running it.")
-
-
-def find_compose_file(explicit: Optional[str] = None, cwd: Optional[Path] = None) -> Path:
-    base = cwd or Path.cwd()
-    if explicit:
-        path = Path(explicit)
-        if not path.is_absolute():
-            path = base / path
-        if not path.exists():
-            raise CLIError("Compose file not found: " + str(path))
-        return path
-    for directory in (base, base / "infra"):
-        for name in COMPOSE_FILE_NAMES:
-            candidate = directory / name
-            if candidate.exists():
-                return candidate
-    raise CLIError(
-        "No compose file found in " + str(base) + " or " + str(base / "infra") + ".",
-        hint="Run inside an AgentOS project created with agno create, or pass --file.",
-    )
 
 
 def _run_compose(compose_file: Path, args: List[str], dry_run: bool, json_mode: bool) -> Dict[str, Any]:
@@ -78,6 +58,7 @@ def up(
     pull: bool = typer.Option(False, "--pull", "-p", help="Always pull newer images."),
     dry_run: bool = DryRunOption,
     json_output: bool = JsonOption,
+    use_env_credentials: bool = CredentialsOption,
 ) -> None:
     """Start the project: docker compose up -d --build."""
     try:
@@ -88,6 +69,9 @@ def up(
         payload = _run_compose(compose_file, args, dry_run, json_output)
     except CLIError as e:
         raise handle_cli_error(e, json_output)
+    if not dry_run:
+        check_platform(payload, json_output, compose_file, use_env_credentials=use_env_credentials)
+        return
     _finish(payload, "Project is up (" + str(payload["compose_file"]) + ").", json_output)
 
 
