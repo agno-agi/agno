@@ -14,7 +14,7 @@ from agno.db.schemas.scheduler import KNOWLEDGE_BUDGET_METADATA_KEY
 from agno.knowledge.content import Content, FileData
 from agno.knowledge.ingestion import IngestionReport, _UnknownContent
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _is_managed_page, get_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import _index_knowledge, _is_managed_page, get_agno_metadata, strip_agno_metadata
 from agno.run import RunContext
 from agno.run.authorization import current_authorization, requires_permission
 from agno.tools import Toolkit
@@ -34,14 +34,8 @@ Only remove content at the operator's explicit request. Check failures and verif
 
 
 def _knowledge_id(kb: Knowledge) -> str:
-    from agno.knowledge.utils import _generate_knowledge_id
-
-    db = kb.contents_db
-    if db is None or not db.id:
-        raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
-    return _generate_knowledge_id(
-        kb.name or f"knowledge_{db.id}", db.id, getattr(db, "knowledge_table_name", None) or "unknown"
-    )
+    """Compatibility wrapper for callers that predate Knowledge.id."""
+    return kb.id
 
 
 def _status_message(row: Content) -> Optional[str]:
@@ -155,7 +149,7 @@ class KnowledgeManagementTools(Toolkit):
 
     Configure extraction and allowed hosts on Knowledge. max_pages limits page attempts per
     collection per run, including across approvals. Text and server paths require opt-in.
-    Set a stable database id to preserve collection identity when changing connection URLs.
+    Use Knowledge(id=...) for a stable collection ID across renames and database changes.
     Give collections sharing a vector store distinct names. Website refresh requires a
     store with safe page replacement, such as LanceDB or PgVector.
     """
@@ -233,8 +227,7 @@ class KnowledgeManagementTools(Toolkit):
         return copied
 
     def _inventory(self) -> Dict[str, Knowledge]:
-        bases = [self.knowledge] if isinstance(self.knowledge, Knowledge) else self.knowledge
-        result: Dict[str, Knowledge] = {}
+        bases = [self.knowledge] if isinstance(self.knowledge, Knowledge) else list(self.knowledge)
         stores: Dict[tuple[type, Union[str, int], str], Knowledge] = {}
         for kb in bases:
             if not isinstance(kb, Knowledge):
@@ -249,10 +242,9 @@ class KnowledgeManagementTools(Toolkit):
                 scope = (type(kb.vector_db), store, kb.name or "")
                 if stores.setdefault(scope, kb) is not kb:
                     raise ValueError("Collections sharing a vector store must have distinct names")
-            key = _knowledge_id(kb)
-            if result.setdefault(key, kb) is not kb:
-                raise ValueError("Duplicate knowledge ID")
-        return result
+            if not getattr(kb.db, "id", None):
+                raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
+        return _index_knowledge(bases)
 
     def _capabilities(self, kb: Knowledge) -> List[str]:
         names = ["list_knowledge_bases", "get_knowledge_status", "list_content"]
@@ -287,7 +279,7 @@ class KnowledgeManagementTools(Toolkit):
 
     def _adjust_ingestion_budget(self, ctx: RunContext, kb: Knowledge, delta: int) -> None:
         budgets = _budgets(ctx)
-        key = _knowledge_id(kb)
+        key = kb.id
         total = budgets.get(key, 0) + delta
         if total > self.max_pages:
             remaining = self.max_pages - budgets.get(key, 0)
@@ -471,7 +463,7 @@ class KnowledgeManagementTools(Toolkit):
                         return _error("Provide public page URLs on allowed hosts without credentials or query strings")
                     # Wait for the previous selection to return unused slots before
                     # deciding whether another call in this run fits.
-                    key = _knowledge_id(kb)
+                    key = kb.id
                     locks = vars(ctx).setdefault("_knowledge_ingestion_locks", {})
                     async with locks.setdefault(key, asyncio.Lock()):
                         if operation == "ingest_url":

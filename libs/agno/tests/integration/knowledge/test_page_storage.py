@@ -3188,7 +3188,10 @@ async def test_docs_knowledge_refresh_and_revision_reads(docs_site):
 
 
 def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
+    from fastapi.testclient import TestClient
+
     from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS
 
     first, site = docs_site
     first.refresh()
@@ -3199,6 +3202,12 @@ def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
     assert {hit.path for hit in other.search_pages("Agent").results} == {"/other.md"}
     assert {page.path for page in first.list_pages().pages} == {"/agent.md", "/tools.md"}
     assert first.get_content(limit=1)[1] == 3 and other.get_content()[1] == 2
+    # An explicit ID disambiguates equal display names without sharing content.
+    with TestClient(AgentOS(knowledge=[first, other], telemetry=False).get_app()) as client:
+        for kb, count in ((first, 3), (other, 2)):
+            response = client.get("/knowledge/content", params={"knowledge_id": kb.id})
+            assert response.status_code == 200, response.text
+            assert response.json()["meta"]["total_count"] == count
     foreign_id = first.list_pages().pages[0].content_id
     assert other.get_content_by_id(foreign_id) is None
     assert other.get_content_status(foreign_id)[0] is None
@@ -3494,7 +3503,6 @@ async def test_docs_knowledge_first_catalog_reads_during_refreshes(docs_site):
 
     from agno.knowledge import DocsKnowledge
     from agno.os.routers.knowledge import get_knowledge_router
-    from agno.os.utils import _generate_knowledge_id
 
     docs, _ = docs_site
     db = docs.content_db
@@ -3521,7 +3529,7 @@ async def test_docs_knowledge_first_catalog_reads_during_refreshes(docs_site):
         async with AsyncClient(
             transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
         ) as client:
-            ids = [_generate_knowledge_id(reader.name, db.id, db.knowledge_table_name) for reader in readers]
+            ids = [reader.id for reader in readers]
             responses = await asyncio.gather(
                 *(client.get("/knowledge/content", params={"knowledge_id": key}) for key in ids)
             )
@@ -3622,7 +3630,11 @@ def test_docs_knowledge_running_reader_rechecks_binding(docs_site, initially_emp
         reader.refresh()
         assert "Use Agent" in reader.read_full_page("/agent")
     other = DocsKnowledge(
-        db=reader.content_db, url="https://new.example.org/guide", id=reader.id, embedder=RecordingEmbedder()
+        db=reader.content_db,
+        url="https://new.example.org/guide",
+        namespace=reader.page_store.namespace,
+        vectors_table=reader.vector_db.table_name,
+        embedder=RecordingEmbedder(),
     )
     if not initially_empty:
         reader.migrate_page_source(expected_source=reader.index_url, target_source=other.index_url, dry_run=False)

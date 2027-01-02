@@ -5,7 +5,7 @@ import json
 import math
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from io import BytesIO
 from os.path import basename
@@ -61,7 +61,10 @@ from agno.knowledge.remote_knowledge import RemoteKnowledge
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
 from agno.knowledge.utils import (
+    _generate_knowledge_id,
     _is_managed_page,
+    _knowledge_catalog_key,
+    _validate_knowledge_id,
     get_agno_metadata,
     merge_user_metadata,
     set_agno_metadata,
@@ -71,7 +74,7 @@ from agno.tools._mocks import check_search
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.utils.string import generate_id
+from agno.utils.string import generate_id, generate_id_from_name
 
 if TYPE_CHECKING:
     from agno.knowledge.fetcher.base import PageFetcher
@@ -82,7 +85,7 @@ ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
 _MAX_PAGE_SEARCH_LIMIT = 20
 _DEFAULT_MAX_PAGE_CHARS = 24_000
-_DATABASE_UNSET = object()
+_UNSET = object()
 
 
 def _validate_full_page_read(max_chars: int, timeout: float) -> None:
@@ -104,6 +107,7 @@ class KnowledgeContentOrigin(Enum):
 class Knowledge(RemoteKnowledge):
     """Knowledge class"""
 
+    _id: Optional[str] = field(default=None, repr=False)
     name: Optional[str] = None
     description: Optional[str] = None
     vector_db: Optional[Any] = None
@@ -141,7 +145,8 @@ class Knowledge(RemoteKnowledge):
     def __init__(
         self,
         *,
-        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        id: Optional[str] = cast(Any, _UNSET),
         name: Optional[str] = None,
         description: Optional[str] = None,
         vector_db: Optional[Any] = None,
@@ -158,20 +163,23 @@ class Knowledge(RemoteKnowledge):
         embedding_retry_backoff: float = 1.0,
         reranker: Optional[Reranker] = None,
         query_transformer: Optional[QueryTransformer] = None,
-        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
-        contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        _id: Optional[str] = None,
     ):
         """Configure Knowledge using keyword arguments.
 
+        The name generates the AgentOS ID just as it does for agents, teams and
+        workflows. Pass id to disambiguate collections or keep an ID across renames.
         Use db for content records and vector_db for vector storage.
         content_db and contents_db remain supported read/write aliases for db.
         Dataclass fields, serialization and replace retain the contents_db spelling.
         Multiple database aliases must refer to the same object, including explicit None.
         """
         for alias in (content_db, contents_db):
-            if alias is _DATABASE_UNSET:
+            if alias is _UNSET:
                 continue
-            if db is not _DATABASE_UNSET and db is not alias:
+            if db is not _UNSET and db is not alias:
                 raise ValueError("db, content_db and contents_db must refer to the same database object")
             db = alias
 
@@ -180,10 +188,14 @@ class Knowledge(RemoteKnowledge):
         self._discovered_pages: Dict[Tuple[Optional[str], str], Candidate] = {}
         self.fetcher = fetcher
         self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
+        # asdict() and replace() pass the stored override. Never pin a generated
+        # ID when replacing the name or database on a copy.
+        self._id = _id if id is _UNSET else id
+        _validate_knowledge_id(self._id)
         self.name = name
         self.description = description
         self.vector_db = vector_db
-        self.contents_db = None if db is _DATABASE_UNSET else db
+        self.contents_db = None if db is _UNSET else db
         self.max_results = max_results
         self.readers = readers
         self.content_sources = content_sources
@@ -214,6 +226,21 @@ class Knowledge(RemoteKnowledge):
                 "so remove it and keep the reranker on Knowledge."
             )
         self.__post_init__()
+
+    @property
+    def id(self) -> str:
+        """Collection ID for AgentOS routes, tools and permission scopes.
+
+        Resolved locally from the current configuration, before AgentOS starts.
+        Unnamed collections without an explicit ID use the content catalog.
+        """
+        if self._id is not None:
+            return self._id
+        if self.name:
+            ident = generate_id_from_name(self.name)
+            _validate_knowledge_id(ident)
+            return ident
+        return _generate_knowledge_id(*_knowledge_catalog_key(self))
 
     @property
     def db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:

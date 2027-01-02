@@ -45,12 +45,18 @@ def resource_id(resource: Any) -> str | None:
 
 
 def knowledge_info(source: Any) -> dict[str, Any]:
+    # A vector-only collection can be searched without a name or an ID
+    # suitable for AgentOS. Optional report metadata must not fail the eval.
+    try:
+        knowledge_id = resource_id(source)
+    except ValueError:
+        knowledge_id = None
     vector_db = getattr(source, "vector_db", None)
     embedder = getattr(vector_db, "embedder", None)
     return {
         key: value
         for key, value in (
-            ("knowledge_id", resource_id(source) or resource_id(getattr(source, "knowledge_id", None))),
+            ("knowledge_id", knowledge_id or resource_id(getattr(source, "knowledge_id", None))),
             ("embedding_model", resource_id(embedder)),
         )
         if value

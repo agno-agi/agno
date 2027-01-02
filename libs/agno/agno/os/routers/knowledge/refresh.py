@@ -31,13 +31,14 @@ from agno.os.routers.knowledge.refresh_schemas import (
     RefreshRun,
 )
 from agno.os.services.knowledge import _Request, _run_operation, _target
+from agno.os.utils import _knowledge_by_id
 from agno.run import RunContext
 from agno.run.authorization import authorization_scope, current_authorization
 from agno.run.base import RunStatus
 from agno.run.cancel import acancel_run, acleanup_run
 from agno.run.workflow import WorkflowRunOutput
 from agno.session.workflow import WorkflowSession
-from agno.tools.knowledge.management import _knowledge_id, _ToolInputError
+from agno.tools.knowledge.management import _ToolInputError
 from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -59,11 +60,7 @@ class _Job(BaseModel):
 
 
 def _inventory(os: Any) -> Dict[str, _PageKnowledge]:
-    return {
-        _knowledge_id(kb): kb
-        for kb in os.knowledge_instances
-        if isinstance(kb, _PageKnowledge) and kb.db is not None and kb.db.id
-    }
+    return {key: kb for key, kb in _knowledge_by_id(os.knowledge_instances).items() if isinstance(kb, _PageKnowledge)}
 
 
 def _history_db(os: Any) -> Any:
@@ -291,7 +288,7 @@ def _result(row: Dict[str, Any]) -> RefreshRun:
 async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
     if not isinstance(kb, _PageKnowledge):
         return None
-    key = _knowledge_id(kb)
+    key = kb.id
     if not await _allowed(os, key, "read"):
         return None
     db = _history_db(os)
@@ -398,7 +395,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                 if previous:
                     return previous
             kb = await _resolve(os, knowledge_id, options)
-            key = _knowledge_id(kb)
+            key = kb.id
             work = _Job(
                 knowledge_id=key,
                 target=_target(kb),

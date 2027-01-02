@@ -12,6 +12,11 @@ class WebsiteKnowledge(_PageKnowledge):
     deployment. Reads use only the published index. A partial refresh keeps
     failed pages and skips pruning.
 
+    Use .id for AgentOS routes and permissions. An explicit id also seeds
+    the default namespace and vector table. Without one, storage follows
+    the site URL and the collection ID follows the name. If you omit the
+    name too, the URL supplies a stable default name.
+
     Use search_tool() and read_tool() together. Pass the site path and
     revision from a search hit to the read tool to read that exact revision.
     """

@@ -1,9 +1,15 @@
 import re
-from typing import Any, Dict, List, Optional, Tuple, Type
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Type, TypeVar, Union
 
 from agno.knowledge.reader.base import Reader
 from agno.knowledge.reader.reader_factory import ReaderFactory
 from agno.knowledge.types import ContentType
+
+if TYPE_CHECKING:
+    from agno.knowledge.knowledge import Knowledge
+    from agno.remote.base import RemoteKnowledge
+
+_Collection = TypeVar("_Collection", bound="Union[Knowledge, RemoteKnowledge]")
 
 RESERVED_AGNO_KEY = "_agno"
 # Metadata key a user sets to record when a document was written, read first by
@@ -498,14 +504,68 @@ def get_all_chunkers_info() -> List[Dict]:
     return chunkers_info
 
 
-def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
-    """Generate a deterministic unique ID for a knowledge instance.
+def _validate_knowledge_id(value: Optional[str]) -> None:
+    # IDs appear in both URL paths and resource-scoped permissions. In particular,
+    # '*' would grant access to every collection and ':' separates scope fields.
+    if value is not None and (
+        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value)
+    ):
+        raise ValueError(
+            "Pass a valid knowledge id explicitly. Start with an ASCII letter or digit and use "
+            "up to 128 letters, digits, '.', '_' or '-'."
+        )
 
-    Uses db_id, table_name, and name to ensure uniqueness across all knowledge instances.
-    """
+
+def _knowledge_catalog_key(knowledge: "Union[Knowledge, RemoteKnowledge]") -> Tuple[str, str, str]:
+    """Return the name, database ID and content table used for catalog isolation."""
+    db = knowledge.contents_db
+    if db is None or not db.id:
+        raise ValueError("Provide a name, an explicit id or Knowledge(db=...) to generate a collection ID")
+    name = getattr(knowledge, "name", None) or f"knowledge_{db.id}"
+    return name, db.id, getattr(db, "knowledge_table_name", None) or "unknown"
+
+
+def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
+    """Preserve deterministic catalog IDs for unnamed collections and remote proxies."""
     import hashlib
 
     id_seed = f"{db_id}:{table_name}:{name}"
     # Use SHA256 instead of MD5 for FIPS compliance
     hash_hex = hashlib.sha256(id_seed.encode()).hexdigest()
     return f"{hash_hex[:8]}-{hash_hex[8:12]}-{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"
+
+
+def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]:
+    """Check both the public ID and the name used for content isolation."""
+    from agno.knowledge._page_knowledge import _PageKnowledge
+    from agno.knowledge.knowledge import Knowledge
+
+    result: Dict[str, _Collection] = {}
+    catalogs: Dict[Tuple[str, str, str], _Collection] = {}
+    namespaces: Dict[Tuple[str, str, str], _Collection] = {}
+    for kb in instances:
+        if not getattr(kb.contents_db, "id", None):
+            continue
+        key = _knowledge_catalog_key(kb)
+        # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
+        ident = kb.id if isinstance(kb, Knowledge) else _generate_knowledge_id(*key)
+        if result.setdefault(ident, kb) is not kb:
+            raise ValueError(f"Duplicate knowledge ID '{ident}'. Pass a distinct id explicitly for each collection.")
+
+        # Ordinary content is scoped by linked_to (the name). Managed pages
+        # instead use the storage namespace, even when names are identical.
+        name, db_id, table = key
+        previous = catalogs.setdefault(key, kb)
+        if isinstance(kb, _PageKnowledge):
+            assert kb.page_store is not None
+            scope = (kb.page_store.namespace, db_id, table)
+            if namespaces.setdefault(scope, kb) is not kb:
+                raise ValueError(f"Duplicate knowledge namespace '{scope[0]}' in table '{table}'.")
+            if isinstance(previous, _PageKnowledge):
+                continue
+        if previous is not kb:
+            raise ValueError(
+                f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
+                "Give ordinary collections in the same database table distinct names."
+            )
+    return result

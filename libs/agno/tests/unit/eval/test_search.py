@@ -275,6 +275,34 @@ def test_corpus_ingestion_state(status):
         assert ev.run().error_count == 0
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({}, None),
+        ({"name": "Docs / API"}, None),
+        ({"name": "Agno Docs"}, "agno-docs"),
+        ({"name": "Docs / API", "id": "manual"}, "manual"),
+    ],
+)
+def test_search_eval_reports_collection_id_only_when_available(options, expected):
+    from unittest.mock import MagicMock
+
+    from agno.knowledge import Knowledge
+    from agno.vectordb.base import VectorDb
+
+    db = MagicMock(spec=VectorDb)
+    db.embedder = SimpleNamespace(id="embed")
+    db.async_search = AsyncMock(return_value=[Document(id="doc", content="text")])
+    knowledge = Knowledge(vector_db=db, **options)
+    result = SearchEval(knowledge=knowledge, cases=[SearchCase("q", ["doc"])]).run()
+    assert result.results[0].ranked == ["doc"]
+    assert result.configuration["embedding_model"] == "embed"
+    if expected is None:
+        assert "knowledge_id" not in result.configuration
+    else:
+        assert result.configuration["knowledge_id"] == expected
+
+
 @pytest.mark.asyncio
 async def test_knowledge_failures_only_propagate_during_evaluation():
     from unittest.mock import MagicMock
