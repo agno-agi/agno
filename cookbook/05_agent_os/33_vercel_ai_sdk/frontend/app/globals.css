@@ -1,0 +1,22 @@
+@import "tailwindcss";
+@source "../node_modules/streamdown/dist/*.js";
+
+@theme inline {
+  --color-background: #ffffff;
+  --color-foreground: #182222;
+  --color-muted: #f3f5f4;
+  --color-muted-foreground: #536461;
+  --color-secondary: #edf3f0;
+  --color-popover-foreground: #182222;
+  --color-destructive: #b42318;
+}
+
+body { background: #fafbf9; color: var(--color-foreground); font-family: Arial, Helvetica, sans-serif; }
+button, textarea { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .5; }
+button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid #23634e; outline-offset: 4px; }
+pre { max-width: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
