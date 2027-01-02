@@ -30,7 +30,8 @@ def _check_containment(base: Path, target: Path, name: str) -> Path:
     try:
         resolved_base = base.resolve()
         resolved_target = target.resolve()
-    except (OSError, UnicodeEncodeError) as e:
+    except (OSError, RuntimeError, UnicodeEncodeError) as e:
+        # RuntimeError: Path.resolve() raises it for symlink loops
         raise PathSecurityError(f"Cannot resolve {name!r}: {e}") from e
     try:
         resolved_target.relative_to(resolved_base)
