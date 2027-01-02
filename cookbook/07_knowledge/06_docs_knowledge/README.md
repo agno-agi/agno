@@ -22,10 +22,15 @@ Install the local checkout with `pip install -e 'libs/agno[pages,openai,os]'`. U
 ```bash
 export DB_URL=postgresql+psycopg://ai:ai@localhost:5532/ai
 export DOCS_URL=https://docs.agno.com
-python cookbook/07_knowledge/06_docs_knowledge/01_index.py
+python cookbook/07_knowledge/06_docs_knowledge/04_refresh.py --dry-run
 ```
 
-Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index.
+The dry run calls `docs.apreview_refresh()` (or `docs.preview_refresh()` for
+synchronous code). It compares the published paths with the site's index links.
+Existing paths still need inspection. The count guard predicts AgentOS behavior.
+Direct SDK refreshes use the validation callback you supply.
+
+To publish, run `01_index.py` with `OPENAI_API_KEY` set. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index.
 
 | Example | What to try |
 | --- | --- |
@@ -105,9 +110,13 @@ The Docker example assumes the site listens on port 3000 and serves links relati
 
 ## Refresh and serve
 
-Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. `refresh()` is the inherited `Knowledge.sync_pages()` with this collection's `url`, `public_url`, `transform` and `index_version` filled in, so use it instead of calling `sync_pages()` directly. Serving processes prepare storage on the first read without fetching or indexing the site.
+Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. `refresh()` is the inherited `Knowledge.sync_pages()` with this collection's `url`, `public_url`, `transform` and `index_version` filled in, so use it instead of calling `sync_pages()` directly.
 
-Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
+In [03_agent_os.py](03_agent_os.py), `AgentOS(knowledge=[docs], ...)` prepares storage at startup without fetching or indexing the site. AgentOS also discovers `docs` on an agent. Sharing the collection runs setup only once. Set `auto_provision_dbs=False` to skip both database provisioning and Knowledge setup at startup.
+
+If a pending migration can repair an older catalog, AgentOS logs a warning and starts. Run `POST /databases/all/migrate` even when only the Docs agent uses the database. The next read retries setup. Other setup errors, including an unreachable database, a source mismatch or an incompatible schema, stop startup.
+
+Standalone `DocsKnowledge` prepares storage on the first read or refresh. Call `setup()` or `await asetup()` to validate it earlier. Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry.
 
 After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app` from this directory.
 

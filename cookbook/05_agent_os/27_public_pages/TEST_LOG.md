@@ -1,5 +1,19 @@
 # Public pages test log
 
+### public_pages.py
+
+**Status:** PASS
+
+**Description:** Started `cookbook/05_agent_os/27_public_pages/public_pages.py`
+with TestClient and disposable PostgreSQL with pgvector. Tracked page fetches
+and embedding calls during startup.
+
+**Result:** AgentOS prepared an empty collection, started the queue worker and
+returned 200 from `/readyz`. Anonymous access to `/knowledge/config` returned
+404. No page fetches or embedding calls occurred.
+
+---
+
 ### public_feedback.py
 
 **Status:** PASS

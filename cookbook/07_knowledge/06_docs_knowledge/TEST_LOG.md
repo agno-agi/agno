@@ -1,5 +1,20 @@
 # DocsKnowledge cookbook checks
 
+### 03_agent_os.py
+
+**Status:** PASS
+
+**Description:** Started `cookbook/07_knowledge/06_docs_knowledge/03_agent_os.py`
+with TestClient and disposable PostgreSQL with pgvector, without running the
+indexing script.
+
+**Result:** The shared collection was ready before the first request, listed
+zero pages and made no fetch or embedding calls. `/health` returned 200.
+
+---
+
+## Indexed site checks
+
 Ran the scripts in this directory against disposable PostgreSQL with pgvector.
 The harness supplied deterministic OpenAI embedding responses and a one-page
 site. It exercised the chat examples' search and filesystem tools in place of
@@ -195,5 +210,17 @@ an explicit setup call.
 **Description:** Ran the example's Agent with a recording model against a restored PostgreSQL documentation index and saved query embeddings. Checked sync and async turns, then invoked the search and read tools.
 
 **Result:** One excerpt message preceded the question in both runs. The wrapped message contained 16,000 characters within the 16,000-character budget. The read returned the revision from search. No live answer generation was used.
+
+---
+
+### 04_refresh.py --dry-run
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/04_refresh.py --dry-run`
+with an empty PostgreSQL catalog and a local site listing 4,122 pages.
+
+**Result:** Preview reported 4,122 new paths. The site received one request for
+`llms.txt` and no requests for page bodies. No model credentials were supplied.
 
 ---

@@ -65,3 +65,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** Both cases listed. Repeated after the runner cleanup. Both answers improved and the link score increased by one in each case. No hosted model was called.
 
 ---
+
+### suite_session.py
+
+**Status:** PASS
+
+**Description:** Ran `--list --repeat 3 --name books_the_chosen_slot` offline.
+
+**Result:** One matching turn was listed. Setup, the agent and the judge did not run. The session handoff to setup and teardown is covered by the offline unit tests.
+
+---

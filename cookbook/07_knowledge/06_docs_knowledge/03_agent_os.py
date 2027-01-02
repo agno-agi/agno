@@ -1,4 +1,4 @@
-"""Serve an indexed site with AgentOS."""
+"""Prepare storage at startup and serve the pages published by 01_index.py."""
 
 from os import environ
 
@@ -19,6 +19,7 @@ agent = Agent(
     knowledge=docs,
     search_knowledge=True,
 )
+# AgentOS prepares the shared collection once. Refresh stays explicit.
 agent_os = AgentOS(db=db, agents=[agent], knowledge=[docs])
 app = agent_os.get_app()
 

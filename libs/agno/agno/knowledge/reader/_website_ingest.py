@@ -19,7 +19,7 @@ import httpx
 
 from agno.knowledge.fetcher.base import _TEXT_CONTENT_TYPES, FetchedPage, PageFetcher
 from agno.knowledge.ingestion import Candidate
-from agno.knowledge.page._source import PageSource, is_non_page_file
+from agno.knowledge.page._source import PageSource, is_excluded_index_link, is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.knowledge.reader.sitemap_reader import SitemapReader
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
@@ -47,6 +47,7 @@ class Discovery:
     pages: List[Candidate] = field(default_factory=list)
     sources: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    navigation_skipped: bool = False
 
 
 def _validate(url: str, hosts: Optional[List[str]]) -> str:
@@ -139,6 +140,7 @@ async def _discover(
     allowed_hosts: Optional[List[str]] = None,
     *,
     single_page: bool = False,
+    index_only: bool = False,
     budget: Optional[WorkBudget] = None,
 ) -> Discovery:
     """Managed refreshes also track parser issues and follow bounded HTML navigation."""
@@ -188,11 +190,13 @@ async def _discover(
             if not managed or requested in navigation or _is_markdown_index(requested):
                 return
             target = "https://" + parts.netloc + urlsplit(target).path
+        if is_excluded_index_link(target):
+            return
         if index or _is_markdown_index(target) or (managed and is_sitemap_url(target)):
             if managed:
                 linked_indexes.add(target)
             schedule(target, depth + 1)
-        elif not is_non_page_file(target) and not target.endswith("/llms-full.txt") and "/_snippets/" not in target:
+        elif not is_non_page_file(target):
             if len(pages) >= _MAX_CANDIDATES:
                 limited = True
                 return
@@ -259,7 +263,11 @@ async def _discover(
             return
         elif _is_markdown_index(requested):
             # A leading section lets the reader handle flat lists as well as grouped indexes.
-            _, entries, issues = reader._parse_index("## Pages\n" + raw.decode(), current, line_offset=-1)
+            _, entries, issues = reader._parse_index(
+                "## Pages\n" + raw.decode(), current, line_offset=-1, optional_probe=optional
+            )
+            if managed and issues:
+                report.warnings.append(f"{requested}: {issues[0]}")
             if not entries:
                 if managed and optional:
                     # Some sites use llms.txt for prose. A later link still makes it required.
@@ -267,8 +275,6 @@ async def _discover(
                 elif depth or explicit_index or managed:
                     report.warnings.append(f"No links found in {requested}")
                 return
-            if managed and issues:
-                report.warnings.append(f"{requested}: {issues[0]}")
             for entry in entries:
                 add(entry.url, entry.title, entry.section, entry.description)
                 if len(pages) >= _MAX_CANDIDATES:
@@ -297,6 +303,9 @@ async def _discover(
                 schedule(root + "/sitemap_index.xml", 0)
             # Versioned sitemaps sometimes list only the landing page.
             if not queue and pages.keys() <= seed_urls:
+                if index_only:
+                    report.navigation_skipped = True
+                    break
                 navigation.add(url)
                 schedule(url, 0)
         if not queue or len(pages) >= _MAX_CANDIDATES:
@@ -348,7 +357,11 @@ async def _discover(
     if queue or limited or len(pages) >= _MAX_CANDIDATES:
         report.warnings.append("Discovery limit reached")
     # A directory can have indexed children without a landing page of its own.
-    if not explicit_index and (not section_url or not pages or (url in report.sources and seed_urls.isdisjoint(pages))):
+    if (
+        not (index_only and not pages)
+        and not explicit_index
+        and (not section_url or not pages or (url in report.sources and seed_urls.isdisjoint(pages)))
+    ):
         if len(pages) < _MAX_CANDIDATES:
             pages.setdefault(seed.url, seed)
     # Prefer the exact rendered URL from discovery over a Fumadocs default.

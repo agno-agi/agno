@@ -4,6 +4,7 @@ Run with AGENTOS_URL set to the server you intend to refresh. The server owns
 the source and embedding settings. New and changed pages may incur costs.
 """
 
+import argparse
 import asyncio
 from os import environ
 
@@ -11,14 +12,22 @@ from agno.client import AgentOSClient, Wait
 from agno.run.base import RunStatus
 
 
-async def main() -> None:
+async def main(dry_run: bool) -> None:
     token = environ.get("AGNO_ADMIN_TOKEN") or environ.get("OS_SECURITY_KEY")
     client = AgentOSClient(
         base_url=environ["AGENTOS_URL"],
         headers={"Authorization": f"Bearer {token}"} if token else None,
     )
+    knowledge_id = environ.get("KNOWLEDGE_ID")
+    if dry_run:
+        preview = await client.preview_knowledge_refresh(knowledge_id)
+        print(preview.model_dump_json(indent=2))
+        if not preview.complete or preview.shrink_blocked:
+            raise SystemExit("Check discovery before refreshing.")
+        return
+
     receipt = await client.refresh_knowledge(
-        knowledge_id=environ.get("KNOWLEDGE_ID"),
+        knowledge_id=knowledge_id,
         reason="Publish documentation",
         idempotency_key=environ.get("DEPLOYMENT_ID"),
     )
@@ -37,4 +46,10 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect index links without publishing pages.",
+    )
+    asyncio.run(main(parser.parse_args().dry_run))

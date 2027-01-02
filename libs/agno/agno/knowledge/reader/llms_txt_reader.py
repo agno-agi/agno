@@ -3,7 +3,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -180,11 +180,12 @@ class LLMsTxtReader(Reader):
         return overview, entries
 
     def _parse_index(
-        self, content: str, base_url: str, *, line_offset: int = 0
+        self, content: str, base_url: str, *, line_offset: int = 0, optional_probe: bool = False
     ) -> Tuple[str, List[LLMsTxtEntry], List[str]]:
         """Report unsupported entries by line number only, since raw entries can carry tokens."""
         entries: List[LLMsTxtEntry] = []
         issues: List[str] = []
+        has_page_entries = False
         current_section = ""
         overview_lines: List[str] = []
 
@@ -201,14 +202,28 @@ class LLMsTxtReader(Reader):
                 link_match = _LINK_PATTERN.match(line)
                 if not link_match:
                     if _unresolved_link(line):
+                        # An empty or truncated Markdown destination is evidence of a broken index.
+                        if re.match(r"-\s+\[.*\]\(", line):
+                            has_page_entries = True
                         issues.append(f"line {number}: unsupported entry")
                     continue
                 url = link_match.group(2).strip()
-                if not url or url.startswith("#"):
+                is_anchor = url.startswith("#")
+                if not is_anchor:
+                    has_page_entries = True
+                if not url or is_anchor:
                     issues.append(f"line {number}: link without a page URL")
                     continue
-                if not url.startswith(("http://", "https://")):
-                    url = urljoin(base_url, url)
+                try:
+                    if not url.startswith(("http://", "https://")):
+                        url = urljoin(base_url, url)
+                    # urlsplit validates malformed ports only when the port is read.
+                    parts = urlsplit(url)
+                    if parts.scheme in ("http", "https") and (not parts.hostname or parts.port == 0):
+                        raise ValueError("Invalid HTTP authority")
+                except ValueError:
+                    issues.append(f"line {number}: invalid link URL")
+                    continue
                 entries.append(
                     LLMsTxtEntry(
                         title=re.sub(r"\\([\[\]\\])", r"\1", link_match.group(1).strip()),
@@ -219,7 +234,8 @@ class LLMsTxtReader(Reader):
                 )
 
         overview = "\n".join(overview_lines).strip()
-        return overview, entries, issues
+        # Optional website probes can return prose, ordinary lists or an in-page table of contents.
+        return overview, entries, [] if optional_probe and not has_page_entries else issues
 
     def fetch_url(self, url: str) -> Optional[str]:
         if not is_host_allowed(url, self.allowed_hosts):

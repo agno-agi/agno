@@ -29,7 +29,13 @@ from agno.os.routers.evals.schemas import (
     SuiteComparison,
     UpdateEvalRunRequest,
 )
-from agno.os.routers.knowledge.refresh_schemas import RefreshReceipt, RefreshRequest, RefreshRun
+from agno.os.routers.knowledge.refresh_schemas import (
+    CollectionStatus,
+    RefreshPreview,
+    RefreshReceipt,
+    RefreshRequest,
+    RefreshRun,
+)
 from agno.os.routers.knowledge.schemas import (
     ConfigResponseSchema as KnowledgeConfigResponse,
 )
@@ -315,6 +321,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
         as_form: bool = False,
         deadline: Optional[float] = None,
+        redirect: bool = True,
     ) -> Any:
         """Execute synchronous HTTP request.
 
@@ -347,7 +354,9 @@ class AgentOSClient:
         sync_client = get_default_sync_client()
 
         try:
-            response = request_sync(sync_client, method, url, self.timeout, deadline=deadline, **kwargs)
+            response = request_sync(
+                sync_client, method, url, self.timeout, deadline=deadline, redirect=redirect, **kwargs
+            )
             response.raise_for_status()
 
             # Return None for empty responses (204 No Content, etc.)
@@ -375,6 +384,7 @@ class AgentOSClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         as_form: bool = False,
+        redirect: bool = True,
     ) -> Any:
         """Execute asynchronous HTTP request.
 
@@ -409,7 +419,7 @@ class AgentOSClient:
         try:
             response = await async_client.request(method, url, timeout=self.timeout, follow_redirects=False, **kwargs)
             # Never replay a background submission, even for a same-origin 307.
-            if not (as_form and data and data.get("background") is True):
+            if redirect and not (as_form and data and data.get("background") is True):
                 response = await follow_redirects(async_client, response)
             response.raise_for_status()
 
@@ -3372,6 +3382,44 @@ class AgentOSClient:
                 original_error=e,
             ) from e
 
+    async def get_knowledge_status(
+        self, knowledge_id: Optional[str] = None, *, headers: Optional[Dict[str, str]] = None
+    ) -> List[CollectionStatus]:
+        """List readable managed collections and their refresh history."""
+        data = await self._arequest(
+            "GET",
+            "/knowledge/status",
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        results = TypeAdapter(List[CollectionStatus]).validate_python(data)
+        if knowledge_id is not None and [item.knowledge_id for item in results] != [knowledge_id]:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return results
+
+    async def preview_knowledge_refresh(
+        self,
+        knowledge_id: Optional[str] = None,
+        *,
+        force: bool = False,
+        reindex: bool = False,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RefreshPreview:
+        """Preview a managed refresh without publishing or embedding pages."""
+        options = RefreshRequest(force=force, reindex=reindex)
+        data = await self._arequest(
+            "POST",
+            "/knowledge/refresh/preview",
+            redirect=False,
+            data=options.model_dump(exclude_none=True),
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        preview = RefreshPreview.model_validate(data)
+        if knowledge_id is not None and preview.knowledge_id != knowledge_id:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return preview
+
     async def refresh_knowledge(
         self,
         knowledge_id: Optional[str] = None,
@@ -3419,6 +3467,44 @@ class AgentOSClient:
             TimeoutError(f"Timed out waiting for knowledge refresh {run_id}"),
             max_retries=3 if wait.timeout is None else None,
         )
+
+    def get_knowledge_status_sync(
+        self, knowledge_id: Optional[str] = None, *, headers: Optional[Dict[str, str]] = None
+    ) -> List[CollectionStatus]:
+        """List readable managed collections and their refresh history."""
+        data = self._request(
+            "GET",
+            "/knowledge/status",
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        results = TypeAdapter(List[CollectionStatus]).validate_python(data)
+        if knowledge_id is not None and [item.knowledge_id for item in results] != [knowledge_id]:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return results
+
+    def preview_knowledge_refresh_sync(
+        self,
+        knowledge_id: Optional[str] = None,
+        *,
+        force: bool = False,
+        reindex: bool = False,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RefreshPreview:
+        """Preview a managed refresh without publishing or embedding pages."""
+        options = RefreshRequest(force=force, reindex=reindex)
+        data = self._request(
+            "POST",
+            "/knowledge/refresh/preview",
+            redirect=False,
+            data=options.model_dump(exclude_none=True),
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        preview = RefreshPreview.model_validate(data)
+        if knowledge_id is not None and preview.knowledge_id != knowledge_id:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return preview
 
     def refresh_knowledge_sync(
         self,
