@@ -594,6 +594,15 @@ class WebSocketAuthContext:
     user_isolation_enabled: bool = False
 
 
+def _workflows_for_existing_runs(os: "AgentOS") -> List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]:
+    """Keep previous knowledge runs readable and cancellable after management is turned off."""
+    workflows = os.workflows or []
+    operation = getattr(os, "_knowledge_workflow", None)
+    if operation is not None and not any(w.id == operation.id for w in workflows):
+        return [*workflows, operation]
+    return workflows
+
+
 async def handle_workflow_subscription(
     websocket: WebSocket,
     message: dict,
@@ -697,7 +706,7 @@ async def handle_workflow_subscription(
                     # workflow's db handle, never its resolved references.
                     workflow = get_workflow_by_id(
                         workflow_id=workflow_id,
-                        workflows=os.workflows,
+                        workflows=_workflows_for_existing_runs(os),
                         db=os.db,
                         registry=os.registry,
                         create_fresh=True,
@@ -2673,7 +2682,7 @@ def get_workflow_router(
         try:
             workflow = get_workflow_by_id(
                 workflow_id=workflow_id,
-                workflows=os.workflows,
+                workflows=_workflows_for_existing_runs(os),
                 db=os.db,
                 registry=os.registry,
                 create_fresh=True,
@@ -2800,7 +2809,7 @@ def get_workflow_router(
 
         workflow = get_workflow_by_id(
             workflow_id=workflow_id,
-            workflows=os.workflows,
+            workflows=_workflows_for_existing_runs(os),
             db=os.db,
             registry=os.registry,
             create_fresh=True,
@@ -2884,7 +2893,7 @@ def get_workflow_router(
             try:
                 workflow = get_workflow_by_id(
                     workflow_id=workflow_id,
-                    workflows=os.workflows,
+                    workflows=_workflows_for_existing_runs(os),
                     db=os.db,
                     registry=os.registry,
                     create_fresh=True,
@@ -2991,7 +3000,7 @@ def get_workflow_router(
 
         workflow = await resolve_workflow(
             workflow_id,
-            os.workflows,
+            _workflows_for_existing_runs(os),
             os.db,
             os.registry,
             request=request,

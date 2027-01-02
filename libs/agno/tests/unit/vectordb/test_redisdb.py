@@ -258,6 +258,7 @@ def test_search_vector_keyword_hybrid(redis_db):
     db.search_type = SearchType.vector
     docs = db.search("q", limit=2)
     assert len(docs) == 2 and all(isinstance(d, Document) for d in docs)
+    assert "content_id" in str(idx.query.call_args.args[0])
 
     # Keyword search uses convert_bytes, but we stubbed it to passthrough
     idx.query.return_value = [

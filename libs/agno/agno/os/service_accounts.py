@@ -117,7 +117,7 @@ def get_invalid_scopes(scopes: List[str], admin_scope: Optional[str] = None) -> 
 def get_privileged_scopes(scopes: List[str], admin_scope: Optional[str] = None) -> List[str]:
     """Return the subset of scopes that make a token privileged.
 
-    Privileged means: any write/delete action (2- or 3-part form), the admin scope
+    Privileged means: a managed refresh action, any write/delete action (2- or 3-part form), the admin scope
     (default or custom), or any scope over the service_accounts resource (tokens that
     can mint or revoke tokens).
     """
@@ -128,6 +128,7 @@ def get_privileged_scopes(scopes: List[str], admin_scope: Optional[str] = None) 
             parsed.scope_type == "admin"
             or scope == AgentOSScope.ADMIN.value
             or (parsed.action in _PRIVILEGED_ACTIONS)
+            or (parsed.resource == "knowledge" and parsed.action in {"refresh", "force", "reindex"})
             or (parsed.resource == _SERVICE_ACCOUNTS_RESOURCE)
         ):
             privileged.append(scope)
@@ -550,6 +551,7 @@ async def authenticate_service_account_request(
     # authorization gates (require_resource_access etc.) must be active too.
     request.state.authorization_enabled = True
     request.state.service_account_name = account.name
+    request.state._agno_account_id = account.id
     # A mounted child may use the default admin scope even if its parent overrides it.
     request.state.admin_scope = admin_scope or AgentOSScope.ADMIN.value
     if user_isolation is not None:

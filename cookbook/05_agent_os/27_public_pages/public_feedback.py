@@ -42,7 +42,6 @@ agent = Agent(
     tools=[submit_feedback],
 )
 agent_os = AgentOS(
-    id="public-feedback",
     db=PostgresDb(
         db_url=getenv(
             "PAGE_DEMO_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/page_demo"
@@ -53,7 +52,6 @@ agent_os = AgentOS(
     public=PublicSurface(
         agents=[agent],
         mcp=True,
-        namespace="public-feedback",
         limits={"feedback": RateLimit(client_per_minute=2, global_per_minute=30)},
     ),
 )

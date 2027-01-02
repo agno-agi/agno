@@ -119,11 +119,13 @@ def test_the_first_settings_are_what_super_agent_works_with_then_what_it_remembe
     from dataclasses import fields
 
     names = [field.name for field in fields(OSManager)]
-    assert names[:7] == ["name", "model", "tools", "notes", "learning", "knowledge", "root"]
+    assert names[:7] == ["name", "model", "tools", "notes", "learning", "manage_knowledge", "root"]
     model, notes, learning, knowledge = ScriptedModel(), FileSystem(db, namespace="shared-notes"), object(), object()
-    config = OSManager("Ops", model, [], notes, learning, knowledge, tmp_path)
+    with pytest.raises(TypeError, match="manage_knowledge"):
+        OSManager("Ops", model, [], notes, learning, knowledge, tmp_path)
+    config = OSManager("Ops", model, [], notes, learning, True, tmp_path)
     assert (config.name, config.model, config.tools) == ("Ops", model, [])
-    assert (config.notes, config.learning, config.knowledge, config.root) == (notes, learning, knowledge, tmp_path)
+    assert (config.notes, config.learning, config.manage_knowledge, config.root) == (notes, learning, True, tmp_path)
 
 
 # ----------------------------------------------------------------- one notebook for everyone
