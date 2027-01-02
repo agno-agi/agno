@@ -1647,12 +1647,13 @@ async def test_group_failure_keeps_completed_charges(tmp_path, sqlite, store_out
 @pytest.mark.parametrize("as_team", [False, True])
 @pytest.mark.parametrize("use_async", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_group_confirmation_keeps_completed_charges(tmp_path, sqlite, as_team, use_async, stream):
+@pytest.mark.parametrize("container", ["steps", "condition", "router", "loop"])
+async def test_group_confirmation_keeps_completed_charges(tmp_path, sqlite, as_team, use_async, stream, container):
     from agno.db.in_memory import InMemoryDb
     from agno.db.sqlite import SqliteDb
     from agno.team import Team
     from agno.tools import tool
-    from agno.workflow import Step, StepOutput, Steps, Workflow
+    from agno.workflow import Condition, Loop, Router, Step, StepOutput, Steps, Workflow
 
     db = SqliteDb(db_file=str(tmp_path / "confirm.db")) if sqlite else InMemoryDb()
     reader = Agent(model=model(answer(0.02)), telemetry=False)
@@ -1669,7 +1670,15 @@ async def test_group_confirmation_keeps_completed_charges(tmp_path, sqlite, as_t
     call = _tool_call(MessageMetrics(input_tokens=10, output_tokens=2, total_tokens=12, cost=0.05))
     opts = dict(name="Reviewer", model=model(call, answer(0.03)), tools=[wait], db=db, telemetry=False)
     review = Step(name="review", team=Team(members=[], **opts)) if as_team else Step(name="review", agent=Agent(**opts))
-    group = Steps(name="prepare", steps=[Step(name="read", executor=read), review])
+    children = [Step(name="read", executor=read), review]
+    if container == "loop":
+        group = Loop(name="prepare", steps=children, max_iterations=1)
+    elif container == "condition":
+        group = Condition(name="prepare", evaluator=lambda step_input: True, steps=children)
+    elif container == "router":
+        group = Router(name="prepare", selector=lambda step_input: children, choices=children)
+    else:
+        group = Steps(name="prepare", steps=children)
     workflow = Workflow(name="job", db=db, telemetry=False, steps=[group])
     if stream:
         paused = await _run_workflow(workflow, use_async, stream)
@@ -1685,6 +1694,41 @@ async def test_group_confirmation_keeps_completed_charges(tmp_path, sqlite, as_t
     run = await _run_workflow(workflow, use_async, stream, paused)
     assert not run.is_paused
     _check_workflow_cost(workflow, run, 0.10, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sqlite", [False, True])
+@pytest.mark.parametrize("store_outputs", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_loop_failure_keeps_prior_and_current_iteration_costs(tmp_path, sqlite, store_outputs, use_async, stream):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.run.base import RunStatus
+    from agno.workflow import Loop, Step, StepOutput, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "loop.db")) if sqlite else InMemoryDb()
+    attempts = 0
+
+    def save(step_input):
+        nonlocal attempts
+        attempts += 1
+        if attempts > 1:
+            raise ConnectionError("storage offline")
+        return StepOutput(content="saved")
+
+    reader = Agent(model=model(answer(0.05), answer(0.05)), telemetry=False)
+    loop = Loop(
+        name="prepare",
+        max_iterations=3,
+        steps=[Step(name="read", agent=reader), Step(name="save", executor=save, max_retries=1)],
+    )
+    workflow = Workflow(name="job", db=db, telemetry=False, store_executor_outputs=store_outputs, steps=[loop])
+    with pytest.raises(ConnectionError, match="storage offline"):
+        await _run_workflow(workflow, use_async, stream)
+    run = workflow.get_run("r", session_id="s")
+    assert run.status == RunStatus.error and attempts == 3
+    _check_workflow_cost(workflow, run, 0.10, 2)
 
 
 def test_failed_group_retains_unpriced_usage():

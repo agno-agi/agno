@@ -505,6 +505,27 @@ def finalize_workflow_completion(
 # -------------------------------------------------------------------------
 
 
+def _paused_container_output(
+    run: Optional["WorkflowRunOutput"],
+    kind: StepType,
+    name: Optional[str],
+    step_id: str,
+    results: List[StepOutput],
+) -> StepOutput:
+    """Preserve completed siblings before the workflow resumes the paused executor directly."""
+    if run is not None and run.metrics is not None:
+        # The last child reports cumulative usage on continuation.
+        run.metrics._add_step_outputs(results[:-1])
+    return StepOutput(
+        step_name=name,
+        step_id=step_id,
+        step_type=kind,
+        content=f"{kind.value} {name} paused at inner step",
+        steps=results,
+        is_paused=True,
+    )
+
+
 def is_executor_pause(step_output: Any) -> bool:
     """Return True if step_output represents an agent/team executor HITL pause.
 

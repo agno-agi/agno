@@ -30,6 +30,7 @@ from agno.workflow.types import (
     StepRequirement,
     StepType,
 )
+from agno.workflow.utils.hitl import _paused_container_output
 
 # Constants for condition branch identifiers
 CONDITION_BRANCH_IF = "if"
@@ -596,13 +597,8 @@ class Condition:
                     # Propagate executor HITL pause from inner step
                     if getattr(step_output, "is_paused", False):
                         all_results.append(step_output)
-                        return StepOutput(
-                            step_name=self.name,
-                            step_id=conditional_step_id,
-                            step_type=StepType.CONDITION,
-                            content=f"Condition {self.name} paused at inner step",
-                            steps=all_results,
-                            is_paused=True,
+                        return _paused_container_output(
+                            workflow_run_response, StepType.CONDITION, self.name, conditional_step_id, all_results
                         )
 
                     all_results.append(step_output)
@@ -842,13 +838,8 @@ class Condition:
 
                 # Propagate executor HITL pause from inner step
                 if step_outputs_for_step and getattr(step_outputs_for_step[-1], "is_paused", False):
-                    yield StepOutput(
-                        step_name=self.name,
-                        step_id=conditional_step_id,
-                        step_type=StepType.CONDITION,
-                        content=f"Condition {self.name} paused at inner step",
-                        steps=all_results,
-                        is_paused=True,
+                    yield _paused_container_output(
+                        workflow_run_response, StepType.CONDITION, self.name, conditional_step_id, all_results
                     )
                     return
 
@@ -1049,13 +1040,8 @@ class Condition:
                     # Propagate executor HITL pause from inner step
                     if getattr(step_output, "is_paused", False):
                         all_results.append(step_output)
-                        return StepOutput(
-                            step_name=self.name,
-                            step_id=conditional_step_id,
-                            step_type=StepType.CONDITION,
-                            content=f"Condition {self.name} paused at inner step",
-                            steps=all_results,
-                            is_paused=True,
+                        return _paused_container_output(
+                            workflow_run_response, StepType.CONDITION, self.name, conditional_step_id, all_results
                         )
 
                     all_results.append(step_output)
@@ -1296,13 +1282,8 @@ class Condition:
 
                 # Propagate executor HITL pause from inner step
                 if step_outputs_for_step and getattr(step_outputs_for_step[-1], "is_paused", False):
-                    yield StepOutput(
-                        step_name=self.name,
-                        step_id=conditional_step_id,
-                        step_type=StepType.CONDITION,
-                        content=f"Condition {self.name} paused at inner step",
-                        steps=all_results,
-                        is_paused=True,
+                    yield _paused_container_output(
+                        workflow_run_response, StepType.CONDITION, self.name, conditional_step_id, all_results
                     )
                     return
 
