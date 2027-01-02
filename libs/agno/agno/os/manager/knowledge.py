@@ -171,7 +171,10 @@ def bind_knowledge(os: Any) -> None:
         try:
             managed = _ManagerKnowledgeTools(os, runner)
         except ValueError as exc:
-            # A previously valid application may have ambiguous storage. Never guess a write target.
+            # Reject a bad resync so AgentOS can restore the previous inventory and workflow.
+            if instructions.knowledge:
+                raise
+            # On initial discovery an ambiguous catalog must not prevent startup.
             log_warning(f"Skipping Super Agent knowledge management: {exc}")
         if managed is not None:
             if _tool_names(tools).intersection(managed.functions):

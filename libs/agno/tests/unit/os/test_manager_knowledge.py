@@ -576,9 +576,11 @@ def test_failed_manager_resync_preserves_live_inventory(tmp_path):
     docs = Knowledge(name="Docs", db=db, vector_db=vector)
     server = AgentOS(db=db, knowledge=[docs], manager=_manager(), telemetry=False)
     app = server.get_app()
+    workflow = server._knowledge_workflow
     server.knowledge = [docs, Knowledge(id="archive", name="Docs", db=other, vector_db=vector)]
     with pytest.raises(ValueError, match="sharing a vector store"):
         server.resync(app)
     assert server.knowledge_instances == [docs]
+    assert workflow is not None and workflow in server.workflows
     assert [kb.id for kb in server._get_knowledge_config().knowledge_instances] == ["docs"]
     assert _tools(server)._resolve("docs", "list_content") is docs
