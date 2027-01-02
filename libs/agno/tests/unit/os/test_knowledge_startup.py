@@ -117,3 +117,33 @@ def test_auto_provision_opt_out(db):
     with TestClient(app):
         db._create_all_tables.assert_not_called()
         docs.asetup.assert_not_called()
+
+
+def test_setup_failure_closes_collection_prepared_by_custom_lifespan(db):
+    first = DocsKnowledge(db=db, url="https://first.example.org")
+    second = DocsKnowledge(db=db, url="https://second.example.org")
+    first.asetup = AsyncMock(side_effect=ValueError("incompatible schema"))
+
+    @asynccontextmanager
+    async def prepare(app):
+        second._page_engine = Mock()
+        yield
+
+    app = AgentOS(knowledge=[first, second], lifespan=prepare, telemetry=False).get_app()
+    with pytest.raises(ValueError, match="incompatible schema"), TestClient(app):
+        pytest.fail("started with invalid storage")
+    second._page_engine.dispose.assert_called_once()
+
+
+def test_shutdown_closes_lazy_page_pools_across_resync(db):
+    first = DocsKnowledge(db=db, url="https://first.example.org")
+    second = DocsKnowledge(db=db, url="https://second.example.org")
+    server = AgentOS(knowledge=[first], auto_provision_dbs=False, telemetry=False)
+    app = server.get_app()
+    with TestClient(app):
+        first._page_engine = Mock()
+        server.knowledge = [second]
+        server.resync(app)
+        second._page_engine = Mock()
+    first._page_engine.dispose.assert_called_once()
+    second._page_engine.dispose.assert_called_once()

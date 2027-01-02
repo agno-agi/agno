@@ -444,6 +444,8 @@ class PostgresDb(BaseDb):
     def _create_all_tables(self):
         """Create all tables for the database."""
         tables_to_create = [
+            # Resolve concurrent creation of the version table before any other table needs a stamp.
+            (self.versions_table_name, "versions"),
             (self.session_table_name, "sessions"),
             (self.runs_table_name, "runs"),
             (self.memory_table_name, "memories"),
@@ -453,7 +455,6 @@ class PostgresDb(BaseDb):
             (self.eval_table_name, "evals"),
             (self.eval_suites_table_name, "eval_suites"),
             (self.knowledge_table_name, "knowledge"),
-            (self.versions_table_name, "versions"),
             (self.components_table_name, "components"),
             (self.component_configs_table_name, "component_configs"),
             (self.component_links_table_name, "component_links"),
