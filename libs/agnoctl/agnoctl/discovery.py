@@ -139,6 +139,11 @@ def _read_env_value(path: Path, key: str) -> Optional[str]:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None
+    return _parse_env_value(text, key)
+
+
+def _parse_env_value(text: str, key: str) -> Optional[str]:
+    """Read one setting from an already loaded .env file."""
     found: Optional[str] = None
     for raw in text.splitlines():
         line = raw.strip()
