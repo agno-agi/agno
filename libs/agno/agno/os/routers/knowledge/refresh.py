@@ -59,8 +59,12 @@ class _Job(BaseModel):
     submitted: float
 
 
-def _inventory(os: Any) -> Dict[str, _PageKnowledge]:
-    return {key: kb for key, kb in _knowledge_by_id(os.knowledge_instances).items() if isinstance(kb, _PageKnowledge)}
+def _inventory(os: Any, key: Optional[str] = None) -> Dict[str, _PageKnowledge]:
+    return {
+        ident: kb
+        for ident, kb in _knowledge_by_id(os.knowledge_instances, key).items()
+        if isinstance(kb, _PageKnowledge)
+    }
 
 
 def _history_db(os: Any) -> Any:
@@ -113,7 +117,7 @@ async def _actions(os: Any, key: str) -> List[str]:
 
 
 async def _resolve(os: Any, key: Optional[str], options: RefreshRequest) -> _PageKnowledge:
-    inventory = _inventory(os)
+    inventory = _inventory(os, key)
     eligible = {k: kb for k, kb in inventory.items() if (key is None or k == key) and await _allowed(os, k, "refresh")}
     if not inventory or (key is not None and key not in inventory):
         raise HTTPException(404, "No matching DocsKnowledge or WebsiteKnowledge collection.")
@@ -330,7 +334,7 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
         raise HTTPException(404, "Refresh run not found.")
     job = _job(row)
     key = job.knowledge_id
-    if key not in _inventory(os):
+    if key not in _inventory(os, key):
         raise HTTPException(404, "Refresh collection not found.")
     can_refresh = await _allowed(os, key, "refresh")
     if cancel and not can_refresh:

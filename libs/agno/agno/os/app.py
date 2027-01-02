@@ -27,7 +27,7 @@ from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _index_knowledge, _knowledge_catalog_key, _KnowledgeConflict
+from agno.knowledge.utils import _knowledge_catalog_key, _knowledge_inventory, _KnowledgeConflict
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.os.config import (
     AgentOSConfig,
@@ -1023,6 +1023,7 @@ class AgentOS:
         self._manager: Optional["_Manager"] = None
         self._manager_app: Optional[Any] = None
         self._knowledge_workflow: Optional[Workflow] = None
+        self._knowledge_conflicts: Dict[str, str] = {}
         self._schedule_app: Optional[FastAPI] = None
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
@@ -3739,28 +3740,26 @@ class AgentOS:
                     continue
                 _add_knowledge_if_not_duplicate(knowledge_base)
 
-        try:
-            self._validate_knowledge_instance_names(knowledge_instances)
-        except _KnowledgeConflict as exc:
-            if resync:
-                # Leave the previous collection bindings in service.
-                raise
-            # Agents can still search their own knowledge. Routes recheck the
-            # inventory and return 409 until the conflict is resolved.
-            log_error(f"Knowledge management unavailable. {exc}")
-            self.knowledge_instances = knowledge_instances
-            return
+        _, conflicts = _knowledge_inventory(knowledge_instances)
+        if resync and conflicts and not self._knowledge_conflicts:
+            # A rejected update must leave healthy bindings in service. A
+            # lifespan resync of an existing conflict can still start the app.
+            raise _KnowledgeConflict(next(iter(conflicts.values())))
+
+        previous = getattr(self, "knowledge_instances", [])
         self.knowledge_instances = knowledge_instances
         if self._knowledge_workflow is not None:
             from agno.os.manager.knowledge import bind_knowledge
 
-            bind_knowledge(self)
+            try:
+                bind_knowledge(self)
+            except Exception:
+                self.knowledge_instances = previous
+                raise
 
-    def _validate_knowledge_instance_names(
-        self, instances: Optional[List[Union[Knowledge, RemoteKnowledge]]] = None
-    ) -> None:
-        """Protect both catalog isolation and unambiguous collection-scoped grants."""
-        _index_knowledge(self.knowledge_instances if instances is None else instances)
+        for message in set(conflicts.values()) - set(self._knowledge_conflicts.values()):
+            log_error(message)
+        self._knowledge_conflicts = conflicts
 
     def _get_session_config(self) -> SessionConfig:
         session_config = self.config.session if self.config and self.config.session else SessionConfig()
@@ -3952,10 +3951,7 @@ class AgentOS:
         # Configured entries may refer to a previous deployment. Advertise
         # only collections that can actually be resolved by the live routes.
         knowledge_config.knowledge_instances = []
-        try:
-            live = _index_knowledge(self.knowledge_instances)
-        except _KnowledgeConflict:
-            return knowledge_config
+        live, _ = _knowledge_inventory(self.knowledge_instances)
 
         discovered_db_tables: Dict[str, set] = {}
         for knowledge_id, knowledge in live.items():

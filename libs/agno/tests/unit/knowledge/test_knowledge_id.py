@@ -114,7 +114,7 @@ def test_normalized_names_collide_across_catalogs(db):
     for response in (client.get("/knowledge/config"), client.post("/knowledge/refresh")):
         assert response.status_code == 409
         detail = response.json()["detail"]
-        assert "Agno Docs" in detail and "AGNO_Docs" in detail and "explicit" in detail
+        assert "Agno Docs" not in detail and "AGNO_Docs" not in detail and "server logs" in detail
     with pytest.raises(ValueError, match="Duplicate knowledge ID 'agno-docs'.*explicit"):
         KnowledgeManagementTools(knowledge=[docs, notes])
     notes = replace(notes, id="notes")
@@ -280,14 +280,59 @@ def test_management_jobs_stay_bound_to_their_catalog(db):
 
 
 @pytest.mark.parametrize("unnamed_first", [False, True])
-def test_unnamed_collection_cannot_share_catalog_even_with_explicit_id(db, unnamed_first):
-    entries = [Knowledge(db=db, id="other"), Knowledge(db=db, name="Manual")]
+def test_unnamed_collection_can_share_catalog(db, unnamed_first):
+    entries = [
+        Knowledge(db=db, id="other"),
+        Knowledge(db=db, name="Manual"),
+        DocsKnowledge(name="Docs", db=db, url="https://docs.agno.com"),
+    ]
     if not unnamed_first:
         entries.reverse()
-    client = TestClient(AgentOS(knowledge=entries, telemetry=False).get_app())
-    for method in (client.get, client.delete):
-        response = method("/knowledge/content", params={"knowledge_id": "other"})
+    server = AgentOS(knowledge=entries, telemetry=False)
+    assert {item.id for item in server._get_knowledge_config().knowledge_instances} == {"other", "manual", "docs"}
+    tools = KnowledgeManagementTools(knowledge=entries)
+    assert tools._resolve("other", "list_content").name is None
+
+
+def test_lifespan_resync_with_existing_conflict_preserves_other_collections(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from agno.db.sqlite import SqliteDb
+
+    db = SqliteDb(db_file=str(tmp_path / "docs.db"))
+    docs = Knowledge(name="Docs", db=db)
+    first, second = Knowledge(name="Payroll Notes", db=db), Knowledge(name="payroll_notes", db=db)
+    errors = []
+    monkeypatch.setattr("agno.os.app.log_error", errors.append)
+
+    @asynccontextmanager
+    async def lifespan(app, agent_os):
+        agent_os.resync(app=app)
+        yield
+
+    server = AgentOS(knowledge=[first, docs, second], lifespan=lifespan, telemetry=False)
+    with TestClient(server.get_app()) as client:
+        entries = client.get("/config").json()["knowledge"]["knowledge_instances"]
+        assert [item["id"] for item in entries] == ["docs"]
+        assert client.get("/knowledge/content", params={"knowledge_id": "docs"}).status_code == 200
+        response = client.get("/knowledge/content", params={"knowledge_id": first.id})
         assert response.status_code == 409
-        assert "distinct names" in response.json()["detail"]
-    with pytest.raises(ValueError, match="distinct names"):
-        KnowledgeManagementTools(knowledge=entries)
+        assert "Payroll" not in response.text and "payroll" not in response.text
+    assert sum("Duplicate knowledge ID" in message for message in errors) == 1
+
+
+@pytest.mark.parametrize("ordinary_first", [True, False])
+def test_catalog_conflicts_exclude_all_affected_sites_in_either_order(db, ordinary_first):
+    entries = [
+        Knowledge(id="ordinary", name="Docs", db=db),
+        DocsKnowledge(id="public", name="Docs", db=db, url="https://docs.agno.com"),
+        DocsKnowledge(id="internal", name="Docs", db=db, url="https://internal.agno.com"),
+    ]
+    if not ordinary_first:
+        entries.reverse()
+    server = AgentOS(knowledge=[*entries, Knowledge(name="Manual", db=db)], telemetry=False)
+    assert [item.id for item in server._get_knowledge_config().knowledge_instances] == ["manual"]
+    for kb in entries:
+        with pytest.raises(HTTPException) as error:
+            get_knowledge_instance(server.knowledge_instances, knowledge_id=kb.id)
+        assert error.value.status_code == 409 and "catalog" not in error.value.detail

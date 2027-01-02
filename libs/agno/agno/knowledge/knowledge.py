@@ -1783,7 +1783,7 @@ class Knowledge(RemoteKnowledge):
     # ==========================================
 
     def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
-        return {"linked_to": self.name} if listing else {}
+        return {"linked_to": self.name or ""} if listing else {}
 
     def get_content(
         self,
@@ -1867,10 +1867,10 @@ class Knowledge(RemoteKnowledge):
         return await self._catalog_io(self.contents_db.get_knowledge_content, content_id, user_id=user_id, **filters)
 
     def _other_collection(self, row: KnowledgeRow) -> bool:
-        # An unnamed catalog lists unfiltered rows, including legacy NULLs.
-        # Its bulk delete must never treat a named sibling's rows as its own.
-        if not self.name and row.linked_to and not _is_managed_page(row.type, row.metadata):
-            return True
+        # Apply the same ownership rule to individual reads and mutations as
+        # to listings. Managed page ownership is checked by namespace instead.
+        if self.page_store is None and (row.linked_to or "") != (self.name or ""):
+            return not _is_managed_page(row.type, row.metadata)
         return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
             row.metadata, "knowledge_name"
         ) != (self.name or "")

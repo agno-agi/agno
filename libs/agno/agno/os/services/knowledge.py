@@ -54,10 +54,23 @@ class _Request(BaseModel):
         return self
 
 
+def _database_location(store: Any) -> Optional[tuple]:
+    """Identify the configured database without connecting or including credentials."""
+    from agno.fs._place import database_place
+
+    engine = getattr(store, "db_engine", None)
+    url = getattr(engine, "url", None)
+    if url is None or not isinstance(getattr(url, "database", None), str):
+        return None
+    return database_place(engine) or (url.get_backend_name(), url.host, url.port, url.database)
+
+
 def _target(kb: Knowledge) -> str:
     # Neither a name-based nor an explicit ID identifies the storage a job
     # was submitted against. A managed site can be renamed without moving it.
     if isinstance(kb, _PageKnowledge):
+        from agno.knowledge.page._coordinator import _index_fingerprint
+
         assert kb.db is not None and kb.page_store is not None and kb.vector_db is not None
         target = [
             type(kb).__name__,
@@ -65,6 +78,8 @@ def _target(kb: Knowledge) -> str:
             kb.public_url,
             kb.page_store.namespace,
             kb.db.id,
+            _database_location(kb.db),
+            _index_fingerprint(kb.vector_db, kb.index_version),
             getattr(kb.db, "db_schema", None),
             kb.db.knowledge_table_name,
             kb.page_store.backend.table.fullname,
@@ -80,7 +95,16 @@ def _target(kb: Knowledge) -> str:
         if isinstance(value := getattr(vector, key, None), str)
     }
     return generate_id(
-        json.dumps([_knowledge_catalog_key(kb), getattr(kb.db, "db_schema", None), type(vector).__name__, storage])
+        json.dumps(
+            [
+                _knowledge_catalog_key(kb),
+                _database_location(kb.db),
+                getattr(kb.db, "db_schema", None),
+                type(vector).__name__,
+                _database_location(vector),
+                storage,
+            ]
+        )
     )
 
 

@@ -533,52 +533,67 @@ class _KnowledgeConflict(ValueError):
     """Two collections cannot be safely exposed together."""
 
 
-def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]:
-    """Check both the public ID and the name used for content isolation."""
+def _knowledge_inventory(instances: Iterable[_Collection]) -> Tuple[Dict[str, _Collection], Dict[str, str]]:
+    """Return unambiguous bindings and diagnostics keyed by every conflicting ID."""
     from agno.knowledge._page_knowledge import _PageKnowledge
     from agno.knowledge.knowledge import Knowledge
 
     result: Dict[str, _Collection] = {}
-    catalogs: Dict[Tuple[str, str, str], _Collection] = {}
-    namespaces: Dict[Tuple[str, str, str], _Collection] = {}
-    tables: Dict[Tuple[str, str], _Collection] = {}
+    conflicts: Dict[str, str] = {}
+    catalogs: Dict[Tuple[str, str, str], List[Tuple[str, _Collection]]] = {}
+    namespaces: Dict[Tuple[str, str, str], Tuple[str, _Collection]] = {}
     for kb in instances:
         if not getattr(kb.contents_db, "id", None):
             continue
         key = _knowledge_catalog_key(kb)
-        # Ordinary content is scoped by linked_to (the name). Managed pages
-        # use the storage namespace, even when display names are identical.
         name, db_id, table = key
-        # An unnamed ordinary collection lists the entire table. A public ID
-        # alone cannot turn that unfiltered catalog into an isolated collection.
-        first = tables.setdefault((db_id, table), kb)
-        if first is not kb and any(isinstance(item, Knowledge) and not item.name for item in (first, kb)):
-            raise _KnowledgeConflict(
-                f"Unnamed knowledge collection in shared table '{table}'. Give all collections distinct names."
+        # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
+        ident = kb.id if isinstance(kb, Knowledge) else _generate_knowledge_id(*key)
+        assert ident is not None
+        existing = result.get(ident)
+        if existing is kb:
+            continue
+        if existing is None:
+            result[ident] = kb
+        else:
+            other_name = _knowledge_catalog_key(existing)[0]
+            conflicts[ident] = (
+                f"Duplicate knowledge ID '{ident}' for '{other_name}' and '{name}'. "
+                "Pass a distinct id explicitly for each collection."
             )
-        previous = catalogs.setdefault(key, kb)
-        if previous is not kb and not (isinstance(previous, _PageKnowledge) and isinstance(kb, _PageKnowledge)):
-            raise _KnowledgeConflict(
-                f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
-                "Give ordinary collections in the same table distinct names. Changing id alone cannot isolate content."
-            )
+
+        # Keep checking storage even after an ID clash. Another collection
+        # can share the same content under a different ID.
+        catalog = (kb.name or "", db_id, table) if isinstance(kb, Knowledge) else key
+        catalogs.setdefault(catalog, []).append((ident, kb))
         if isinstance(kb, _PageKnowledge):
             assert kb.page_store is not None
             scope = (kb.page_store.namespace, db_id, table)
-            if namespaces.setdefault(scope, kb) is not kb:
-                raise _KnowledgeConflict(
+            previous_id, previous = namespaces.setdefault(scope, (ident, kb))
+            if previous is not kb:
+                conflicts[previous_id] = conflicts[ident] = (
                     f"Duplicate knowledge namespace '{scope[0]}' in table '{table}'. "
                     "Use distinct storage namespaces for managed collections."
                 )
 
-        # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
-        ident = kb.id if isinstance(kb, Knowledge) else _generate_knowledge_id(*key)
-        assert ident is not None  # A database-backed collection always has a catalog ID.
-        existing = result.setdefault(ident, kb)
-        if existing is not kb:
-            other_name = _knowledge_catalog_key(existing)[0]
-            raise _KnowledgeConflict(
-                f"Duplicate knowledge ID '{ident}' for '{other_name}' and '{name}'. "
-                "Pass a distinct id explicitly for each collection."
-            )
-    return result
+    # Managed sites use namespaces, but an ordinary collection with the same
+    # name would list the sites' rows. Check the whole group in either order.
+    for (name, _, table), group in catalogs.items():
+        if len(group) > 1 and not all(isinstance(kb, _PageKnowledge) for _, kb in group):
+            for ident, _ in group:
+                conflicts[ident] = (
+                    f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
+                    "Give ordinary collections in the same table distinct names. Changing id alone cannot isolate content."
+                )
+
+    for ident in conflicts:
+        result.pop(ident)
+    return result, conflicts
+
+
+def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]:
+    """A standalone management toolkit requires an unambiguous selection."""
+    live, conflicts = _knowledge_inventory(instances)
+    if conflicts:
+        raise _KnowledgeConflict(next(iter(conflicts.values())))
+    return live

@@ -103,10 +103,47 @@ async def test_unnamed_collection_only_deletes_its_own_rows(knowledge, vector_db
     db.upsert_knowledge_content(KnowledgeRow(id="own", name="own", description="own", linked_to=""))
     db.upsert_knowledge_content(KnowledgeRow(id="legacy", name="legacy", description="legacy", linked_to=None))
     other = Knowledge(id="other", db=db, vector_db=vector_db)
+    rows, total = await other.aget_content(limit=1, page=1) if use_async else other.get_content(limit=1, page=1)
+    assert total == 2 and len(rows) == 1 and rows[0].id in {"legacy", "own"}
     if use_async:
+        assert await other.aget_content_by_id(SHARED) is None
         assert not await other.aremove_content_by_id(SHARED)
     else:
+        assert other.get_content_by_id(SHARED) is None
         assert not other.remove_content_by_id(SHARED)
     removed = await other.aremove_all_content() if use_async else other.remove_all_content()
     assert removed and _rows(knowledge) == sorted([ALICE, BOB, SHARED])
     assert _vectors_deleted(vector_db) == ["legacy", "own"]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_named_collection_cannot_read_or_delete_a_siblings_row(knowledge, vector_db, use_async):
+    other = Knowledge(name="other", db=knowledge.db, vector_db=vector_db)
+    if use_async:
+        assert await other.aget_content_by_id(SHARED) is None
+        assert not await other.aremove_content_by_id(SHARED)
+    else:
+        assert other.get_content_by_id(SHARED) is None
+        assert not other.remove_content_by_id(SHARED)
+    assert SHARED in _rows(knowledge)
+    assert _vectors_deleted(vector_db) == []
+
+
+async def test_async_catalog_scopes_unnamed_rows_before_pagination(tmp_path):
+    from agno.db.sqlite.async_sqlite import AsyncSqliteDb
+
+    db = AsyncSqliteDb(db_file=str(tmp_path / "async.db"))
+    for key, owner in [("a", "sibling"), ("b", None), ("c", "")]:
+        await db.upsert_knowledge_content(KnowledgeRow(id=key, name=key, description="content", linked_to=owner))
+    rows, count = await Knowledge(db=db).aget_content(sort_by="name", sort_order="asc", limit=1, page=1)
+    assert count == 2 and [row.id for row in rows] == ["b"]
+
+
+def test_in_memory_catalog_includes_legacy_unnamed_rows():
+    from agno.db.in_memory import InMemoryDb
+
+    db = InMemoryDb()
+    for key, owner in [("a", "sibling"), ("b", None), ("c", "")]:
+        db.upsert_knowledge_content(KnowledgeRow(id=key, name=key, description="content", linked_to=owner))
+    rows, total = Knowledge(db=db).get_content()
+    assert total == 2 and {row.id for row in rows} == {"b", "c"}

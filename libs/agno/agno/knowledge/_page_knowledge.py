@@ -27,7 +27,6 @@ from agno.knowledge.page import (
 from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.utils import _valid_knowledge_id
-from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.db.postgres import PostgresDb
@@ -166,7 +165,6 @@ class _PageKnowledge(Knowledge):
         if id is not None and not _valid_knowledge_id(id):
             # Older sites accepted any nonblank storage seed. Keep using it
             # for storage, but never put an unsafe value in a permission scope.
-            log_warning("Using the legacy site id for storage only. Read .id for the generated AgentOS collection ID.")
             id = None
         if page_store is None:
             page_store = FileSystem(

@@ -1920,7 +1920,7 @@ class InMemoryDb(BaseDb):
 
             # Apply linked_to filter if provided
             if linked_to is not None:
-                knowledge_items = [item for item in knowledge_items if item.get("linked_to") == linked_to]
+                knowledge_items = [item for item in knowledge_items if (item.get("linked_to") or "") == linked_to]
 
             # Apply user_id filter if provided
             if user_id is not None:

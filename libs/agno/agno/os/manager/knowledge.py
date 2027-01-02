@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.page import SyncReport
+from agno.knowledge.utils import _knowledge_inventory
 from agno.os.job_queue import NonRetryableJobError
 from agno.os.manager.background_runs import BackgroundRunTools
 from agno.os.services.knowledge import _Request, _run_operation, _target
@@ -26,7 +27,8 @@ _WORKFLOW_ID = "manage-knowledge"
 def _inventory(os: Any) -> List[Knowledge]:
     if not os._manager.config.manage_knowledge:
         return []
-    return [kb for kb in os.knowledge_instances if isinstance(kb, Knowledge) and getattr(kb.db, "id", None)]
+    live, _ = _knowledge_inventory(os.knowledge_instances)
+    return [kb for kb in live.values() if isinstance(kb, Knowledge)]
 
 
 class _ManagerKnowledgeTools(KnowledgeManagementTools):

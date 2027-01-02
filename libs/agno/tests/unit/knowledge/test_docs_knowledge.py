@@ -126,11 +126,12 @@ async def test_search_format_inheritance_and_overrides(db, async_mode):
 
 
 def test_effective_normalization_version(db, monkeypatch):
+    from agno.knowledge.page._coordinator import _index_fingerprint
     from agno.knowledge.reader.utils import mdx
 
     def version(**kwargs):
         docs = DocsKnowledge(db=db, url=SITE, transform=DocumentationMarkdown(**kwargs))
-        return docs._pages()._fingerprint(docs.index_version)
+        return _index_fingerprint(docs.vector_db, docs.index_version)
 
     initial = version(profile="fumadocs")
     markdown = version()

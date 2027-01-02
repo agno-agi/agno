@@ -555,3 +555,18 @@ def test_conflicting_collections_keep_agentos_available_without_manager_tools(tm
     server.knowledge = [docs, Knowledge(name=notes.name, db=db, id="notes")]
     server.resync(app)
     assert _tools(server)._resolve("notes", "list_content") is server.knowledge[1]
+
+
+def test_failed_manager_resync_preserves_live_inventory(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    other = SqliteDb(db_file=str(tmp_path / "other.db"))
+    vector = MagicMock()
+    docs = Knowledge(name="Docs", db=db, vector_db=vector)
+    server = AgentOS(db=db, knowledge=[docs], manager=_manager(), telemetry=False)
+    app = server.get_app()
+    server.knowledge = [docs, Knowledge(id="archive", name="Docs", db=other, vector_db=vector)]
+    with pytest.raises(ValueError, match="sharing a vector store"):
+        server.resync(app)
+    assert server.knowledge_instances == [docs]
+    assert [kb.id for kb in server._get_knowledge_config().knowledge_instances] == ["docs"]
+    assert _tools(server)._resolve("docs", "list_content") is docs
