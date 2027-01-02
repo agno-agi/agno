@@ -1387,20 +1387,20 @@ def _handle_model_response_chunk(
             if model_response_event.content is not None:
                 if parse_structured_output:
                     full_model_response.content = model_response_event.content
-                    _convert_response_to_structured_format(team, full_model_response, run_context=run_context)
-                    # Get output_schema from run_context
-                    output_schema = run_context.output_schema if run_context else None
-                    content_type = "dict" if isinstance(output_schema, dict) else output_schema.__name__  # type: ignore
-                    run_response.content_type = content_type
+                    # Only advertise the schema content_type when the conversion produced that type.
+                    if _convert_response_to_structured_format(team, full_model_response, run_context=run_context):
+                        output_schema = run_context.output_schema if run_context else None
+                        content_type = "dict" if isinstance(output_schema, dict) else output_schema.__name__  # type: ignore
+                        run_response.content_type = content_type
                 elif team._member_response_model is not None:
                     full_model_response.content = model_response_event.content
-                    _convert_response_to_structured_format(team, full_model_response, run_context=run_context)
-                    content_type = (
-                        "dict"
-                        if isinstance(team._member_response_model, dict)
-                        else team._member_response_model.__name__
-                    )  # type: ignore
-                    run_response.content_type = content_type
+                    if _convert_response_to_structured_format(team, full_model_response, run_context=run_context):
+                        content_type = (
+                            "dict"
+                            if isinstance(team._member_response_model, dict)
+                            else team._member_response_model.__name__
+                        )  # type: ignore
+                        run_response.content_type = content_type
                 elif isinstance(model_response_event.content, str):
                     full_model_response.content = (full_model_response.content or "") + model_response_event.content
                     run_response.content = full_model_response.content
@@ -1674,76 +1674,64 @@ def _handle_model_response_chunk(
 
 def _convert_response_to_structured_format(
     team: "Team", run_response: Union[TeamRunOutput, RunOutput, ModelResponse], run_context: Optional[RunContext] = None
-):
+) -> bool:
+    """Convert ``run_response.content`` into the configured schema when one applies.
+
+    The schema is ``run_context.output_schema`` when set, otherwise the delegated member's
+    schema (``team._member_response_model``, set when ``respond_directly`` is used).
+
+    Returns:
+        ``True`` when no schema applies, parsing is disabled (``team.parse_response=False`` for
+        ``output_schema``), or the content matches the schema. ``False`` when conversion failed.
+    """
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
+    schema = output_schema if output_schema is not None else team._member_response_model
+    if schema is None:
+        return True
+    is_member_schema = output_schema is None
+    schema_owner = "member" if is_member_schema else "team"
 
-    # Convert the response to the structured format if needed
-    if output_schema is not None:
-        # If the output schema is a dict, do not convert it into a BaseModel
-        if isinstance(output_schema, dict):
-            if isinstance(run_response.content, dict):
-                # Content is already a dict - just set content_type
+    # If the output schema is a dict, do not convert it into a BaseModel
+    if isinstance(schema, dict):
+        if isinstance(run_response.content, dict):
+            # Content is already a dict - just set content_type
+            if hasattr(run_response, "content_type"):
+                run_response.content_type = "dict"
+            return True
+        if isinstance(run_response.content, str):
+            parsed_dict = parse_response_dict_str(run_response.content)
+            if parsed_dict is not None:
+                run_response.content = parsed_dict
                 if hasattr(run_response, "content_type"):
                     run_response.content_type = "dict"
-            elif isinstance(run_response.content, str):
-                parsed_dict = parse_response_dict_str(run_response.content)
-                if parsed_dict is not None:
-                    run_response.content = parsed_dict
-                    if hasattr(run_response, "content_type"):
-                        run_response.content_type = "dict"
-                else:
-                    log_warning("Failed to parse JSON response")
-        # If the output schema is a Pydantic model and parse_response is True, parse it into a BaseModel
-        elif not isinstance(run_response.content, output_schema):
-            if isinstance(run_response.content, str) and team.parse_response:
-                try:
-                    parsed_response_content = parse_response_model_str(run_response.content, output_schema)
+                return True
+        log_warning("Failed to parse JSON response")
+        return False
 
-                    # Update TeamRunOutput
-                    if parsed_response_content is not None:
-                        run_response.content = parsed_response_content
-                        if hasattr(run_response, "content_type"):
-                            run_response.content_type = output_schema.__name__
-                    else:
-                        log_warning("Failed to convert response to output_schema")
-                except Exception as e:
-                    log_warning(f"Failed to convert response to output model: {str(e)}")
-            else:
-                log_warning("Something went wrong. Team run response content is not a string")
-    elif team._member_response_model is not None:
-        # Handle dict schema from member
-        if isinstance(team._member_response_model, dict):
-            if isinstance(run_response.content, dict):
-                # Content is already a dict - just set content_type
+    # If the output schema is a Pydantic model and parse_response is True, parse it into a BaseModel
+    if isinstance(run_response.content, schema):
+        return True
+    # Member schemas have always been parsed regardless of team.parse_response.
+    parse_enabled = is_member_schema or team.parse_response
+    if isinstance(run_response.content, str) and parse_enabled:
+        try:
+            parsed_response_content = parse_response_model_str(run_response.content, schema)
+
+            # Update TeamRunOutput
+            if parsed_response_content is not None:
+                run_response.content = parsed_response_content
                 if hasattr(run_response, "content_type"):
-                    run_response.content_type = "dict"
-            elif isinstance(run_response.content, str):
-                parsed_dict = parse_response_dict_str(run_response.content)
-                if parsed_dict is not None:
-                    run_response.content = parsed_dict
-                    if hasattr(run_response, "content_type"):
-                        run_response.content_type = "dict"
-                else:
-                    log_warning("Failed to parse JSON response")
-        # Handle Pydantic schema from member
-        elif not isinstance(run_response.content, team._member_response_model):
-            if isinstance(run_response.content, str):
-                try:
-                    parsed_response_content = parse_response_model_str(
-                        run_response.content, team._member_response_model
-                    )
-                    # Update TeamRunOutput
-                    if parsed_response_content is not None:
-                        run_response.content = parsed_response_content
-                        if hasattr(run_response, "content_type"):
-                            run_response.content_type = team._member_response_model.__name__
-                    else:
-                        log_warning("Failed to convert response to output_schema")
-                except Exception as e:
-                    log_warning(f"Failed to convert response to output model: {str(e)}")
-            else:
-                log_warning("Something went wrong. Member run response content is not a string")
+                    run_response.content_type = schema.__name__
+                return True
+            log_warning("Failed to convert response to output_schema")
+            return False
+        except Exception as e:
+            log_warning(f"Failed to convert response to output model: {str(e)}")
+            return False
+    if parse_enabled:
+        log_warning(f"Something went wrong. {schema_owner.capitalize()} run response content is not a string")
+    return False
 
 
 # ---------------------------------------------------------------------------

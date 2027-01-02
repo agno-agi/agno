@@ -906,39 +906,54 @@ def get_response_format(
 
 def convert_response_to_structured_format(
     agent: Agent, run_response: Union[RunOutput, ModelResponse], run_context: Optional[RunContext] = None
-):
+) -> bool:
+    """Convert ``run_response.content`` into ``output_schema`` when configured.
+
+    Returns:
+        ``True`` when no schema applies, parsing is disabled (``agent.parse_response=False``), or the
+        content matches the schema. ``False`` when the content could not be converted.
+    """
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
 
     # Convert the response to the structured format if needed
-    if output_schema is not None:
-        # If the output schema is a dict, do not convert it into a BaseModel
-        if isinstance(output_schema, dict):
-            if isinstance(run_response.content, str):
-                parsed_dict = parse_response_dict_str(run_response.content)
-                if parsed_dict is not None:
-                    run_response.content = parsed_dict
-                    if isinstance(run_response, RunOutput):
-                        run_response.content_type = "dict"
-                else:
-                    log_warning("Failed to parse JSON response against the provided output schema.")
-        # If the output schema is a Pydantic model and parse_response is True, parse it into a BaseModel
-        elif not isinstance(run_response.content, output_schema):
-            if isinstance(run_response.content, str) and agent.parse_response:
-                try:
-                    structured_output = parse_response_model_str(run_response.content, output_schema)
+    if output_schema is None or not agent.parse_response:
+        return True
 
-                    # Update RunOutput
-                    if structured_output is not None:
-                        run_response.content = structured_output
-                        if isinstance(run_response, RunOutput):
-                            run_response.content_type = output_schema.__name__
-                    else:
-                        log_warning("Failed to convert response to output_schema")
-                except Exception as e:
-                    log_warning(f"Failed to convert response to output model: {str(e)}")
-            else:
-                log_warning("Something went wrong. Run response content is not a string")
+    # If the output schema is a dict, do not convert it into a BaseModel
+    if isinstance(output_schema, dict):
+        if isinstance(run_response.content, dict):
+            return True
+        if isinstance(run_response.content, str):
+            parsed_dict = parse_response_dict_str(run_response.content)
+            if parsed_dict is not None:
+                run_response.content = parsed_dict
+                if isinstance(run_response, RunOutput):
+                    run_response.content_type = "dict"
+                return True
+        log_warning("Failed to parse JSON response against the provided output schema.")
+        return False
+
+    # If the output schema is a Pydantic model and parse_response is True, parse it into a BaseModel
+    if isinstance(run_response.content, output_schema):
+        return True
+    if isinstance(run_response.content, str):
+        try:
+            structured_output = parse_response_model_str(run_response.content, output_schema)
+
+            # Update RunOutput
+            if structured_output is not None:
+                run_response.content = structured_output
+                if isinstance(run_response, RunOutput):
+                    run_response.content_type = output_schema.__name__
+                return True
+            log_warning("Failed to convert response to output_schema")
+            return False
+        except Exception as e:
+            log_warning(f"Failed to convert response to output model: {str(e)}")
+            return False
+    log_warning("Something went wrong. Run response content is not a string")
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -1406,11 +1421,10 @@ def handle_model_response_chunk(
             if model_response_event.content is not None:
                 if parse_structured_output:
                     model_response.content = model_response_event.content
-                    convert_response_to_structured_format(agent, model_response, run_context=run_context)
-
-                    # Get output_schema from run_context
-                    output_schema = run_context.output_schema if run_context else None
-                    content_type = "dict" if isinstance(output_schema, dict) else output_schema.__name__  # type: ignore
+                    # Only advertise the schema content_type when the conversion produced that type.
+                    if convert_response_to_structured_format(agent, model_response, run_context=run_context):
+                        output_schema = run_context.output_schema if run_context else None
+                        content_type = "dict" if isinstance(output_schema, dict) else output_schema.__name__  # type: ignore
                     run_response.content = model_response.content
                     run_response.content_type = content_type
                 else:
