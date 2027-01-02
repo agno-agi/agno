@@ -224,7 +224,15 @@ def test_unknown_cost_and_untagged_totals():
     assert report.total == 2 and report.measurements[0].value is None
     assert report.by_tag["one"][0].total == 1 and report.measurements[0].total == 2
     assert report.results[0].usage["total_cost"] is None
-    assert report.spend["total_cost"] == {"subtotal": None, "count": 0, "total": 2}
+    assert report.spend["total_cost"] == {
+        "subtotal": None,
+        "count": 0,
+        "total": 2,
+        "priced_calls": 0,
+        "unpriced_calls": 2,
+        "call_subtotal": None,
+        "cost_source": None,
+    }
 
 
 def test_partial_reader_cost_is_unknown():

@@ -161,12 +161,12 @@ class _Stream:
 
 
 def _coverage(usage: dict[str, Any], role: str, metrics: BaseMetrics) -> None:
-    if not (metrics.priced_calls or metrics.unpriced_calls or metrics.cost is not None):
-        return
-    coverage = usage.setdefault("cost_coverage", {})
-    combined = RunMetrics.from_dict(coverage.get(role, {}))
+    # Use the same fallback as run aggregation for token-only observations
+    # without explicit request counts. Empty metrics remain neutral.
+    combined = RunMetrics.from_dict(usage.get("cost_coverage", {}).get(role, {}))
     combined._merge_cost(metrics)
-    coverage[role] = combined.to_dict()
+    if combined.priced_calls or combined.unpriced_calls:
+        usage.setdefault("cost_coverage", {})[role] = combined.to_dict()
 
 
 def _usage(metrics: Optional[RunMetrics]) -> dict[str, Any]:

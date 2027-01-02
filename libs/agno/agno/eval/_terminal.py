@@ -208,6 +208,16 @@ def _detail(console: Console, row: Any, *, verbose: bool) -> None:
             )
 
 
+def _call_coverage(cost: Mapping[str, Any]) -> str:
+    if not cost.get("unpriced_calls"):
+        return ""
+    priced = cost["priced_calls"]
+    coverage = f" · {priced}/{priced + cost['unpriced_calls']} calls priced"
+    if cost.get("call_subtotal") is not None and cost["call_subtotal"] != cost.get("subtotal"):
+        coverage += " · call subtotal " + _number(cost["call_subtotal"], "USD")
+    return coverage
+
+
 def _repeated(console: Console, report: RepeatedResult, verbose: bool) -> None:
     s = report.aggregate
     search = "corpus_revisions" in s
@@ -282,7 +292,9 @@ def _repeated(console: Console, report: RepeatedResult, verbose: bool) -> None:
         )
         for key, cost in s["spend"].items():
             console.print(
-                f"{key.replace('_', ' ').capitalize()}  {_number(cost['subtotal'], 'USD')} observed · {_number(cost['average'], 'USD')} average · {cost['count']}/{cost['total']} priced"
+                f"{key.replace('_', ' ').capitalize()}  {_number(cost['subtotal'], 'USD')} observed · "
+                f"{_number(cost['average'], 'USD')} average · {cost['count']}/{cost['total']} priced"
+                + _call_coverage(cost)
             )
     if report.measurements:
         console.print("Pooled measurements · thresholds apply to each full run", style="dim")
@@ -363,9 +375,7 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
             for key, item in report.spend.items():
                 label = key.removesuffix("_cost").capitalize()
                 coverage = f" ({item['count']}/{item['total']} priced)" if item["count"] < item["total"] else ""
-                if item.get("unpriced_calls"):
-                    priced = item["priced_calls"]
-                    coverage += f" · {priced}/{priced + item['unpriced_calls']} calls priced"
+                coverage += _call_coverage(item)
                 if item["count"] < item["total"]:
                     label += " subtotal"
                 costs.append(label + " " + _number(item["subtotal"], "USD") + coverage)
