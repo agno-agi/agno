@@ -16,6 +16,7 @@ from agno.models.openai.types import ReasoningEffort, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
+from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.openai import _format_file_for_message, audio_to_message, images_to_message
 from agno.utils.reasoning import extract_thinking_content
@@ -93,6 +94,7 @@ class OpenAIChat(Model):
     # The role to map the message role to.
     default_role_map = {
         "system": "developer",
+        "developer": "developer",
         "user": "user",
         "assistant": "assistant",
         "tool": "tool",
@@ -184,6 +186,10 @@ class OpenAIChat(Model):
         # Create and cache the client
         self.async_client = AsyncOpenAIClient(**client_params)
         return self.async_client
+
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        # Strict mode requires every parameter; without a null option the model must invent a value for an optional one.
+        return {**super()._format_function(function), "parameters": function.parameters_with_nullable_optionals()}
 
     def get_request_params(
         self,
@@ -311,6 +317,10 @@ class OpenAIChat(Model):
         """
         return cls(**data)
 
+    def _get_request_role(self, role: str) -> str:
+        # A role that the map does not name is sent as written
+        return (self.role_map or self.default_role_map).get(role, role)
+
     def _format_message(self, message: Message, compress_tool_results: bool = False) -> Dict[str, Any]:
         """
         Format a message into the format expected by OpenAI.
@@ -325,7 +335,7 @@ class OpenAIChat(Model):
         tool_result = message.get_content(use_compressed_content=compress_tool_results)
 
         message_dict: Dict[str, Any] = {
-            "role": self.role_map[message.role] if self.role_map else self.default_role_map[message.role],
+            "role": self._get_request_role(message.role),
             "content": tool_result,
             "name": message.name,
             "tool_call_id": message.tool_call_id,
@@ -333,20 +343,24 @@ class OpenAIChat(Model):
         }
         message_dict = {k: v for k, v in message_dict.items() if v is not None}
 
-        # Ignore non-string message content
-        # because we assume that the images/audio are already added to the message
         if (message.images is not None and len(message.images) > 0) or (
             message.audio is not None and len(message.audio) > 0
         ):
-            # Ignore non-string message content
-            # because we assume that the images/audio are already added to the message
-            if isinstance(message.content, str):
-                message_dict["content"] = [{"type": "text", "text": message.content}]
+            # A non-empty content list is sent as written: its parts are taken to hold the media already.
+            # Content that is a string, None or an empty list gets the media attached here.
+            if isinstance(message.content, str) or not message.content:
+                parts: List[Dict[str, Any]] = []
+                # A message with no text gets no text part
+                if isinstance(message.content, str):
+                    parts.append({"type": "text", "text": message.content})
                 if message.images is not None:
-                    message_dict["content"].extend(images_to_message(images=message.images))
+                    parts.extend(images_to_message(images=message.images))
 
                 if message.audio is not None:
-                    message_dict["content"].extend(audio_to_message(audio=message.audio))
+                    parts.extend(audio_to_message(audio=message.audio))
+                # Media that could not be read leaves no parts, and an empty content list is not sent
+                if parts:
+                    message_dict["content"] = parts
 
         if message.audio_output is not None:
             message_dict["content"] = ""
@@ -373,8 +387,11 @@ class OpenAIChat(Model):
                 if file_part:
                     message_dict["content"].insert(0, file_part)
 
-        # Manually add the content field even if it is None
-        if message.content is None:
+        # Manually add the content field even if it is None.
+        # Media and file parts attached above to a message with no text are kept.
+        if message.content is None and not (
+            isinstance(message_dict.get("content"), list) and len(message_dict["content"]) > 0
+        ):
             message_dict["content"] = ""
         return message_dict
 
@@ -1026,6 +1043,7 @@ class OpenAIChat(Model):
         if prompt_token_details := response_usage.prompt_tokens_details:
             metrics.audio_input_tokens = prompt_token_details.audio_tokens or 0
             metrics.cache_read_tokens = prompt_token_details.cached_tokens or 0
+            metrics.cache_write_tokens = getattr(prompt_token_details, "cache_write_tokens", 0) or 0
 
         # Add the completion_tokens_details field
         if completion_tokens_details := response_usage.completion_tokens_details:

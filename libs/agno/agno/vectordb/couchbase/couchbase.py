@@ -13,8 +13,10 @@ from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 
 try:
@@ -553,6 +555,8 @@ class CouchbaseSearch(VectorDb):
             filters = None
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Failed to generate embedding for query: {query}")
             return []
 
@@ -787,6 +791,8 @@ class CouchbaseSearch(VectorDb):
 
     def _user_scope_query(self, user_id: Optional[str]) -> Optional[SearchQuery]:
         """Build the own-OR-shared FTS scope filter for a search; None means no scope."""
+        if exact_owner_search.get():
+            return TermQuery(self.SHARED_USER_ID if user_id is None else user_id, field=self.USER_ID_FIELD)
         if user_id is None:
             return None
         return DisjunctionQuery(
@@ -1299,6 +1305,8 @@ class CouchbaseSearch(VectorDb):
             filters = None
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"[async] Failed to generate embedding for query: {query}")
             return []
         try:
@@ -1412,6 +1420,7 @@ class CouchbaseSearch(VectorDb):
                     documents.append(
                         Document(
                             id=doc_id,
+                            content_id=value.get("content_id"),
                             name=value.get("name"),
                             content=value.get("content", ""),
                             embedder=self.embedder,

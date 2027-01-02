@@ -20,7 +20,13 @@ from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
-from agno.vectordb.base import VectorDb, aembed_before_replace, embed_before_replace
+from agno.vectordb.base import (
+    VectorDb,
+    aembed_before_replace,
+    embed_before_replace,
+    exact_owner_search,
+    raise_search_errors,
+)
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -85,7 +91,7 @@ class RedisDb(VectorDb):
             search_type (SearchType): Type of search to perform.
             distance (Distance): Distance metric for vector comparisons.
             vector_score_weight (float): Weight for vector similarity in hybrid search.
-            reranker (Optional[Reranker]): Reranker instance.
+            reranker (Optional[Reranker]): Reranker instance. Deprecated: pass the reranker to Knowledge instead.
             **redis_kwargs: Additional Redis connection parameters.
         """
         if not index_name:
@@ -198,6 +204,8 @@ class RedisDb(VectorDb):
         """Scope a search to the caller's own chunks plus the shared ones (which store the
         sentinel owner tag). ``None`` returns no scope, so an unscoped caller sees everything.
         """
+        if exact_owner_search.get() and self._require_owner_field(user_id):
+            return FilterExpression(self._owner_tag(user_id if user_id is not None else self.SHARED_OWNER_TAG))
         if user_id is None:
             return None
         owners = f"{_escape_tag_value(user_id)}|{_escape_tag_value(self.SHARED_OWNER_TAG)}"
@@ -631,6 +639,8 @@ class RedisDb(VectorDb):
             else:
                 raise ValueError(f"Unsupported search type: {self.search_type}")
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in search: {str(e)}")
             return []
 
@@ -657,7 +667,7 @@ class RedisDb(VectorDb):
             vector_query = VectorQuery(
                 vector=query_embedding,
                 vector_field_name="embedding",
-                return_fields=["id", "name", "content"],
+                return_fields=["id", "name", "content", "content_id"],
                 return_score=False,
                 num_results=limit,
                 filter_expression=filter_expression,
@@ -679,6 +689,8 @@ class RedisDb(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in vector search: {str(e)}")
             return []
 
@@ -691,6 +703,8 @@ class RedisDb(VectorDb):
             text_query = TextQuery(
                 text=query,
                 text_field_name="content",
+                return_fields=["id", "name", "content", "content_id"],
+                num_results=limit,
                 filter_expression=filter_expression,
             )
 
@@ -709,6 +723,8 @@ class RedisDb(VectorDb):
 
             return documents
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in keyword search: {str(e)}")
             return []
 
@@ -727,7 +743,7 @@ class RedisDb(VectorDb):
                 text=query,
                 text_field_name="content",
                 linear_alpha=self.vector_score_weight,
-                return_fields=["id", "name", "content"],
+                return_fields=["id", "name", "content", "content_id"],
                 num_results=limit,
                 filter_expression=filter_expression,
             )
@@ -749,6 +765,8 @@ class RedisDb(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in hybrid search: {str(e)}")
             return []
 

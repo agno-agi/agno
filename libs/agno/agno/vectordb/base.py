@@ -109,6 +109,26 @@ def suppress_reranker() -> Iterator[None]:
         _RERANKER_SUPPRESSED.reset(token)
 
 
+# Evaluations must distinguish an outage from a successful empty search.
+raise_search_errors: ContextVar[bool] = ContextVar("agno_raise_search_errors", default=False)
+
+
+# Management searches exactly one owner. Normal retrieval also includes shared rows.
+exact_owner_search: ContextVar[bool] = ContextVar("agno_exact_owner_search", default=False)
+
+
+@contextmanager
+def strict_search(*, exact_owner: bool = False) -> Iterator[None]:
+    """Propagate search failures for this call without changing a shared store."""
+    owner_token = exact_owner_search.set(exact_owner)
+    token = raise_search_errors.set(True)
+    try:
+        yield
+    finally:
+        raise_search_errors.reset(token)
+        exact_owner_search.reset(owner_token)
+
+
 class VectorDb(ABC):
     """Base class for Vector Databases"""
 
@@ -128,6 +148,12 @@ class VectorDb(ABC):
 
     @reranker.setter
     def reranker(self, value: Optional[Any]) -> None:
+        if value is not None:
+            log_warning(
+                "Setting a reranker on the vector db is deprecated. Pass it to Knowledge "
+                "instead, which applies it to every vector db and can widen the candidate "
+                "pool for rerankers that need one: Knowledge(vector_db=..., reranker=...)."
+            )
         self._reranker = value
 
     def __init__(

@@ -10,7 +10,8 @@ from agno.knowledge.document import Document
 from agno.vectordb.lancedb import LanceDb
 
 TEST_TABLE = "test_isolation_table"
-TEST_PATH = "tmp/test_lancedb_isolation"
+# One folder per xdist worker, so parallel workers never delete each other's database.
+TEST_PATH = f"tmp/test_lancedb_isolation_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
 
 
 @pytest.fixture
@@ -92,6 +93,14 @@ class TestSearchScope:
         lance_db.insert(content_hash="bob-doc", documents=_bob_docs(), user_id="bob")
         lance_db.insert(content_hash="shared-doc", documents=_shared_docs(), user_id=None)
         return lance_db
+
+    def test_management_search_only_ranks_the_requested_owner(self, search_corpus):
+        from agno.vectordb.base import strict_search
+
+        with strict_search(exact_owner=True):
+            assert [d.name for d in search_corpus.search(query="salary", user_id="alice")] == ["alice-salary"]
+            assert [d.name for d in search_corpus.search(query="salary")] == ["company-holidays"]
+        assert len(search_corpus.search(query="salary", limit=10)) == 3
 
     def test_alice_sees_her_own_chunk(self, search_corpus):
         results = search_corpus.search(query="salary", limit=10, user_id="alice")

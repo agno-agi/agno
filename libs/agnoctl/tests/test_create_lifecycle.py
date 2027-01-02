@@ -243,7 +243,6 @@ def test_create_arrow_selector_transitions_to_name_prompt_in_narrow_pty(tmp_path
     import fcntl
     import pty
     import select
-    import signal
     import struct
     import sys
     import termios
@@ -289,7 +288,8 @@ def test_create_arrow_selector_transitions_to_name_prompt_in_narrow_pty(tmp_path
                     os.write(master_fd, b"\x1b[B\r")
                     sent_selection = True
                 if b"Project name" in output and not sent_abort:
-                    process.send_signal(signal.SIGINT)
+                    # Ctrl-D: the pty queues it until the prompt reads, unlike a SIGINT sent before the read blocks.
+                    os.write(master_fd, b"\x04")
                     sent_abort = True
             elif process.poll() is not None:
                 break
@@ -298,7 +298,10 @@ def test_create_arrow_selector_transitions_to_name_prompt_in_narrow_pty(tmp_path
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=2)
-            pytest.fail("create did not exit after selecting a template and aborting the name prompt")
+            pytest.fail(
+                "create did not exit after selecting a template and aborting the name prompt:\n"
+                + output.decode(errors="replace")
+            )
     finally:
         os.close(master_fd)
 
@@ -949,18 +952,34 @@ def test_infra_down_dry_run_volumes(monkeypatch, tmp_path):
     assert json.loads(result.output)["command"][-2:] == ["down", "--volumes"]
 
 
-def test_infra_up_runs_compose(monkeypatch, tmp_path):
+def test_infra_up_runs_compose(monkeypatch, tmp_path, fake_os):
+    monkeypatch.setenv("AGENTOS_URL", "http://127.0.0.1:8100")
+    monkeypatch.setenv("OS_SECURITY_KEY", fake_os.security_key)
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     monkeypatch.chdir(tmp_path)
     calls = []
 
     def fake_run(args, **kwargs):
         calls.append((list(args), kwargs.get("cwd")))
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        output = (
+            "127.0.0.1:8100"
+            if "port" in args
+            else json.dumps(
+                {
+                    "services": {
+                        "renamed": {
+                            "environment": {"AGENTOS_URL": "http://127.0.0.1:8000"},
+                            "ports": [{"target": 8000}],
+                        }
+                    }
+                }
+            )
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
 
     monkeypatch.setattr(lifecycle_module.subprocess, "run", fake_run)
     monkeypatch.setattr(lifecycle_module.shutil, "which", lambda name: "/usr/bin/docker")
-    result = runner.invoke(app, ["up", "--json"])
+    result = runner.invoke(app, ["up", "--use-env-credentials", "--json"])
     assert result.exit_code == 0, result.output
     args, cwd = calls[0]
     assert args[:4] == ["docker", "compose", "-f", str(tmp_path / "docker-compose.yml")]

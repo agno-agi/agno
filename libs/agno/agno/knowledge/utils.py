@@ -6,6 +6,12 @@ from agno.knowledge.reader.reader_factory import ReaderFactory
 from agno.knowledge.types import ContentType
 
 RESERVED_AGNO_KEY = "_agno"
+# Metadata key a user sets to record when a document was written, read first by
+# rerankers that weight by recency.
+RECENCY_METADATA_KEY = "updated_at"
+# Metadata key under which a vector db reports the stored last-modified time. Namespaced so
+# surfacing it cannot mask a value the user put under RECENCY_METADATA_KEY themselves.
+STORE_RECENCY_METADATA_KEY = "_agno_updated_at"
 
 
 def merge_user_metadata(
@@ -59,6 +65,11 @@ def get_agno_metadata(
     if not isinstance(agno_meta, dict):
         return None
     return agno_meta.get(key)
+
+
+def _is_managed_page(file_type: Optional[str], metadata: Optional[Dict[str, Any]]) -> bool:
+    """Recognize coordinator rows even when a failed page has no published revision."""
+    return file_type in ("page", "source") and bool(get_agno_metadata(metadata, "source_url"))
 
 
 def strip_agno_metadata(
@@ -485,3 +496,16 @@ def get_all_chunkers_info() -> List[Dict]:
             # That is the normal shape of a lean install, not a fault to report.
             continue
     return chunkers_info
+
+
+def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
+    """Generate a deterministic unique ID for a knowledge instance.
+
+    Uses db_id, table_name, and name to ensure uniqueness across all knowledge instances.
+    """
+    import hashlib
+
+    id_seed = f"{db_id}:{table_name}:{name}"
+    # Use SHA256 instead of MD5 for FIPS compliance
+    hash_hex = hashlib.sha256(id_seed.encode()).hexdigest()
+    return f"{hash_hex[:8]}-{hash_hex[8:12]}-{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"

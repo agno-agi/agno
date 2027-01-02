@@ -91,7 +91,7 @@ class SchedulerConsole:
                 enabled_str = f"[red]No[/red] [dim]({s.disabled_reason})[/dim]"
             table.add_row(
                 s.name,
-                s.cron_expr,
+                s.cron,
                 f"{s.method} {s.endpoint}",
                 enabled_str,
                 s.user_id or "-",
@@ -121,7 +121,7 @@ class SchedulerConsole:
         info.add_row("ID:", schedule.id)
         info.add_row("Name:", schedule.name)
         info.add_row("Description:", schedule.description or "-")
-        info.add_row("Cron:", schedule.cron_expr)
+        info.add_row("Cron:", schedule.cron)
         info.add_row("Timezone:", schedule.timezone or "UTC")
         info.add_row("Endpoint:", f"{schedule.method} {schedule.endpoint}")
         info.add_row("Enabled:", "[green]Yes[/green]" if schedule.enabled else "[red]No[/red]")

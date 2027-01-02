@@ -1,6 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Union
@@ -41,6 +41,15 @@ WorkflowSteps = List[
         "Workflow",  # type: ignore # noqa: F821 - Nested workflow support
     ]
 ]
+
+
+# Set in each branch's own context: a step inside a Parallel cannot pause its agent's run
+_in_parallel: ContextVar[bool] = ContextVar("agno_workflow_in_parallel", default=False)
+
+
+def running_in_parallel() -> bool:
+    """True while a step runs inside a Parallel, whose branches a workflow's continue cannot resume."""
+    return _in_parallel.get()
 
 
 @dataclass
@@ -89,6 +98,7 @@ class Parallel:
         self.name = resolved_name
         self.description = description
         self.human_review = human_review or HumanReview()
+        _refuse_shared_harness_agents(self.steps)
 
         from agno.workflow.types import validate_human_review_for_parallel
 
@@ -155,6 +165,7 @@ class Parallel:
     def _prepare_steps(self):
         """Prepare the steps for execution - mirrors workflow logic"""
         from agno.agent.agent import Agent
+        from agno.agents.base import BaseExternalAgent
         from agno.team.team import Team
         from agno.workflow.loop import Loop
         from agno.workflow.router import Router
@@ -166,7 +177,7 @@ class Parallel:
         for step in self.steps:
             if callable(step) and hasattr(step, "__name__"):
                 prepared_steps.append(Step(name=step.__name__, description="User-defined callable step", executor=step))
-            elif isinstance(step, Agent):
+            elif isinstance(step, (Agent, BaseExternalAgent)):
                 prepared_steps.append(Step(name=step.name, description=step.description, agent=step))
             elif isinstance(step, Team):
                 prepared_steps.append(Step(name=step.name, description=step.description, team=step))
@@ -213,6 +224,7 @@ class Parallel:
                 images=single_result.images,
                 videos=single_result.videos,
                 audio=single_result.audio,
+                files=single_result.files,
                 metrics=aggregated_metrics,
                 success=single_result.success,
                 error=single_result.error,
@@ -229,12 +241,14 @@ class Parallel:
         all_images = []
         all_videos = []
         all_audio = []
+        all_files = []
         has_any_failure = False
 
         for result in step_outputs:
             all_images.extend(result.images or [])
             all_videos.extend(result.videos or [])
             all_audio.extend(result.audio or [])
+            all_files.extend(result.files or [])
             if result.success is False:
                 has_any_failure = True
 
@@ -251,6 +265,7 @@ class Parallel:
             images=all_images if all_images else None,
             videos=all_videos if all_videos else None,
             audio=all_audio if all_audio else None,
+            files=all_files if all_files else None,
             success=not has_any_failure,
             stop=early_termination_requested,
             metrics=aggregated_metrics,
@@ -339,6 +354,7 @@ class Parallel:
 
         def execute_step_with_index(step_with_index):
             """Execute a single step and preserve its original index"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -514,6 +530,7 @@ class Parallel:
 
         def execute_step_stream_with_index(step_with_index):
             """Execute a single step with streaming and put events in queue immediately"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -708,6 +725,7 @@ class Parallel:
 
         async def execute_step_async_with_index(step_with_index):
             """Execute a single step asynchronously and preserve its original index"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -765,9 +783,8 @@ class Parallel:
         processed_results_with_indices = []
         modified_session_states = []
         for i, result in enumerate(results_with_indices):
-            if isinstance(result, UnresolvableCallableError):
-                # A placeholder for an unresolved reference can never succeed:
-                # converting it to a failed StepOutput would let the run complete.
+            if isinstance(result, (RunCancelledException, UnresolvableCallableError)):
+                # gather returns these as values, but both must stop the workflow.
                 raise result
             if isinstance(result, Exception):
                 step_name = getattr(self.steps[i], "name", f"step_{i}")
@@ -880,6 +897,7 @@ class Parallel:
 
         async def execute_step_stream_async_with_index(step_with_index):
             """Execute a single step with async streaming and yield events immediately"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -927,13 +945,9 @@ class Parallel:
                 # Signal completion for this step
                 await event_queue.put(("complete", idx, step_outputs, step_session_state))
                 return idx, step_outputs, step_session_state
-            except RunCancelledException:
-                raise
-            except UnresolvableCallableError as unresolved:
-                # A placeholder for an unresolved reference can never succeed,
-                # and raising here would leave the consumer awaiting a
-                # completion that never comes: signal it through the queue.
-                await event_queue.put(("unresolvable", idx, unresolved))
+            except (RunCancelledException, UnresolvableCallableError) as exc:
+                # Raising in the worker would leave the consumer waiting for this step's completion.
+                await event_queue.put(("abort", idx, exc))
                 return idx, [], step_session_state
             except Exception as e:
                 parallel_step_name = getattr(step, "name", f"step_{idx}")
@@ -976,12 +990,13 @@ class Parallel:
                     step_name = getattr(self.steps[step_idx], "name", f"step_{step_idx}")
                     log_debug(f"Parallel step {step_name} async streaming completed")
 
-                elif message_type == "unresolvable":
-                    for task in tasks:
-                        task.cancel()
+                elif message_type == "abort":
                     raise data[0]
 
-            except UnresolvableCallableError:
+            except (RunCancelledException, UnresolvableCallableError, asyncio.CancelledError, GeneratorExit):
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
                 raise
             except Exception:
                 logger.exception("Error processing parallel step events")
@@ -1023,3 +1038,54 @@ class Parallel:
                 step_id=parallel_step_id,
                 parent_step_id=parent_step_id,
             )
+
+
+def _harness_agent_ids(item: Any) -> set:
+    """Ids of the harness agents (Claude Code, Codex) one Parallel branch runs, at any depth."""
+    from agno.agents.base import BaseExternalAgent
+    from agno.team.team import Team
+
+    if isinstance(item, BaseExternalAgent):
+        # An agent that runs one piece of work at a time makes a second branch wait its turn, so it
+        # may be used in more than one.
+        return set() if item._runs_one_at_a_time else {item.get_id()}
+    if isinstance(item, Team):
+        found: set = set()
+        for member in item.members if isinstance(item.members, list) else []:
+            found |= _harness_agent_ids(member)
+        return found
+    if isinstance(item, list):
+        found = set()
+        for child in item:
+            found |= _harness_agent_ids(child)
+        return found
+    found = set()
+    for attr in ("agent", "team"):
+        if getattr(item, attr, None) is not None:
+            found |= _harness_agent_ids(getattr(item, attr))
+    for attr in ("steps", "else_steps", "choices"):
+        children = getattr(item, attr, None)
+        if isinstance(children, list):
+            found |= _harness_agent_ids(children)
+    return found
+
+
+def _refuse_shared_harness_agents(branches: List[Any]) -> None:
+    """Refuse a harness agent that more than one branch runs.
+
+    A harness agent keeps one conversation per workflow session, and a conversation takes one turn at
+    a time, so two branches running it at once would leave one waiting on the other until its retries
+    ran out. Different harness agents, and Agno agents, can run side by side. So can two branches of
+    an agent that runs one piece of work at a time, such as a Codex agent on a ChatGPT sign-in: the
+    second branch waits for the first and then continues the same conversation.
+    """
+    seen: Dict[str, int] = {}
+    for index, branch in enumerate(branches):
+        for agent_id in _harness_agent_ids(branch):
+            if agent_id in seen and seen[agent_id] != index:
+                raise ValueError(
+                    f"Harness agent '{agent_id}' is used in more than one Parallel branch. It keeps one "
+                    "conversation per workflow session, which takes one turn at a time; use a separate "
+                    "agent, with its own id, for each branch."
+                )
+            seen.setdefault(agent_id, index)

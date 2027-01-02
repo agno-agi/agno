@@ -10,7 +10,22 @@ from enum import Enum
 from io import BytesIO
 from os.path import basename
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+    overload,
+)
 
 from httpx import AsyncClient
 
@@ -20,7 +35,22 @@ from agno.exceptions import EmbeddingError
 from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
-from agno.knowledge.page import GrepResult, PageList, PageRead, PageSearchConfig, SearchResult, SyncReport
+from agno.knowledge.ingestion import Candidate, DiscoveredPage, IngestionReport, KnowledgeStatus
+from agno.knowledge.page import (
+    GrepResult,
+    PageContext,
+    PageEvidence,
+    PageList,
+    PageRead,
+    PageSearchConfig,
+    PageSourceBinding,
+    PageSourceMigration,
+    PageSyncProgress,
+    SearchResult,
+    SearchResultFormat,
+    SyncReport,
+)
+from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reader import Reader, ReaderFactory
 from agno.knowledge.reader.utils.urls import canonical_page_name, is_sitemap_url
 from agno.knowledge.remote_content.base import BaseStorageConfig
@@ -30,15 +60,28 @@ from agno.knowledge.remote_content.remote_content import (
 from agno.knowledge.remote_knowledge import RemoteKnowledge
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
-from agno.knowledge.utils import get_agno_metadata, merge_user_metadata, set_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import (
+    _is_managed_page,
+    get_agno_metadata,
+    merge_user_metadata,
+    set_agno_metadata,
+    strip_agno_metadata,
+)
+from agno.tools._mocks import check_search
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.string import generate_id
 
+if TYPE_CHECKING:
+    from agno.knowledge.fetcher.base import PageFetcher
+    from agno.models.base import Model
+    from agno.tools.toolkit import Toolkit
+
 ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
 _MAX_PAGE_SEARCH_LIMIT = 20
+_DEFAULT_MAX_PAGE_CHARS = 24_000
 _DATABASE_UNSET = object()
 
 
@@ -82,43 +125,65 @@ class Knowledge(RemoteKnowledge):
 
     page_store: Optional[Any] = None
     page_search: Optional[PageSearchConfig] = None
+    search_result_format: Optional[SearchResultFormat] = None
 
-    # Reorders results after the vector db returns them, so a strategy that needs to
-    # compare candidates against each other (diversity, recency) sees a real pool.
-    # Runs after any reranker configured on the vector db itself.
+    # Rewrites the query before it reaches the vector db, for strategies where the
+    # question as asked is not the best thing to search with.
+    query_transformer: Optional[QueryTransformer] = None
+    # Applied to the search results. This is where a reranker belongs: setting one on the
+    # vector db is deprecated, works only on the adapters that implement it, and cannot
+    # widen the candidate pool.
     reranker: Optional[Reranker] = None
+
+    fetcher: Optional["PageFetcher"] = None
+    allowed_hosts: Optional[List[str]] = None
 
     def __init__(
         self,
         *,
+        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         name: Optional[str] = None,
         description: Optional[str] = None,
-        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         vector_db: Optional[Any] = None,
+        fetcher: Optional["PageFetcher"] = None,
+        allowed_hosts: Optional[List[str]] = None,
         page_store: Optional[Any] = None,
         readers: Optional[Dict[str, Reader]] = None,
         content_sources: Optional[List[BaseStorageConfig]] = None,
         max_results: int = 10,
         isolate_vector_search: bool = False,
         page_search: Optional[PageSearchConfig] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
         max_embedding_retries: int = 0,
         embedding_retry_backoff: float = 1.0,
         reranker: Optional[Reranker] = None,
+        query_transformer: Optional[QueryTransformer] = None,
+        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
     ):
         """Configure Knowledge using keyword arguments.
 
-        content_db is preferred; contents_db remains a supported read/write alias.
+        Use db for content records and vector_db for vector storage.
+        content_db and contents_db remain supported read/write aliases for db.
         Dataclass fields, serialization and replace retain the contents_db spelling.
-        Supplying both keywords requires the same object, including explicit None.
+        Multiple database aliases must refer to the same object, including explicit None.
         """
-        if content_db is not _DATABASE_UNSET and contents_db is not _DATABASE_UNSET and content_db is not contents_db:
-            raise ValueError("content_db and contents_db must refer to the same database object")
-        database = content_db if content_db is not _DATABASE_UNSET else contents_db
+        for alias in (content_db, contents_db):
+            if alias is _DATABASE_UNSET:
+                continue
+            if db is not _DATABASE_UNSET and db is not alias:
+                raise ValueError("db, content_db and contents_db must refer to the same database object")
+            db = alias
+
+        from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
+
+        self._discovered_pages: Dict[Tuple[Optional[str], str], Candidate] = {}
+        self.fetcher = fetcher
+        self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
         self.name = name
         self.description = description
         self.vector_db = vector_db
-        self.contents_db = None if database is _DATABASE_UNSET else database
+        self.contents_db = None if db is _DATABASE_UNSET else db
         self.max_results = max_results
         self.readers = readers
         self.content_sources = content_sources
@@ -127,15 +192,36 @@ class Knowledge(RemoteKnowledge):
         self.embedding_retry_backoff = embedding_retry_backoff
         self.page_store = page_store
         self.page_search = page_search
+        self.search_result_format = SearchResultFormat._resolve(search_result_format)
         self.reranker = reranker
+        self.query_transformer = query_transformer
+        if query_transformer is not None and getattr(query_transformer, "include_query", None) is False:
+            # Lexical matching only has the words it is given, and a transformed query
+            # drops the original. Page search is always hybrid; a vector db may be.
+            lexical = page_store is not None or str(getattr(vector_db, "search_type", "")).endswith(
+                ("hybrid", "keyword")
+            )
+            if lexical:
+                log_warning(
+                    "The query transformer replaces the query the keyword half of this store "
+                    "searches with. Set include_query=True to keep the original query in it."
+                )
         if reranker is not None and getattr(vector_db, "reranker", None) is not None:
             log_warning(
                 "A reranker is set on both Knowledge and the vector db. Only the one on "
                 "Knowledge is applied and the vector db's is ignored: running both would "
-                "rerank a pool that was already reordered. Prefer the one on Knowledge, "
-                "which works with every vector db and can widen the candidate pool."
+                "rerank a pool that was already reordered. The vector db one is deprecated, "
+                "so remove it and keep the reranker on Knowledge."
             )
         self.__post_init__()
+
+    @property
+    def db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:
+        return self.contents_db
+
+    @db.setter
+    def db(self, value: Optional[Union[BaseDb, AsyncBaseDb]]) -> None:
+        self.contents_db = value
 
     @property
     def content_db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:
@@ -157,6 +243,12 @@ class Knowledge(RemoteKnowledge):
             self.vector_db.create()
 
         self.construct_readers()
+
+    def _ensure_page_setup(self, *, timeout: float = 60) -> None:
+        """Hook for collections that support automatic setup before a page operation."""
+
+    async def _aensure_page_setup(self) -> None:
+        """Async setup hook, called before reserving a read worker."""
 
     def _pages(self):
         from agno.knowledge.page._coordinator import PageCoordinator
@@ -206,6 +298,49 @@ class Knowledge(RemoteKnowledge):
 
         with suppress_reranker():
             yield
+
+    def _page_search_kwargs(self, query: str, transformed: str, page_limit: int) -> Dict[str, Any]:
+        """Keyword arguments for ``search_pages``, adding the transformed query as an
+        extra phrasing only when it differs.
+
+        Page search ranks each phrasing separately and fuses the results, so the question
+        keeps its own lexical ranking instead of being replaced by a generated passage.
+        """
+        kwargs: Dict[str, Any] = {"limit": self._page_search_limit(page_limit)}
+        if transformed != query:
+            kwargs["alternatives"] = [transformed]
+        return kwargs
+
+    def _skip_transform_for_keyword(self, search_type: Optional[str]) -> bool:
+        """Whether a transformed query would make keyword search worse than no transform.
+
+        Lexical search ANDs the query terms, so a generated passage requires every one of
+        its words in a single document: nothing matches, every row ranks zero, and the
+        store hands back insertion order. The query as asked at least ranks.
+        """
+        effective = search_type or getattr(self.vector_db, "search_type", None)
+        return str(getattr(effective, "value", effective)).lower() == "keyword"
+
+    def _transformed_query(self, query: str, run_response: Optional[Any] = None) -> str:
+        """Rewrite the query before searching, leaving it untouched when none is set."""
+        if self.query_transformer is None:
+            return query
+        try:
+            return self.query_transformer.transform(query=query, run_response=run_response)
+        except Exception as e:
+            # A failed transform degrades the search, it does not break it.
+            log_error(f"Error transforming query: {str(e)}")
+            return query
+
+    async def _atransformed_query(self, query: str, run_response: Optional[Any] = None) -> str:
+        """Async variant of ``_transformed_query``."""
+        if self.query_transformer is None:
+            return query
+        try:
+            return await self.query_transformer.atransform(query=query, run_response=run_response)
+        except Exception as e:
+            log_error(f"Error transforming query: {str(e)}")
+            return query
 
     def _search_limit(self, max_results: int) -> int:
         """Widen the vector db fetch so the reranker has candidates to choose between."""
@@ -270,22 +405,29 @@ class Knowledge(RemoteKnowledge):
         public_url: Optional[str] = None,
         transform: Any = None,
         index_version: str = "1",
+        paths: Optional[List[str]] = None,
         reindex: bool = False,
         validate_discovery: Optional[Callable[[int, int], None]] = None,
+        on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Reconcile an llms.txt source, publishing each page atomically.
 
         validate_discovery receives (discovered_count, published_count) under the
         namespace sync lock, before fetching or publishing pages. Supply a fast,
         synchronous check that returns None to accept or raises ValueError to abort.
+        on_progress is a short synchronous observer; failures disable observation
+        without failing publication. Use stream_sync_pages for bounded iteration.
         """
+        self._ensure_page_setup()
         return self._pages().sync(
             url=url,
             public_url=public_url,
             transform=transform,
             index_version=index_version,
+            paths=paths,
             reindex=reindex,
             validate_discovery=validate_discovery,
+            on_progress=on_progress,
         )
 
     async def async_sync_pages(
@@ -295,8 +437,10 @@ class Knowledge(RemoteKnowledge):
         public_url: Optional[str] = None,
         transform: Any = None,
         index_version: str = "1",
+        paths: Optional[List[str]] = None,
         reindex: bool = False,
         validate_discovery: Optional[Callable[[int, int], None]] = None,
+        on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Reconcile pages off the event loop with retained capacity on cancellation.
 
@@ -305,15 +449,196 @@ class Knowledge(RemoteKnowledge):
         """
         from agno.knowledge.page._coordinator import SYNC_WORKERS
 
+        await self._aensure_page_setup()
         return await SYNC_WORKERS.run(
             self._pages().sync,
             url=url,
             public_url=public_url,
             transform=transform,
             index_version=index_version,
+            paths=paths,
             reindex=reindex,
             validate_discovery=validate_discovery,
+            on_progress=on_progress,
             seconds=3900,
+        )
+
+    def stream_sync_pages(self, **kwargs: Any) -> Iterator[Union[PageSyncProgress, SyncReport]]:
+        """Sync pages yielding bounded observer snapshots, then one terminal SyncReport.
+
+        Accepts sync_pages arguments except on_progress. Slow consumers may skip
+        intermediate snapshots; absolute counts and the terminal result stay valid.
+        Errors propagate and never masquerade as successful reports. Close the
+        iterator to cancel; worker capacity remains held during resource cleanup.
+        """
+        from agno.knowledge.page._coordinator import SYNC_WORKERS
+
+        if "on_progress" in kwargs:
+            raise ValueError("stream_sync_pages manages its own progress observer")
+        self._ensure_page_setup()
+        yield from SYNC_WORKERS.stream(self._pages().sync, seconds=3900, **kwargs)
+
+    async def astream_sync_pages(self, **kwargs: Any) -> AsyncIterator[Union[PageSyncProgress, SyncReport]]:
+        """Async stream_sync_pages. To stop early, await the iterator's aclose() in a
+        finally; contextlib.aclosing does the same but only exists on Python 3.10+."""
+        from agno.knowledge.page._coordinator import SYNC_WORKERS
+
+        if "on_progress" in kwargs:
+            raise ValueError("astream_sync_pages manages its own progress observer")
+        await self._aensure_page_setup()
+        events = SYNC_WORKERS.astream(self._pages().sync, seconds=3900, **kwargs)
+        # try/finally rather than contextlib.aclosing, which does not exist on Python 3.9.
+        try:
+            async for event in events:
+                yield event
+        finally:
+            await events.aclose()
+
+    def inspect_page_source(self) -> PageSourceBinding:
+        """Inspect the namespace's current storage/source binding without mutations."""
+        from agno.knowledge.page._coordinator import READ_WORKERS
+
+        self._ensure_page_setup()
+        return READ_WORKERS.run_sync(self._pages().inspect_source, seconds=5)
+
+    async def ainspect_page_source(self) -> PageSourceBinding:
+        """Async inspect_page_source on bounded workers."""
+        from agno.knowledge.page._coordinator import READ_WORKERS
+
+        await self._aensure_page_setup()
+        return await READ_WORKERS.run(self._pages().inspect_source, seconds=5)
+
+    def migrate_page_source(
+        self, *, expected_source: str, target_source: str, dry_run: bool = True
+    ) -> PageSourceMigration:
+        """Explicitly relocate an existing source to another HTTPS host; dry-run by default.
+
+        The discovery path and configured storage tables must match. Caller must
+        own the target and establish that it serves the same corpus; this operation
+        performs no network fetch. The namespace lock rejects active sync/maintenance.
+        Only the source binding/revision change; pages and vectors stay untouched.
+        Sync the target with the same transform/index_version afterward to refresh
+        citations without re-embedding unchanged content. Repeating the same request
+        is safe if the binding already equals target_source. An uncertain commit
+        requires inspection/retry, not an assumption that the binding stayed old.
+        This operator API is never automatically exposed as a tool or HTTP route.
+        """
+        from agno.knowledge.page._coordinator import READ_WORKERS
+
+        self._ensure_page_setup()
+        return READ_WORKERS.run_sync(
+            self._pages().migrate_source,
+            expected_source=expected_source,
+            target_source=target_source,
+            dry_run=dry_run,
+            seconds=5,
+        )
+
+    async def amigrate_page_source(
+        self, *, expected_source: str, target_source: str, dry_run: bool = True
+    ) -> PageSourceMigration:
+        """Async migrate_page_source; cancellation retains capacity until transaction cleanup."""
+        from agno.knowledge.page._coordinator import READ_WORKERS
+
+        await self._aensure_page_setup()
+        return await READ_WORKERS.run(
+            self._pages().migrate_source,
+            expected_source=expected_source,
+            target_source=target_source,
+            dry_run=dry_run,
+            seconds=5,
+        )
+
+    def search_tool(
+        self,
+        *,
+        name: str = "search_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
+    ) -> "Toolkit":
+        """Build one compact, read-only search tool for page knowledge, usable in sync and async code.
+
+        The supplied format replaces the instance format for this tool only.
+        Document-based knowledge continues to use get_tools().
+        """
+        (search,) = self.get_tools(
+            page_results=True,
+            transport="shared",
+            tool_name=name,
+            tool_title=title,
+            tool_description=description or getattr(self, "_search_description", None),
+            search_result_format=search_result_format,
+        )
+        return search
+
+    async def asearch_tool(
+        self,
+        *,
+        name: str = "search_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
+    ) -> "Toolkit":
+        """Async counterpart of search_tool. Construction does not query the index."""
+        return self.search_tool(
+            name=name, title=title, description=description, search_result_format=search_result_format
+        )
+
+    def read_tool(
+        self, *, name: str = "read_page", title: Optional[str] = None, description: Optional[str] = None
+    ) -> "Toolkit":
+        """Build a read-only tool accepting the site paths returned by search_tool()."""
+        from agno.knowledge.page.tools import page_read_tool
+
+        if self.page_store is None:
+            raise ValueError("Page reading requires a page_store")
+        return page_read_tool(self, tool_name=name, title=title, description=description)
+
+    async def aread_tool(
+        self, *, name: str = "read_page", title: Optional[str] = None, description: Optional[str] = None
+    ) -> "Toolkit":
+        """Async counterpart of read_tool. Construction does not read the index."""
+        return self.read_tool(name=name, title=title, description=description)
+
+    def context(
+        self,
+        *,
+        search_result_format: Optional[SearchResultFormat] = None,
+        include_previous_query: bool = False,
+        expand_pages: bool = True,
+        max_page_chars: int = _DEFAULT_MAX_PAGE_CHARS,
+        max_tokens: Optional[int] = None,
+        expansion_timeout: Optional[float] = None,
+        renderer: Callable[[PageEvidence], str] = PageEvidence.render,
+    ) -> PageContext:
+        """Build a sync/async context provider for Agent or Team, without retrieving anything yet.
+
+        Set include_previous_query to search follow-ups with the previous and combined questions.
+        max_tokens limits the wrapped automatic message to four characters per estimated token.
+        Actual token counts vary by model and language.
+        A custom renderer runs once and its output is omitted if it exceeds the budget.
+        max_page_chars budgets expansion only. Later excerpts remain even after that budget or
+        expansion_timeout (seconds across all reads) runs out. A search_result_format
+        supplied here replaces the instance format for this provider only.
+        """
+        if self.page_store is None:
+            raise ValueError("Page context requires a page_store")
+        _validate_full_page_read(max_page_chars, 2.0 if expansion_timeout is None else expansion_timeout)
+        if not isinstance(include_previous_query, bool) or not isinstance(expand_pages, bool):
+            raise ValueError("include_previous_query and expand_pages must be booleans")
+        if not callable(renderer):
+            raise ValueError("renderer must be callable")
+        output = SearchResultFormat._resolve(search_result_format, self.search_result_format)
+        return PageContext(
+            knowledge=self,
+            search_result_format=output or SearchResultFormat(),
+            include_previous_query=include_previous_query,
+            expand_pages=expand_pages,
+            max_page_chars=max_page_chars,
+            max_tokens=max_tokens,
+            expansion_timeout=expansion_timeout,
+            renderer=renderer,
         )
 
     def search_pages(
@@ -329,6 +654,8 @@ class Knowledge(RemoteKnowledge):
         max_output_bytes bounds the UTF-8 serialized SearchResult, including metadata,
         from 24,000 through 32,000 bytes. It controls output clipping, not ranking.
         """
+        check_search(self)
+        self._ensure_page_setup()
         return self._pages().search(query, alternatives=alternatives, limit=limit, max_output_bytes=max_output_bytes)
 
     async def asearch_pages(
@@ -344,10 +671,12 @@ class Knowledge(RemoteKnowledge):
         max_output_bytes includes framework metadata and controls output clipping,
         without changing ranking or the overall search deadline.
         """
+        check_search(self)
         from agno.knowledge.page import SearchUnavailable
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().search,
                 query,
@@ -369,6 +698,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().read(path, revision=revision, offset=offset, max_chars=max_chars)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -384,6 +714,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().read, path, revision=revision, offset=offset, max_chars=max_chars, seconds=2
             )
@@ -416,6 +747,7 @@ class Knowledge(RemoteKnowledge):
         if max_chars == 0:
             return None
         try:
+            self._ensure_page_setup()
             return READ_WORKERS.run_sync(
                 self._pages().read_full, path, revision=revision, max_chars=max_chars, seconds=timeout
             )
@@ -440,6 +772,7 @@ class Knowledge(RemoteKnowledge):
         if max_chars == 0:
             return None
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().read_full, path, revision=revision, max_chars=max_chars, seconds=timeout
             )
@@ -454,6 +787,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().grep(query, prefix=prefix, ignore_case=ignore_case, limit=limit)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -469,6 +803,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().grep, query, prefix=prefix, ignore_case=ignore_case, limit=limit, seconds=2
             )
@@ -483,6 +818,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().list(prefix=prefix, cursor=cursor, limit=limit)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -496,6 +832,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(self._pages().list, prefix=prefix, cursor=cursor, limit=limit, seconds=2)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -503,6 +840,232 @@ class Knowledge(RemoteKnowledge):
     # ==========================================
     # PUBLIC API - INSERT METHODS
     # ==========================================
+
+    def _thread_local_catalog(self) -> bool:
+        engine = getattr(self.content_db, "db_engine", None)
+        if engine is None:
+            return False
+        from sqlalchemy.pool import SingletonThreadPool
+
+        return isinstance(getattr(engine, "pool", None), SingletonThreadPool)
+
+    def _check_sync_catalog(self, async_method: str) -> None:
+        # Inside a running loop the sync bridge switches threads. SQLite's
+        # thread-local in-memory pool would silently write a different catalog.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._thread_local_catalog():
+            raise ValueError(f"Use await knowledge.{async_method}() with in-memory SQLite inside an event loop")
+
+    async def _catalog_io(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        from agno.db.json import JsonDb
+
+        # JsonDb updates a whole file per upsert. Keep calls on the same loop
+        # serialized so concurrent inserts cannot replace each other's rows.
+        if self._thread_local_catalog() or isinstance(self.content_db, JsonDb):
+            return method(*args, **kwargs)
+        return await asyncio.to_thread(method, *args, **kwargs)
+
+    def discover(
+        self, *, url: str, query: str = "", limit: int = 25, user_id: Optional[str] = None
+    ) -> List[DiscoveredPage]:
+        """Rank website candidates without selecting, embedding or writing them."""
+        from agno.agents.base import run_coroutine_sync
+
+        self._check_sync_catalog("adiscover")
+        return run_coroutine_sync(self.adiscover(url=url, query=query, limit=limit, user_id=user_id))
+
+    async def adiscover(
+        self, *, url: str, query: str = "", limit: int = 25, user_id: Optional[str] = None
+    ) -> List[DiscoveredPage]:
+        """Asynchronously discover website candidates and their indexed state."""
+        from agno.knowledge.ingestion import _discover_pages
+
+        return await _discover_pages(self, url, query, limit, user_id)
+
+    async def _owned_contents(self, user_id: Optional[str]) -> List[Content]:
+        """Management operates on one owner, excluding even shared rows in user mode."""
+        if self.db is None:
+            raise ValueError("Knowledge management requires a database")
+        await self._aensure_page_setup()
+        filters: Dict[str, Any] = (
+            {"page_scope": self._pages()._catalog_scope}
+            if self.page_store is not None
+            else {"linked_to": self.name or ""}
+        )
+        if isinstance(self.db, AsyncBaseDb):
+            rows, _ = await self.db.get_knowledge_contents(user_id=user_id, **filters)
+        else:
+            rows, _ = await self._catalog_io(self.db.get_knowledge_contents, user_id=user_id, **filters)
+        return [
+            self._content_row_to_content(row)
+            for row in rows
+            if row.user_id == user_id
+            and row.type != "source"
+            and (
+                self.page_store is not None
+                or (
+                    (row.linked_to or "") == (self.name or "")
+                    and not self._other_website_collection(row)
+                    and not _is_managed_page(row.type, row.metadata)
+                )
+            )
+        ]
+
+    def get_status(self, *, user_id: Optional[str] = None) -> KnowledgeStatus:
+        """Inspect shared or user-owned catalog health."""
+        from agno.agents.base import run_coroutine_sync
+
+        self._check_sync_catalog("aget_status")
+        return run_coroutine_sync(self.aget_status(user_id=user_id))
+
+    async def aget_status(self, *, user_id: Optional[str] = None) -> KnowledgeStatus:
+        """Read catalog counts, most recent failure and managed synchronization state."""
+        rows = sorted(await self._owned_contents(user_id), key=lambda row: row.updated_at or 0, reverse=True)
+        errors = [
+            get_agno_metadata(r.metadata, "last_error") or r.status_message or "failed"
+            for r in rows
+            if r.status in (ContentStatus.FAILED, ContentStatus.PARTIAL) or get_agno_metadata(r.metadata, "last_error")
+        ]
+        status = KnowledgeStatus(
+            name=self.name,
+            content_count=len(rows),
+            failed_count=len(errors),
+            last_ingested_at=max(
+                (r.created_at or 0 for r in rows if r.status == ContentStatus.COMPLETED), default=None
+            ),
+            last_error=errors[0] if errors else None,
+        )
+        if self.page_store is not None and user_id is None:
+            status.source = getattr(self, "index_url", None)
+            if isinstance(self.db, BaseDb):
+                source = await asyncio.to_thread(self.db.get_knowledge_content, self._pages().source_id)
+                if source:
+                    status.last_sync = get_agno_metadata(source.metadata, "sync")
+                    status.sync_status = source.status
+                    if source.status in ("failed", "completed", "partial"):
+                        status.last_refreshed_at = source.updated_at
+                    status.last_error = source.status_message or status.last_error
+        elif rows:
+            status.last_refreshed_at = max(
+                (
+                    get_agno_metadata(r.metadata, "last_refreshed_at")
+                    for r in rows
+                    if get_agno_metadata(r.metadata, "last_refreshed_at")
+                ),
+                default=None,
+            )
+        return status
+
+    def refresh(
+        self,
+        *,
+        content_ids: Optional[List[str]] = None,
+        user_id: Optional[str] = None,
+        on_progress: Optional[Callable[[Any], None]] = None,
+    ) -> Union[IngestionReport, SyncReport]:
+        """Recheck previously ingested website pages without pruning other content."""
+        from agno.agents.base import run_coroutine_sync
+        from agno.knowledge.ingestion import _refresh
+
+        self._check_sync_catalog("arefresh")
+        return run_coroutine_sync(_refresh(self, content_ids, user_id, on_progress, sync=True))
+
+    async def arefresh(
+        self,
+        *,
+        content_ids: Optional[List[str]] = None,
+        user_id: Optional[str] = None,
+        on_progress: Optional[Callable[[Any], None]] = None,
+    ) -> Union[IngestionReport, SyncReport]:
+        """Asynchronously recheck previously ingested website pages."""
+        from agno.knowledge.ingestion import _refresh
+
+        return await _refresh(self, content_ids, user_id, on_progress, sync=False)
+
+    def ingest(
+        self,
+        *,
+        url: Optional[str] = None,
+        urls: Optional[List[str]] = None,
+        max_pages: int = 25,
+        instructions: Optional[str] = None,
+        model: Optional[Union["Model", str]] = None,
+        user_id: Optional[str] = None,
+        allowed_hosts: Optional[List[str]] = None,
+        page_fetcher: Optional["PageFetcher"] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> IngestionReport:
+        """Add or refresh selected website pages without removing other content.
+
+        Requires db, vector_db and the website extra. Managed page collections
+        use sync_pages instead. Returns per-page outcomes and discovery warnings.
+        For an async-only gateway client use await knowledge.aingest() on its own event loop.
+
+        Args:
+            url: Public HTTP(S) site, section or documentation index. A section path limits selection to that subtree.
+            urls: Exact page addresses instead of a seed. Bypasses discovery and selection.
+            max_pages: Page budget (1–100). Use 1 to fetch only the supplied page.
+            instructions: Guide ranking by topic. Without a model this uses keyword matches.
+            model: Optional Agno model or provider:id for selecting from ranked metadata.
+                The model receives candidate metadata and instructions, never full pages.
+            user_id: Owner of the indexed content. Omit for shared content.
+            allowed_hosts: Exact hostnames to allow, including the seed. Defaults to its host.
+            page_fetcher: Optional trusted extractor such as ParallelPageFetcher. The default
+                uses direct HTTP. An external fetcher receives URLs and controls redirects.
+                The configured embedder always receives selected, changed content.
+            on_progress: Optional synchronous observer of progress messages, e.g. print.
+        """
+        from agno.agents.base import run_coroutine_sync
+        from agno.knowledge.ingestion import _ingest
+
+        self._check_sync_catalog("aingest")
+        return run_coroutine_sync(
+            _ingest(
+                self,
+                sync=True,
+                url=url,
+                urls=urls,
+                max_pages=max_pages,
+                instructions=instructions,
+                model=model,
+                user_id=user_id,
+                allowed_hosts=allowed_hosts,
+                page_fetcher=page_fetcher,
+                on_progress=on_progress,
+            )
+        )
+
+    async def aingest(
+        self,
+        *,
+        url: Optional[str] = None,
+        urls: Optional[List[str]] = None,
+        max_pages: int = 25,
+        instructions: Optional[str] = None,
+        model: Optional[Union["Model", str]] = None,
+        user_id: Optional[str] = None,
+        allowed_hosts: Optional[List[str]] = None,
+        page_fetcher: Optional["PageFetcher"] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> IngestionReport:
+        """Async version of ingest, with the same selection, ownership and reporting rules."""
+        from agno.knowledge.ingestion import _ingest
+
+        return await _ingest(
+            self,
+            url=url,
+            urls=urls,
+            max_pages=max_pages,
+            instructions=instructions,
+            model=model,
+            user_id=user_id,
+            allowed_hosts=allowed_hosts,
+            page_fetcher=page_fetcher,
+            on_progress=on_progress,
+        )
 
     # --- Insert (Single Content) ---
     @overload
@@ -594,7 +1157,7 @@ class Knowledge(RemoteKnowledge):
             auth=auth,
             user_id=user_id,
         )
-        content.content_hash = self._build_content_hash(content)
+        content.content_hash = self._insert_hash(content)
         content.id = generate_id(content.content_hash)
 
         self._load_content(content, upsert, skip_if_exists, include, exclude)
@@ -668,7 +1231,7 @@ class Knowledge(RemoteKnowledge):
             auth=auth,
             user_id=user_id,
         )
-        content.content_hash = self._build_content_hash(content)
+        content.content_hash = await self._ainsert_hash(content)
         content.id = generate_id(content.content_hash)
 
         await self._aload_content(content, upsert, skip_if_exists, include, exclude)
@@ -1021,6 +1584,7 @@ class Knowledge(RemoteKnowledge):
         filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         search_type: Optional[str] = None,
         user_id: Optional[str] = None,
+        run_response: Optional[Any] = None,
     ) -> List[Document]:
         """Returns relevant documents matching a query.
 
@@ -1031,9 +1595,17 @@ class Knowledge(RemoteKnowledge):
             if filters:
                 raise ValueError("Page knowledge does not support filters")
             page_limit = max_results if max_results is not None else self.max_results
-            page_documents = self._page_documents(self.search_pages(query, limit=self._page_search_limit(page_limit)))
+            if page_limit == 0:
+                return []
+            # The transform applies here too: it is configured on Knowledge, not on a store.
+            # Passed as an alternative phrasing rather than replacing the query, so the
+            # lexical half still ranks the question as asked.
+            transformed = self._transformed_query(query, run_response)
+            page_kwargs = self._page_search_kwargs(query, transformed, page_limit)
+            page_documents = self._page_documents(self.search_pages(query, **page_kwargs))
             return self._rerank_documents(query, page_documents, page_limit)
         from agno.vectordb import VectorDb
+        from agno.vectordb.base import raise_search_errors
         from agno.vectordb.search import SearchType
 
         self.vector_db = cast(VectorDb, self.vector_db)
@@ -1046,16 +1618,27 @@ class Knowledge(RemoteKnowledge):
             self.vector_db.search_type = SearchType(search_type)
         try:
             if self.vector_db is None:
+                if raise_search_errors.get():
+                    raise ValueError("No vector db provided")
                 log_warning("No vector db provided")
                 return []
 
             search_filters = self._inject_instance_scope_filter(filters)
 
-            _max_results = max_results or self.max_results
+            _max_results = max_results if max_results is not None else self.max_results
+            if _max_results == 0:
+                return []
             log_debug(f"Getting {_max_results} relevant documents for query: {query}")
+            # The transform changes what is searched for; reranking still scores against
+            # the question the caller asked, not an invented stand-in for it.
+            if self._skip_transform_for_keyword(search_type):
+                log_debug("Keyword search ANDs query terms, so the query transformer is skipped")
+                search_query = query
+            else:
+                search_query = self._transformed_query(query, run_response)
             with self._vector_db_reranker_suspended():
                 documents = self.vector_db.search(
-                    query=query,
+                    query=search_query,
                     limit=self._search_limit(_max_results),
                     filters=search_filters,
                     **strict_user_id_kwarg(self.vector_db.search, user_id),
@@ -1065,10 +1648,14 @@ class Knowledge(RemoteKnowledge):
             # The adapters raise these outside their own catch-alls on purpose.
             raise
         except EmbeddingError as e:
+            if raise_search_errors.get():
+                raise
             # The provider's raw text can echo the credential; log the redacted form.
             log_error(f"Error searching for documents: {e.safe_message}")
             return []
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error searching for documents: {str(e)}")
             return []
 
@@ -1079,17 +1666,23 @@ class Knowledge(RemoteKnowledge):
         filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         search_type: Optional[str] = None,
         user_id: Optional[str] = None,
+        run_response: Optional[Any] = None,
     ) -> List[Document]:
         """Returns relevant documents matching a query. See ``search``."""
         if self.page_store is not None:
             if filters:
                 raise ValueError("Page knowledge does not support filters")
             page_limit = max_results if max_results is not None else self.max_results
-            page_documents = self._page_documents(
-                await self.asearch_pages(query, limit=self._page_search_limit(page_limit))
-            )
+            if page_limit == 0:
+                return []
+            # See the matching comment in ``search``.
+            # See the matching comment in ``search``.
+            transformed = await self._atransformed_query(query, run_response)
+            page_kwargs = self._page_search_kwargs(query, transformed, page_limit)
+            page_documents = self._page_documents(await self.asearch_pages(query, **page_kwargs))
             return await self._arerank_documents(query, page_documents, page_limit)
         from agno.vectordb import VectorDb
+        from agno.vectordb.base import raise_search_errors
         from agno.vectordb.search import SearchType
 
         self.vector_db = cast(VectorDb, self.vector_db)
@@ -1101,18 +1694,28 @@ class Knowledge(RemoteKnowledge):
             self.vector_db.search_type = SearchType(search_type)
         try:
             if self.vector_db is None:
+                if raise_search_errors.get():
+                    raise ValueError("No vector db provided")
                 log_warning("No vector db provided")
                 return []
 
             search_filters = self._inject_instance_scope_filter(filters)
 
-            _max_results = max_results or self.max_results
+            _max_results = max_results if max_results is not None else self.max_results
+            if _max_results == 0:
+                return []
             log_debug(f"Getting {_max_results} relevant documents for query: {query}")
             search_limit = self._search_limit(_max_results)
+            # See the matching comment in ``search``.
+            if self._skip_transform_for_keyword(search_type):
+                log_debug("Keyword search ANDs query terms, so the query transformer is skipped")
+                search_query = query
+            else:
+                search_query = await self._atransformed_query(query, run_response)
             with self._vector_db_reranker_suspended():
                 try:
                     documents = await self.vector_db.async_search(
-                        query=query,
+                        query=search_query,
                         limit=search_limit,
                         filters=search_filters,
                         **strict_user_id_kwarg(self.vector_db.async_search, user_id),
@@ -1120,7 +1723,7 @@ class Knowledge(RemoteKnowledge):
                 except NotImplementedError:
                     log_info("Vector db does not support async search")
                     documents = self.vector_db.search(
-                        query=query,
+                        query=search_query,
                         limit=search_limit,
                         filters=search_filters,
                         **strict_user_id_kwarg(self.vector_db.search, user_id),
@@ -1130,16 +1733,23 @@ class Knowledge(RemoteKnowledge):
             # See the matching comment in ``search``.
             raise
         except EmbeddingError as e:
+            if raise_search_errors.get():
+                raise
             # The provider's raw text can echo the credential; log the redacted form.
             log_error(f"Error searching for documents: {e.safe_message}")
             return []
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error searching for documents: {str(e)}")
             return []
 
     # ==========================================
     # PUBLIC API - CONTENT MANAGEMENT METHODS
     # ==========================================
+
+    def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
+        return {"linked_to": self.name} if listing else {}
 
     def get_content(
         self,
@@ -1155,13 +1765,14 @@ class Knowledge(RemoteKnowledge):
         if isinstance(self.contents_db, AsyncBaseDb):
             raise ValueError("get_content() is not supported for async databases. Please use aget_content() instead.")
 
+        self._ensure_page_setup()
         # A scoped read returns the caller's rows plus shared ones (user_id IS NULL)
         contents, count = self.contents_db.get_knowledge_contents(
             limit=limit,
             page=page,
             sort_by=sort_by,
             sort_order=sort_order,
-            linked_to=self.name,
+            **self._catalog_filters(listing=True),
             user_id=user_id,
         )
         return [self._content_row_to_content(row) for row in contents], count
@@ -1177,13 +1788,15 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        await self._aensure_page_setup()
+        filters = self._catalog_filters(listing=True)
         if isinstance(self.contents_db, AsyncBaseDb):
             contents, count = await self.contents_db.get_knowledge_contents(
                 limit=limit,
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                linked_to=self.name,
+                **filters,
                 user_id=user_id,
             )
         else:
@@ -1192,12 +1805,12 @@ class Knowledge(RemoteKnowledge):
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                linked_to=self.name,
+                **filters,
                 user_id=user_id,
             )
         return [self._content_row_to_content(row) for row in contents], count
 
-    def get_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
+    def _catalog_row(self, content_id: str, user_id: Optional[str] = None) -> Optional[KnowledgeRow]:
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
@@ -1206,56 +1819,53 @@ class Knowledge(RemoteKnowledge):
                 "get_content_by_id() is not supported for async databases. Please use aget_content_by_id() instead."
             )
 
-        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
-        if content_row is None:
-            return None
-        return self._content_row_to_content(content_row)
+        self._ensure_page_setup()
+        return self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
 
-    async def aget_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
+    async def _acatalog_row(self, content_id: str, user_id: Optional[str] = None) -> Optional[KnowledgeRow]:
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        await self._aensure_page_setup()
+        filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id)
-        else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            return await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
+        return await self._catalog_io(self.contents_db.get_knowledge_content, content_id, user_id=user_id, **filters)
 
-        if content_row is None:
-            return None
-        return self._content_row_to_content(content_row)
+    def _other_website_collection(self, row: KnowledgeRow) -> bool:
+        return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
+            row.metadata, "knowledge_name"
+        ) != (self.name or "")
+
+    def get_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
+        row = self._catalog_row(content_id, user_id)
+        return self._content_row_to_content(row) if row and not self._other_website_collection(row) else None
+
+    async def aget_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
+        row = await self._acatalog_row(content_id, user_id)
+        return self._content_row_to_content(row) if row and not self._other_website_collection(row) else None
 
     def get_content_status(
         self, content_id: str, user_id: Optional[str] = None
     ) -> Tuple[Optional[ContentStatus], Optional[str]]:
-        if self.contents_db is None:
-            raise ValueError("No contents db provided")
-
         if isinstance(self.contents_db, AsyncBaseDb):
             raise ValueError(
                 "get_content_status() is not supported for async databases. Please use aget_content_status() instead."
             )
-
-        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
-        if content_row is None:
-            return None, "Content not found"
-
-        return self._parse_content_status(content_row.status), content_row.status_message
+        return self._catalog_status(self._catalog_row(content_id, user_id))
 
     async def aget_content_status(
         self, content_id: str, user_id: Optional[str] = None
     ) -> Tuple[Optional[ContentStatus], Optional[str]]:
-        if self.contents_db is None:
-            raise ValueError("No contents db provided")
+        return self._catalog_status(await self._acatalog_row(content_id, user_id))
 
-        if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id)
-        else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
-
-        if content_row is None:
+    def _catalog_status(self, row: Optional[KnowledgeRow]) -> Tuple[Optional[ContentStatus], Optional[str]]:
+        if row is None or self._other_website_collection(row):
             return None, "Content not found"
-
-        return self._parse_content_status(content_row.status), content_row.status_message
+        message = row.status_message
+        if get_agno_metadata(row.metadata, "source_type") == "website_ingest":
+            message = get_agno_metadata(row.metadata, "last_error") or message
+        return self._parse_content_status(row.status), message
 
     def patch_content(self, content: Content, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if self.page_store is not None:
@@ -1286,16 +1896,15 @@ class Knowledge(RemoteKnowledge):
 
         self.vector_db = cast(VectorDb, self.vector_db)
         # Ownership lives on the contents row, so a vector-only knowledge base has nothing to check
-        scoped = user_id is not None and self.contents_db is not None
-        content = self.get_content_by_id(content_id, user_id=user_id) if scoped else None
-        if scoped and (content is None or self._content_is_shared(content, user_id)):
-            # ``delete_by_content_id`` takes no owner, so going ahead would strip another
-            # owner's vectors and leave their row behind pointing at nothing
-            log_debug(f"Skipping delete of content {content_id}: not owned by {user_id}")
+        content = self.get_content_by_id(content_id, user_id=user_id) if self.contents_db is not None else None
+        if self.contents_db is not None and content is None:
+            # An unscoped caller can clean up orphan vectors, but a hidden row isn't an orphan.
+            if user_id is not None or self._catalog_row(content_id, user_id) is not None:
+                return False
+        if content is not None and self._content_is_shared(content, user_id):
             return False
-
-        if content is None and self.contents_db is not None:
-            content = self.get_content_by_id(content_id, user_id=user_id)
+        if content is not None and _is_managed_page(content.file_type, content.metadata):
+            return False
 
         # A site row owns its page rows: deleting it deletes them and their vectors.
         # ``_seen`` guards against a metadata cycle and marks the cascade for the
@@ -1386,15 +1995,15 @@ class Knowledge(RemoteKnowledge):
         """Async version of :meth:`remove_content_by_id` (see there for the return contract)."""
         if self.page_store is not None:
             raise ValueError("Managed pages must be changed through sync_pages")
-        scoped = user_id is not None and self.contents_db is not None
-        content = await self.aget_content_by_id(content_id, user_id=user_id) if scoped else None
-        if scoped and (content is None or self._content_is_shared(content, user_id)):
-            # See the matching guard in ``remove_content_by_id``.
-            log_debug(f"Skipping delete of content {content_id}: not owned by {user_id}")
+        content = await self.aget_content_by_id(content_id, user_id=user_id) if self.contents_db is not None else None
+        if self.contents_db is not None and content is None:
+            # An unscoped caller can clean up orphan vectors, but a hidden row isn't an orphan.
+            if user_id is not None or await self._acatalog_row(content_id, user_id) is not None:
+                return False
+        if content is not None and self._content_is_shared(content, user_id):
             return False
-
-        if content is None and self.contents_db is not None:
-            content = await self.aget_content_by_id(content_id, user_id=user_id)
+        if content is not None and _is_managed_page(content.file_type, content.metadata):
+            return False
 
         # See the matching cascade in ``remove_content_by_id``.
         seen = _seen if _seen is not None else set()
@@ -1450,6 +2059,8 @@ class Knowledge(RemoteKnowledge):
         contents, _ = self.get_content(user_id=user_id)
         all_removed = True
         for content in contents:
+            if _is_managed_page(content.file_type, content.metadata):
+                continue
             if content.id is not None and not self._content_is_shared(content, user_id):
                 if self.get_content_by_id(content.id, user_id=user_id) is None:
                     continue  # already removed by an earlier row's cascade
@@ -1464,6 +2075,8 @@ class Knowledge(RemoteKnowledge):
         contents, _ = await self.aget_content(user_id=user_id)
         all_removed = True
         for content in contents:
+            if _is_managed_page(content.file_type, content.metadata):
+                continue
             if content.id is not None and not self._content_is_shared(content, user_id):
                 if await self.aget_content_by_id(content.id, user_id=user_id) is None:
                     continue  # already removed by an earlier row's cascade
@@ -2733,14 +3346,8 @@ class Knowledge(RemoteKnowledge):
             return None
         return digest.hexdigest()
 
-    def _prepare_folder_file_content(self, content: Content, file_path) -> Content:
-        """The child Content for one file of a folder load.
-
-        Hash inputs are exactly what the per-file recursion has always used (the
-        caller's name/metadata and the file path), so ids match rows written by
-        earlier releases; display name and ``_agno`` bookkeeping land after the id
-        is fixed, mirroring the page-row ordering rule.
-        """
+    def _prepare_folder_file_content(self, content: Content, file_path, previous_ids: Set[str]) -> Content:
+        """Preserve IDs already owned by this folder without a catalog lookup per file."""
         file_content = Content(
             name=content.name,
             path=str(file_path),
@@ -2749,7 +3356,11 @@ class Knowledge(RemoteKnowledge):
             reader=content.reader,
             user_id=content.user_id,
         )
-        file_content.content_hash = self._build_content_hash(file_content)
+        if previous_ids and self._scopes_upload(file_content):
+            original = self._build_content_hash(file_content, scoped=False)
+            if generate_id(original) in previous_ids:
+                file_content.content_hash = original
+        file_content.content_hash = file_content.content_hash or self._build_content_hash(file_content)
         file_content.id = generate_id(file_content.content_hash)
         file_content.name = file_path.name
         file_content.metadata = set_agno_metadata(file_content.metadata, "source_type", "folder")
@@ -2818,8 +3429,9 @@ class Knowledge(RemoteKnowledge):
         child_ids: List[str] = []
         failed: List[Dict[str, str]] = []
         files_loaded = 0
+        previous_ids = set(previous_children)
         for file_path in files:
-            file_content = self._prepare_folder_file_content(content, file_path)
+            file_content = self._prepare_folder_file_content(content, file_path, previous_ids)
             child_ids.append(file_content.id)  # type: ignore[arg-type]
 
             digest = get_agno_metadata(file_content.metadata, "content_digest")
@@ -2932,8 +3544,9 @@ class Knowledge(RemoteKnowledge):
         child_ids: List[str] = []
         failed: List[Dict[str, str]] = []
         files_loaded = 0
+        previous_ids = set(previous_children)
         for file_path in files:
-            file_content = self._prepare_folder_file_content(content, file_path)
+            file_content = self._prepare_folder_file_content(content, file_path, previous_ids)
             child_ids.append(file_content.id)  # type: ignore[arg-type]
 
             digest = get_agno_metadata(file_content.metadata, "content_digest")
@@ -3993,7 +4606,40 @@ class Knowledge(RemoteKnowledge):
 
         return None
 
-    def _build_content_hash(self, content: Content) -> str:
+    def _scopes_upload(self, content: Content) -> bool:
+        return bool(
+            self.name
+            and self.contents_db is not None
+            and not content.file_type
+            and (content.path or (content.name and content.file_data and content.file_data.type == "Text"))
+        )
+
+    def _owns_upload(self, row: Optional[KnowledgeRow], content: Content, parent_id: Optional[str] = None) -> bool:
+        return bool(
+            row
+            and row.linked_to == self.name
+            and row.user_id == content.user_id
+            and get_agno_metadata(row.metadata, "parent_id") == parent_id
+        )
+
+    def _insert_hash(self, content: Content) -> str:
+        # SDK uploads made before collection scoping must update their original row.
+        if self._scopes_upload(content):
+            original = self._build_content_hash(content, scoped=False)
+            row = self._catalog_row(generate_id(original), user_id=content.user_id)
+            if self._owns_upload(row, content):
+                return original
+        return self._build_content_hash(content)
+
+    async def _ainsert_hash(self, content: Content, *, parent_id: Optional[str] = None) -> str:
+        if self._scopes_upload(content):
+            original = self._build_content_hash(content, scoped=False)
+            row = await self._acatalog_row(generate_id(original), user_id=content.user_id)
+            if self._owns_upload(row, content, parent_id):
+                return original
+        return self._build_content_hash(content)
+
+    def _build_content_hash(self, content: Content, *, scoped: bool = True) -> str:
         """
         Build the content hash from the content.
 
@@ -4069,6 +4715,8 @@ class Knowledge(RemoteKnowledge):
             hash_parts.append(fallback)
 
         hash_input = ":".join(hash_parts)
+        if scoped and self._scopes_upload(content):
+            hash_input = json.dumps([self.name, hash_input])
         return hashlib.sha256(hash_input.encode()).hexdigest()
 
     def _build_document_content_hash(self, document: Document, content: Content) -> str:
@@ -4232,7 +4880,16 @@ class Knowledge(RemoteKnowledge):
             if isinstance(self.contents_db, AsyncBaseDb):
                 await self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
             else:
-                self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
+                # An executor write cannot be cancelled once started. Finish it
+                # before reporting cancellation or allowing a retry to race it.
+                write = asyncio.create_task(
+                    self._catalog_io(self.contents_db.upsert_knowledge_content, knowledge_row=content_row)
+                )
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    await asyncio.gather(write, return_exceptions=True)
+                    raise
 
     def _insert_contents_db(self, content: Content, vectors_indexed: Optional[bool] = None):
         """Synchronously add content to contents database."""
@@ -4634,6 +5291,8 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
+            if self._other_website_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
+                return None
             if user_id is not None and content_row.user_id is None:
                 # Shared content is readable by a scoped caller but not theirs to change
                 log_debug(f"Skipping update of content {content.id}: shared content is not owned by {user_id}")
@@ -4661,7 +5320,8 @@ class Knowledge(RemoteKnowledge):
             content_row.updated_at = int(time.time())
             self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
 
-            if self.vector_db:
+            # LightRAG owns its remote metadata and only supports catalog updates here.
+            if self.vector_db and type(self.vector_db).__name__ != "LightRag":
                 # Strip _agno from metadata sent to vector_db — only user fields should be searchable
                 user_metadata = strip_agno_metadata(content.metadata) or {}
                 self.vector_db.update_metadata(content_id=content.id, metadata=user_metadata)
@@ -4688,6 +5348,8 @@ class Knowledge(RemoteKnowledge):
                 content_row = self.contents_db.get_knowledge_content(content.id, user_id=user_id)
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
+                return None
+            if self._other_website_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # See the matching guard in ``_update_content``.
@@ -4720,7 +5382,8 @@ class Knowledge(RemoteKnowledge):
             else:
                 self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
 
-            if self.vector_db:
+            # LightRAG owns its remote metadata and only supports catalog updates here.
+            if self.vector_db and type(self.vector_db).__name__ != "LightRag":
                 # Strip _agno from metadata sent to vector_db — only user fields should be searchable
                 user_metadata = strip_agno_metadata(content.metadata) or {}
                 self.vector_db.update_metadata(content_id=content.id, metadata=user_metadata)
@@ -5188,6 +5851,13 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         async_mode: bool = False,
         enable_agentic_filters: bool = False,
         agent: Optional[Any] = None,
+        page_results: bool = False,
+        tool_name: str = "search_pages",
+        tool_description: Optional[str] = None,
+        transport: Literal["chat", "mcp", "shared"] = "chat",
+        max_output_bytes: int = 32000,
+        search_result_format: Optional[SearchResultFormat] = None,
+        tool_title: Optional[str] = None,
         **kwargs,
     ) -> List[Any]:
         """Get tools to expose to the Agent or Team.
@@ -5201,6 +5871,15 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             async_mode: Whether to return async tools.
             enable_agentic_filters: Whether to enable filter parameter on tool.
             agent: The Agent or Team instance (for document conversion with references_format).
+            page_results: Opt into typed page search results rather than document conversion.
+            tool_name: Page search tool name when page_results is enabled.
+            tool_description: Optional product description for the page search tool.
+            tool_title: Optional display title for the page search tool.
+            transport: chat returns JSON text. mcp exposes a typed result and execution errors.
+                shared returns a compact search Toolkit for sync and async Agent, Team and MCP use.
+            max_output_bytes: Rich page-search JSON bound (24000 through 32000 UTF-8 bytes).
+            search_result_format: Override the page result format for this tool. Without a format,
+                chat and MCP return rich page results and shared tools use SearchResultFormat().
             **kwargs: Additional context.
 
         Returns:
@@ -5208,6 +5887,26 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         """
         if self.page_store is not None and (knowledge_filters or enable_agentic_filters):
             raise ValueError("Page knowledge does not support filters")
+        if not page_results and (search_result_format is not None or transport == "shared"):
+            raise ValueError("Use page_results=True for formatted page search")
+        if page_results:
+            if self.page_store is None:
+                raise ValueError("page_results requires a page_store")
+            from agno.knowledge.page.tools import page_search_tool
+
+            return [
+                page_search_tool(
+                    self,
+                    async_mode=async_mode,
+                    transport=transport,
+                    tool_name=tool_name,
+                    description=tool_description,
+                    title=tool_title,
+                    search_result_format=search_result_format,
+                    max_output_bytes=max_output_bytes,
+                    run_response=run_response,
+                )
+            ]
         if enable_agentic_filters:
             tool = self._create_search_tool_with_filters(
                 run_response=run_response,
@@ -5225,6 +5924,9 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                 agent=agent,
             )
 
+        from agno.utils.callables import _run_bound
+
+        _run_bound(tool.entrypoint, run_context, run_response, agent)
         return [tool]
 
     async def aget_tools(
@@ -5280,7 +5982,11 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
 
             try:
                 docs = self.search(
-                    query=query, filters=knowledge_filters, user_id=getattr(run_context, "user_id", None)
+                    query=query,
+                    filters=knowledge_filters,
+                    user_id=getattr(run_context, "user_id", None),
+                    # So an LLM call a query transformer makes is counted in run metrics.
+                    run_response=run_response,
                 )
             except Exception as e:
                 retrieval_timer.stop()
@@ -5319,7 +6025,11 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
 
             try:
                 docs = await self.asearch(
-                    query=query, filters=knowledge_filters, user_id=getattr(run_context, "user_id", None)
+                    query=query,
+                    filters=knowledge_filters,
+                    user_id=getattr(run_context, "user_id", None),
+                    # So an LLM call a query transformer makes is counted in run metrics.
+                    run_response=run_response,
                 )
             except Exception as e:
                 retrieval_timer.stop()
@@ -5407,7 +6117,13 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             retrieval_timer.start()
 
             try:
-                docs = self.search(query=query, filters=search_filters, user_id=getattr(run_context, "user_id", None))
+                docs = self.search(
+                    query=query,
+                    filters=search_filters,
+                    user_id=getattr(run_context, "user_id", None),
+                    # So an LLM call a query transformer makes is counted in run metrics.
+                    run_response=run_response,
+                )
             except Exception as e:
                 retrieval_timer.stop()
                 log_warning(f"Knowledge search failed: {str(e)}")
@@ -5467,7 +6183,11 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
 
             try:
                 docs = await self.asearch(
-                    query=query, filters=search_filters, user_id=getattr(run_context, "user_id", None)
+                    query=query,
+                    filters=search_filters,
+                    user_id=getattr(run_context, "user_id", None),
+                    # So an LLM call a query transformer makes is counted in run metrics.
+                    run_response=run_response,
                 )
             except Exception as e:
                 retrieval_timer.stop()
@@ -5536,6 +6256,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         max_results: Optional[int] = None,
         filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         user_id: Optional[str] = None,
+        run_response: Optional[Any] = None,
         **kwargs,
     ) -> List[Document]:
         """Retrieve documents for context injection.
@@ -5548,12 +6269,19 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             max_results: Maximum number of results.
             filters: Filters to apply.
             user_id: Owner scope forwarded to ``search``. ``None`` returns everything.
+            run_response: Run the transformer's model call is billed to, when it makes one.
             **kwargs: Additional parameters.
 
         Returns:
             List of Document objects.
         """
-        return self.search(query=query, max_results=max_results, filters=filters, user_id=user_id)
+        return self.search(
+            query=query,
+            max_results=max_results,
+            filters=filters,
+            user_id=user_id,
+            run_response=run_response,
+        )
 
     async def aretrieve(
         self,
@@ -5561,7 +6289,14 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         max_results: Optional[int] = None,
         filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         user_id: Optional[str] = None,
+        run_response: Optional[Any] = None,
         **kwargs,
     ) -> List[Document]:
-        """Async version of retrieve."""
-        return await self.asearch(query=query, max_results=max_results, filters=filters, user_id=user_id)
+        """Async version of retrieve. See ``retrieve``."""
+        return await self.asearch(
+            query=query,
+            max_results=max_results,
+            filters=filters,
+            user_id=user_id,
+            run_response=run_response,
+        )

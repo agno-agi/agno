@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, cast
 from agno.utils.string import generate_id
 
 try:
-    from sqlalchemy import and_, not_, or_, update
+    from sqlalchemy import and_, not_, null, or_, update
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.engine import Engine, create_engine
     from sqlalchemy.exc import NoSuchTableError
@@ -26,18 +26,23 @@ try:
 except ImportError:
     raise ImportError("`pgvector` not installed. Please install using `pip install pgvector`")
 
+from datetime import datetime
+
 from agno.exceptions import EmbeddingError
 from agno.filters import FilterExpr
 from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
+from agno.knowledge.utils import STORE_RECENCY_METADATA_KEY
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
     retrievable_documents,
 )
 from agno.vectordb.distance import Distance
@@ -47,6 +52,16 @@ from agno.vectordb.search import SearchType
 
 if TYPE_CHECKING:
     from agno.db.postgres import PostgresDb
+
+
+# ts_rank_cd returns small unbounded values, so a rank is reported on a 0-1 scale with
+# x/(x+k). Shared by keyword and hybrid search, which must agree on the scale.
+_RANK_NORMALIZATION_K = 0.1
+
+
+def _normalized_rank(rank: Any) -> Any:
+    """Map a ts_rank_cd expression onto 0-1."""
+    return rank / (rank + _RANK_NORMALIZATION_K)
 
 
 class PgVector(VectorDb):
@@ -75,6 +90,7 @@ class PgVector(VectorDb):
         content_language: str = "english",
         schema_version: int = 1,
         reranker: Optional[Reranker] = None,
+        return_updated_at: bool = False,
         create_schema: bool = True,
         similarity_threshold: Optional[float] = None,
         *,
@@ -100,7 +116,7 @@ class PgVector(VectorDb):
             vector_score_weight (float): Weight for vector similarity in hybrid search.
             content_language (str): Language for full-text search.
             schema_version (int): Version of the database schema.
-            reranker (Optional[Reranker]): Reranker instance for reranking search results.
+            reranker (Optional[Reranker]): Reranker instance for reranking search results. Deprecated: pass the reranker to Knowledge instead.
             create_schema (bool): Whether to automatically create the database schema if it doesn't exist.
                 Set to False if schema is managed externally (e.g., via migrations). Defaults to True.
             similarity_threshold (Optional[float]): Minimum similarity score (0.0-1.0) to filter results.
@@ -178,6 +194,9 @@ class PgVector(VectorDb):
 
         # Reranker instance
         self.reranker: Optional[Reranker] = reranker
+        # Off by default: the timestamp lands in meta_data, which is serialized into the
+        # model's prompt, so only stores whose caller wants recency ranking should pay for it.
+        self.return_updated_at: bool = return_updated_at
 
         # Schema creation flag
         self.create_schema: bool = create_schema
@@ -186,9 +205,40 @@ class PgVector(VectorDb):
         self.Session: scoped_session = scoped_session(sessionmaker(bind=self.db_engine))
         # Whether the live table has the ``user_id`` column; pre-v3 tables lack it
         self._owner_column_exists: Optional[bool] = None
+        self._has_content_id = True
         # Database table
         self.table: Table = self.get_table()
         log_debug(f"Initialized PgVector with table '{self.schema}.{self.table_name}'", log_level=2)
+
+    def _replace_ingested_page(
+        self, content_hash: str, documents: List[Document], filters: Optional[Dict[str, Any]], user_id: Optional[str]
+    ) -> None:
+        """Commit one complete website page, scoped to the exact owner."""
+        owner_column = self._require_owner_column(user_id)
+        records = [self._get_document_record(doc, filters, content_hash, user_id, prepared=True) for doc in documents]
+        content_id = documents[0].content_id
+        if not content_id:
+            raise ValueError("Missing page content ID")
+        delete = self.table.delete().where(self.table.c.content_id == content_id)
+        if owner_column:
+            delete = delete.where(self.table.c.user_id == user_id)
+        with self.db_engine.connect() as conn:
+            # SQLAlchemy begin() alone leaves driver autocommit enabled. Restore
+            # the application's setting before returning this connection to its pool.
+            driver = conn.connection.driver_connection
+            if driver is None:
+                raise RuntimeError("Page replacement requires a live database connection")
+            autocommit = getattr(driver, "autocommit", False)
+            if autocommit:
+                driver.autocommit = False
+            try:
+                with conn.begin():
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:page, 0))"), {"page": content_id})
+                    conn.execute(delete)
+                    conn.execute(self.table.insert(), records)
+            finally:
+                if autocommit and not conn.invalidated:
+                    driver.autocommit = True
 
     def _replace_page_on(self, conn, content_id: str, records: List[Dict[str, Any]]) -> None:
         """Replace already embedded page records using the caller's transaction."""
@@ -275,6 +325,7 @@ class PgVector(VectorDb):
             self.table.create(self.db_engine)
             log_debug(f"Created table {self.table.fullname}")
             self._owner_column_exists = True
+            self._has_content_id = True
 
     async def async_create(self) -> None:
         """Create the table asynchronously by running in a thread."""
@@ -285,6 +336,7 @@ class PgVector(VectorDb):
         if self._owner_column_exists is None:
             try:
                 columns = inspect(self.db_engine).get_columns(self.table_name, schema=self.schema)
+                self._has_content_id = any(col["name"] == "content_id" for col in columns)
                 self._owner_column_exists = any(col["name"] == "user_id" for col in columns)
             except NoSuchTableError:
                 # No live table yet — it will be created with the column.
@@ -627,6 +679,9 @@ class PgVector(VectorDb):
                             "usage": insert_stmt.excluded.usage,
                             "content_hash": insert_stmt.excluded.content_hash,
                             "content_id": insert_stmt.excluded.content_id,
+                            # onupdate does not fire for on_conflict_do_update, so a
+                            # re-ingested row would otherwise keep a null updated_at.
+                            "updated_at": func.now(),
                         }
                         if self._user_id_column_exists():
                             # The owner is folded into the id, so a conflict is always same-owner
@@ -864,6 +919,9 @@ class PgVector(VectorDb):
                             "usage": insert_stmt.excluded.usage,
                             "content_hash": insert_stmt.excluded.content_hash,
                             "content_id": insert_stmt.excluded.content_id,
+                            # onupdate does not fire for on_conflict_do_update, so a
+                            # re-ingested row would otherwise keep a null updated_at.
+                            "updated_at": func.now(),
                         }
                         if self._user_id_column_exists():
                             # The owner is folded into the id, so a conflict is always same-owner
@@ -909,6 +967,52 @@ class PgVector(VectorDb):
         except Exception as e:
             log_error(f"Error updating metadata for document {content_id}: {str(e)}")
             raise
+
+    def _with_recency(self, meta_data: Optional[Dict[str, Any]], result: Any) -> Dict[str, Any]:
+        """Report the stored last-modified time, under a key of our own.
+
+        Reported only when asked for: it travels in meta_data, which reaches the model's
+        prompt, and it is namespaced so it cannot mask a timestamp the user set themselves.
+        """
+        merged = dict(meta_data) if meta_data else {}
+        if not self.return_updated_at:
+            return merged
+        timestamp = getattr(result, STORE_RECENCY_METADATA_KEY, None)
+        # A table without the columns selects NULL, so the value is not always a datetime.
+        if isinstance(timestamp, datetime):
+            merged[STORE_RECENCY_METADATA_KEY] = timestamp.isoformat()
+        return merged
+
+    def _with_scores(self, meta_data: Optional[Dict[str, Any]], result: Any) -> Dict[str, Any]:
+        """Recency plus the row's own relevance score, where the query computes one."""
+        merged = self._with_recency(meta_data, result)
+        score = getattr(result, "similarity_score", None)
+        if score is not None:
+            merged["similarity_score"] = float(score)
+        return merged
+
+    def _search_columns(self) -> List[Any]:
+        c = self.table.c
+        columns = [c.id, c.name, c.meta_data, c.content, c.embedding, c.usage, self._recency_column()]
+        # Direct vector, keyword and hybrid searches skip the inspection in search().
+        self._user_id_column_exists()
+        if self._has_content_id and "content_id" in c:
+            columns.append(c.content_id)
+        return columns
+
+    def _recency_column(self):
+        """The stored last-modified time, for rerankers that weight by recency.
+
+        updated_at is only set once a row has been re-ingested or had its metadata
+        changed, so an untouched row falls back to when it was first stored.
+        """
+        columns = self.table.c
+        # A table created before these columns existed still has to be searchable.
+        if "updated_at" in columns and "created_at" in columns:
+            return func.coalesce(columns.updated_at, columns.created_at).label(STORE_RECENCY_METADATA_KEY)
+        if "created_at" in columns:
+            return columns.created_at.label(STORE_RECENCY_METADATA_KEY)
+        return null().label(STORE_RECENCY_METADATA_KEY)
 
     def search(
         self,
@@ -975,6 +1079,8 @@ class PgVector(VectorDb):
 
     def _apply_user_scope(self, stmt, user_id: Optional[str]):
         """AND ``user_id = X OR user_id IS NULL`` into ``stmt``. No-op when ``user_id`` is ``None``."""
+        if exact_owner_search.get() and self._require_owner_column(user_id):
+            return stmt.where(self.table.c.user_id == user_id)
         if user_id is None:
             return stmt
         # Defense in depth for direct helper calls that bypass search()
@@ -1004,6 +1110,8 @@ class PgVector(VectorDb):
             # Get the embedding for the query string
             query_embedding = self.embedder.get_embedding(query)
             if query_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for Query: {query}")
                 return []
 
@@ -1017,15 +1125,7 @@ class PgVector(VectorDb):
                 log_error(f"Unknown distance metric: {self.distance}")
                 return []
 
-            columns = [
-                self.table.c.id,
-                self.table.c.name,
-                self.table.c.meta_data,
-                self.table.c.content,
-                self.table.c.embedding,
-                self.table.c.usage,
-                distance_expr.label("distance"),
-            ]
+            columns = [*self._search_columns(), distance_expr.label("distance")]
 
             # Build the base statement
             stmt = select(*columns)
@@ -1075,6 +1175,8 @@ class PgVector(VectorDb):
                             sess.execute(text(f"SET LOCAL hnsw.ef_search = {self.vector_index.ef_search}"))
                     results = sess.execute(stmt).fetchall()
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error performing semantic search: {str(e)}")
                 log_error(f"Table might not exist, creating for future use: {str(e)}")
                 self.create()
@@ -1085,12 +1187,13 @@ class PgVector(VectorDb):
                 # For inner product, negate since pgvector returns negative values
                 raw_distance = -result.distance if self.distance == Distance.max_inner_product else result.distance
                 similarity_score = normalize_score(raw_distance, self.distance)
-                meta_data = dict(result.meta_data) if result.meta_data else {}
+                meta_data = self._with_recency(result.meta_data, result)
                 meta_data["similarity_score"] = similarity_score
 
                 search_results.append(
                     Document(
                         id=result.id,
+                        content_id=getattr(result, "content_id", None),
                         name=result.name,
                         meta_data=meta_data,
                         content=result.content,
@@ -1110,6 +1213,8 @@ class PgVector(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during vector search: {str(e)}")
             return []
 
@@ -1161,14 +1266,7 @@ class PgVector(VectorDb):
         """
         try:
             # Define the columns to select
-            columns = [
-                self.table.c.id,
-                self.table.c.name,
-                self.table.c.meta_data,
-                self.table.c.content,
-                self.table.c.embedding,
-                self.table.c.usage,
-            ]
+            columns = self._search_columns()
 
             # Build the base statement
             stmt = select(*columns)
@@ -1201,6 +1299,12 @@ class PgVector(VectorDb):
                     ]
                     stmt = stmt.where(and_(*sqlalchemy_conditions))
 
+            # Surface the rank too, so a reranker that blends in another signal has a
+            # relevance score to blend with rather than treating every row as 0. Reported
+            # on the same 0-1 scale as the other search types, since ts_rank_cd itself
+            # returns small unbounded values that would barely register in a blend.
+            stmt = stmt.add_columns(_normalized_rank(text_rank).label("similarity_score"))
+
             # Order by the relevance rank
             stmt = stmt.order_by(text_rank.desc())
 
@@ -1215,6 +1319,8 @@ class PgVector(VectorDb):
                 with self.Session() as sess, sess.begin():
                     results = sess.execute(stmt).fetchall()
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error performing keyword search: {str(e)}")
                 log_error(f"Table might not exist, creating for future use: {str(e)}")
                 self.create()
@@ -1226,8 +1332,9 @@ class PgVector(VectorDb):
                 search_results.append(
                     Document(
                         id=result.id,
+                        content_id=getattr(result, "content_id", None),
                         name=result.name,
-                        meta_data=result.meta_data,
+                        meta_data=self._with_scores(result.meta_data, result),
                         content=result.content,
                         embedder=self.embedder,
                         embedding=result.embedding,
@@ -1238,6 +1345,8 @@ class PgVector(VectorDb):
             log_info(f"Found {len(search_results)} documents")
             return search_results
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during keyword search: {str(e)}")
             return []
 
@@ -1264,18 +1373,13 @@ class PgVector(VectorDb):
             # Get the embedding for the query string
             query_embedding = self.embedder.get_embedding(query)
             if query_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for Query: {query}")
                 return []
 
             # Define the columns to select
-            columns = [
-                self.table.c.id,
-                self.table.c.name,
-                self.table.c.meta_data,
-                self.table.c.content,
-                self.table.c.embedding,
-                self.table.c.usage,
-            ]
+            columns = self._search_columns()
 
             # === TEXT SEARCH COMPONENT ===
             # Hybrid search combines: (1) text/keyword matching + (2) vector similarity
@@ -1296,7 +1400,7 @@ class PgVector(VectorDb):
             # text_rank: score how well document matches the query (0.0 to 1.0)
             # ts_rank_cd returns small values (0.0-0.1), normalize with x/(x+k) formula
             raw_text_rank = func.ts_rank_cd(ts_vector, ts_query)
-            text_rank = raw_text_rank / (raw_text_rank + 0.1)
+            text_rank = _normalized_rank(raw_text_rank)
 
             # Compute the vector similarity score
             if self.distance == Distance.l2:
@@ -1374,17 +1478,20 @@ class PgVector(VectorDb):
                             sess.execute(text(f"SET LOCAL hnsw.ef_search = {self.vector_index.ef_search}"))
                     results = sess.execute(stmt).fetchall()
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error performing hybrid search: {str(e)}")
                 return []
 
             search_results: List[Document] = []
             for result in results:
-                meta_data = dict(result.meta_data) if result.meta_data else {}
+                meta_data = self._with_recency(result.meta_data, result)
                 meta_data["similarity_score"] = float(result.hybrid_score)
 
                 search_results.append(
                     Document(
                         id=result.id,
+                        content_id=getattr(result, "content_id", None),
                         name=result.name,
                         meta_data=meta_data,
                         content=result.content,
@@ -1405,6 +1512,8 @@ class PgVector(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during hybrid search: {str(e)}")
             return []
 

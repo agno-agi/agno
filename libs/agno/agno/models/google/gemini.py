@@ -21,6 +21,7 @@ from agno.models.google.utils import MALFORMED_FUNCTION_CALL_GUIDANCE, GeminiFin
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
 from agno.utils.gemini import (
     format_function_definitions,
@@ -55,6 +56,7 @@ try:
         GoogleSearch,
         GoogleSearchRetrieval,
         GroundingMetadata,
+        HttpOptions,
         Operation,
         Part,
         Retrieval,
@@ -211,6 +213,15 @@ class Gemini(Model):
         if self.client_params:
             client_params.update(self.client_params)
 
+        if not vertexai and not getenv("GOOGLE_GENAI_API_VERSION"):
+            http_options = client_params.get("http_options")
+            if http_options is None or isinstance(http_options, dict):
+                options = dict(http_options or {})
+                options["api_version"] = options.get("api_version") or "v1beta"
+                client_params["http_options"] = options
+            elif isinstance(http_options, HttpOptions) and http_options.api_version is None:
+                client_params["http_options"] = http_options.model_copy(update={"api_version": "v1beta"})
+
         client_params = inject_agno_client_header(client_params)
 
         self.client = genai.Client(**client_params)
@@ -256,6 +267,14 @@ class Gemini(Model):
         return cleaned_dict
 
     @staticmethod
+    def _format_api_error(e: Exception) -> str:
+        """The provider's message. The async client answers with aiohttp, whose ``text`` is a method, not the body."""
+        text = getattr(getattr(e, "response", None), "text", None)
+        if isinstance(text, str) and text.strip():
+            return text
+        return str(e)
+
+    @staticmethod
     def _format_unexpected_error_message(error: Exception) -> str:
         """Return a loggable message for a generic provider exception.
 
@@ -286,7 +305,7 @@ class Gemini(Model):
 
     def get_request_params(
         self,
-        system_message: Optional[str] = None,
+        system_message: Optional[Union[str, List[Any]]] = None,
         response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
@@ -298,17 +317,21 @@ class Gemini(Model):
         # User provides their own generation config
         if self.generation_config is not None:
             if isinstance(self.generation_config, GenerateContentConfig):
-                config = self.generation_config.model_dump()
+                config = self.generation_config.model_dump(exclude_none=True)
             else:
-                config = self.generation_config
+                # Copy so the caller's dict isn't modified by the updates below
+                config = dict(self.generation_config)
         else:
             config = {}
 
         if self.generative_model_kwargs:
             config.update(self.generative_model_kwargs)
 
-        config.update(
-            {
+        # Only fields that are set override the config: unset fields default to None
+        # and would otherwise erase values the user passed in generation_config.
+        model_config = {
+            k: v
+            for k, v in {
                 "safety_settings": self.safety_settings,
                 "temperature": self.temperature,
                 "top_p": self.top_p,
@@ -322,8 +345,10 @@ class Gemini(Model):
                 "response_modalities": self.response_modalities,
                 "speech_config": self.speech_config,
                 "cached_content": self.cached_content,
-            }
-        )
+            }.items()
+            if v is not None
+        }
+        config.update(model_config)
 
         if system_message is not None:
             config["system_instruction"] = system_message  # type: ignore
@@ -406,6 +431,10 @@ class Gemini(Model):
 
         # Set tools in config
         if builtin_tools:
+            # Built-in tools are run by Google, not the Agent
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             if tools:
                 log_info("Built-in tools enabled. External tools will be disabled.")
             config["tools"] = builtin_tools
@@ -582,13 +611,8 @@ class Gemini(Model):
             return model_response
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -637,13 +661,8 @@ class Gemini(Model):
             assistant_message.metrics.stop_timer()
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -697,13 +716,8 @@ class Gemini(Model):
             return model_response
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -755,13 +769,8 @@ class Gemini(Model):
             assistant_message.metrics.stop_timer()
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -789,7 +798,7 @@ class Gemini(Model):
         messages = normalize_tool_messages(messages)
 
         formatted_messages: List = []
-        system_message = None
+        system_contents: List[Any] = []
 
         for message in messages:
             is_tool_result = (
@@ -797,7 +806,13 @@ class Gemini(Model):
             )
             role = message.role
             if role in ["system", "developer"]:
-                system_message = message.content
+                if isinstance(message.content, list):
+                    for part in message.content:
+                        # A text part such as {"type": "text", "text": ...} is sent as its text
+                        is_text_part = isinstance(part, dict) and "text" in part
+                        system_contents.append(part["text"] if is_text_part else part)
+                elif message.content:
+                    system_contents.append(message.content)
                 continue
 
             # Set the role for the message according to Gemini's requirements
@@ -927,15 +942,38 @@ class Gemini(Model):
             final_message = Content(role=role, parts=message_parts)
             formatted_messages.append(final_message)
 
-        # Merge consecutive messages with the same role (Gemini API rejects consecutive same-role messages)
+        # Merge consecutive messages with the same role (Gemini API rejects consecutive same-role messages).
+        # Function responses are only merged with other function responses (e.g. parallel tool calls):
+        # a function response turn must not carry fresh user input, so a user message that follows
+        # a tool result (e.g. after stop_after_tool_call) is kept as its own turn.
         merged: List[Content] = []
         for msg in formatted_messages:
-            if merged and merged[-1].role == msg.role:
+            if (
+                merged
+                and merged[-1].role == msg.role
+                and self._has_function_response(merged[-1]) == self._has_function_response(msg)
+            ):
                 merged[-1].parts.extend(msg.parts)
             else:
                 merged.append(msg)
 
+        # Gemini rejects a request that ends with a model turn, as one does after a reasoning model's output.
+        if merged and merged[-1].role == "model":
+            merged.append(Content(role="user", parts=[Part.from_text(text="continue")]))
+
+        # Gemini takes one system instruction, so every system message goes into it in order
+        system_message: Optional[Union[str, List[Any]]]
+        if all(isinstance(content, str) for content in system_contents):
+            system_message = "\n\n".join(system_contents) or None
+        else:
+            # Content that is not all plain strings is sent as a list of parts
+            system_message = system_contents
+
         return merged, system_message
+
+    @staticmethod
+    def _has_function_response(content: Content) -> bool:
+        return any(part.function_response is not None for part in content.parts or [])
 
     def _to_function_response_part(self, part: Part) -> Optional[FunctionResponsePart]:
         if not self._supports_multimodal_function_responses():

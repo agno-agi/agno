@@ -566,23 +566,17 @@ class TestLazyMetricsRefresh:
         assert len(rows) == 2
         assert sum(row["agent_sessions_count"] for row in rows) == 2
 
-    def test_explicit_calculate_stamps_the_throttle(self, db):
-        self._seed_session(db)
-
-        db.calculate_metrics()
-
-        assert db._metrics_refreshed_at > 0.0
-
     def test_metrics_tool_does_not_bypass_the_throttle(self, db, toolkit):
         self._seed_session(db)
         calls = []
-        original = type(db).calculate_metrics
-        type(db).calculate_metrics = lambda self, *a, **k: (calls.append(1), original(self, *a, **k))[1]
+        # A read refreshes through calculate_metrics_dates, never through calculate_metrics
+        original = type(db).calculate_metrics_dates
+        type(db).calculate_metrics_dates = lambda self, *a, **k: (calls.append(1), original(self, *a, **k))[1]
         try:
             for _ in range(3):
                 toolkit.get_platform_metrics(days=1)
         finally:
-            type(db).calculate_metrics = original
+            type(db).calculate_metrics_dates = original
 
         # The tool must not refresh on its own; the db throttle governs
         assert len(calls) == 1
@@ -671,6 +665,32 @@ class TestGetEvalHistory:
         assert run["status"] == "MEASURED"
         assert run["avg_run_time"] == pytest.approx(2.0)
 
+    def test_suite_reports_pass_rate_only_once_finished(self, db, toolkit):
+        db.create_eval_run(
+            EvalRunRecord(
+                run_id="eval-suite-done",
+                eval_type=EvalType.SUITE,
+                eval_data={"summary": {"total": 4, "passed": 3, "failed": 1, "status": "FAIL"}, "cases": []},
+                agent_id="agent-1",
+            )
+        )
+        db.create_eval_run(
+            EvalRunRecord(
+                run_id="eval-suite-running",
+                eval_type=EvalType.SUITE,
+                eval_data={"summary": {"total": 4, "passed": 0, "failed": 0, "status": "RUNNING"}, "cases": []},
+                agent_id="agent-1",
+            )
+        )
+
+        out = _loads(toolkit.get_eval_history())
+
+        runs = {run["id"]: run for run in out["eval_runs"]}
+        assert runs["eval-suite-done"]["status"] == "FAIL"
+        assert runs["eval-suite-done"]["pass_rate"] == 75
+        assert runs["eval-suite-running"]["status"] == "RUNNING"
+        assert "pass_rate" not in runs["eval-suite-running"]
+
     def test_performance_eval_tolerates_flat_rows(self, db, toolkit):
         db.create_eval_run(
             EvalRunRecord(
@@ -748,7 +768,7 @@ class TestSchedules:
         assert out["total"] == 1
         schedule = out["schedules"][0]
         assert schedule["name"] == "daily-report"
-        assert schedule["cron_expr"] == "0 9 * * *"
+        assert schedule["cron"] == "0 9 * * *"
         assert schedule["last_run"]["status"] == "success"
 
     def test_schedule_history_page_summary(self, db, toolkit):

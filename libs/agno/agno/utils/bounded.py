@@ -6,8 +6,9 @@ import asyncio
 import contextvars
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from queue import Empty, Full, Queue
 from typing import Any, Callable
 
 
@@ -42,10 +43,10 @@ class BoundedWorkers:
                 return None
             raise
 
-    def run_sync(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any) -> Any:
+    def _submit(self, fn: Callable[..., Any], *args: Any, budget: WorkBudget, **kwargs: Any) -> Future[Any]:
+        """Submit one bounded operation whose result may be shared by several callers."""
         if not self._capacity.acquire(blocking=False):
             raise TimeoutError("worker_capacity")
-        budget = WorkBudget(seconds)
         context = contextvars.copy_context()
         try:
             future = self._executor.submit(self._execute, context, fn, args, kwargs, budget)
@@ -53,6 +54,11 @@ class BoundedWorkers:
             self._capacity.release()
             raise
         future.add_done_callback(lambda _: self._capacity.release())
+        return future
+
+    def run_sync(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any) -> Any:
+        budget = WorkBudget(seconds)
+        future = self._submit(fn, *args, budget=budget, **kwargs)
         try:
             return future.result(timeout=seconds)
         except FutureTimeoutError as exc:
@@ -63,16 +69,8 @@ class BoundedWorkers:
             raise
 
     async def run(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any) -> Any:
-        if not self._capacity.acquire(blocking=False):
-            raise TimeoutError("worker_capacity")
         budget = WorkBudget(seconds)
-        context = contextvars.copy_context()
-        try:
-            future = self._executor.submit(self._execute, context, fn, args, kwargs, budget)
-        except BaseException:
-            self._capacity.release()
-            raise
-        future.add_done_callback(lambda _: self._capacity.release())
+        future = self._submit(fn, *args, budget=budget, **kwargs)
         wrapped = asyncio.wrap_future(future)
         # Retrieve abandoned exceptions without cancelling a worker's completion accounting.
         wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())
@@ -84,3 +82,72 @@ class BoundedWorkers:
         except (asyncio.CancelledError, TimeoutError):
             budget.cancelled.set()
             raise
+
+    def _stream_submission(self, fn, args, kwargs, seconds):
+        if not self._capacity.acquire(blocking=False):
+            raise TimeoutError("worker_capacity")
+        budget = WorkBudget(seconds)
+        updates: Queue[Any] = Queue(maxsize=32)
+        update_lock = threading.Lock()
+
+        def emit(value):
+            # Coalesce only observer updates; the terminal result comes from the
+            # future and cannot be dropped when the consumer is slower than work.
+            with update_lock:
+                try:
+                    updates.put_nowait(value)
+                except Full:
+                    try:
+                        updates.get_nowait()
+                    except Empty:
+                        pass
+                    updates.put_nowait(value)
+
+        try:
+            future = self._executor.submit(
+                self._execute, contextvars.copy_context(), fn, args, {**kwargs, "on_progress": emit}, budget
+            )
+        except BaseException:
+            self._capacity.release()
+            raise
+        future.add_done_callback(lambda done: self._capacity.release())
+        future.add_done_callback(lambda done: done.exception())
+        return future, budget, updates
+
+    def stream(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any):
+        """Yield coalesced on_progress updates followed by the function's final result.
+
+        Uses this pool's existing capacity. Closing the iterator requests cancellation;
+        capacity remains held until the worker and its resource cleanup actually end.
+        The function must accept on_progress and budget keyword arguments.
+        """
+        future, budget, updates = self._stream_submission(fn, args, kwargs, seconds)
+        try:
+            while not future.done():
+                try:
+                    yield updates.get(timeout=min(0.1, budget.remaining()))
+                except Empty:
+                    pass
+            # The deadline bounds the work, not the consumer: a finished worker's buffered
+            # snapshots and result are delivered however late the consumer resumes.
+            while not updates.empty():
+                yield updates.get_nowait()
+            yield future.result()
+        finally:
+            budget.cancelled.set()
+
+    async def astream(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any):
+        """Async stream without blocking the event loop or adding bridge threads."""
+        future, budget, updates = self._stream_submission(fn, args, kwargs, seconds)
+        try:
+            while not future.done():
+                budget.remaining()
+                try:
+                    yield updates.get_nowait()
+                except Empty:
+                    await asyncio.sleep(0.02)
+            while not updates.empty():
+                yield updates.get_nowait()
+            yield future.result()
+        finally:
+            budget.cancelled.set()

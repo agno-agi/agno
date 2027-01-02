@@ -15,7 +15,7 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error
+from agno.vectordb.base import VectorDb, embed_before_replace, exact_owner_search, is_rate_limit_error
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -76,7 +76,7 @@ class Qdrant(VectorDb):
             timeout (Optional[float]): Request timeout (REST: default 5s, gRPC: unlimited).
             host (Optional[str]): Qdrant host (default: "localhost" if not specified).
             path (Optional[str]): Path for local persistence (QdrantLocal).
-            reranker (Optional[Reranker]): Optional reranker for result refinement.
+            reranker (Optional[Reranker]): Optional reranker for result refinement. Deprecated: pass the reranker to Knowledge instead.
             search_type (SearchType): Whether to use vector, keyword or hybrid search.
             dense_vector_name (str): Dense vector name.
             sparse_vector_name (str): Sparse vector name.
@@ -367,12 +367,26 @@ class Qdrant(VectorDb):
             return doc_id
         return md5(f"{doc_id}_{user_id}".encode()).hexdigest()
 
+    @staticmethod
+    def _validate_batch_size(batch_size: Optional[int]) -> None:
+        """Reject a non-positive batch_size before any embedding work is done."""
+        if batch_size is not None and batch_size <= 0:
+            raise ValueError(f"batch_size must be a positive integer, got {batch_size}")
+
+    @staticmethod
+    def _batch_points(points: List[Any], batch_size: Optional[int]) -> List[List[Any]]:
+        """Split points into upsert batches; ``None`` keeps them in a single batch."""
+        if not points:
+            return []
+        size = batch_size or len(points)
+        return [points[start : start + size] for start in range(0, len(points), size)]
+
     def insert(
         self,
         content_hash: str,
         documents: List[Document],
         filters: Optional[Dict[str, Any]] = None,
-        batch_size: int = 10,
+        batch_size: Optional[int] = None,
         user_id: Optional[str] = None,
     ) -> None:
         """
@@ -381,9 +395,23 @@ class Qdrant(VectorDb):
         Args:
             documents (List[Document]): List of documents to insert
             filters (Optional[Dict[str, Any]]): Filters to apply while inserting documents
-            batch_size (int): Batch size for inserting documents
+            batch_size (Optional[int]): Max points per upsert request. ``None`` sends all points in one request
             user_id (Optional[str]): Owner of these chunks. ``None`` writes to the shared bucket
         """
+        self._validate_batch_size(batch_size)
+        if self.search_type in (SearchType.vector, SearchType.hybrid):
+            for document in documents:
+                document.embed(embedder=self.embedder)
+        self._insert_preembedded(content_hash, documents, filters, user_id=user_id, batch_size=batch_size)
+
+    def _insert_preembedded(
+        self,
+        content_hash: str,
+        documents: List[Document],
+        filters: Optional[Dict[str, Any]],
+        user_id: Optional[str] = None,
+        batch_size: Optional[int] = None,
+    ) -> None:
         # create() only runs for collections that don't exist, so pre-v3 ones are ensured here
         self._ensure_user_id_payload_index_sync()
         log_debug(f"Inserting {len(documents)} documents")
@@ -402,13 +430,11 @@ class Qdrant(VectorDb):
 
             if self.search_type == SearchType.vector:
                 # For vector search, maintain backward compatibility with unnamed vectors
-                document.embed(embedder=self.embedder)
                 vector = document.embedding  # type: ignore
             else:
                 # For other search types, use named vectors
                 vector = {}
                 if self.search_type in [SearchType.hybrid]:
-                    document.embed(embedder=self.embedder)
                     vector[self.dense_vector_name] = document.embedding
 
                 if self.search_type in [SearchType.keyword, SearchType.hybrid]:
@@ -443,8 +469,8 @@ class Qdrant(VectorDb):
                 )
             )
             log_debug(f"Inserted document: {document.name} ({document.meta_data})")
-        if len(points) > 0:
-            self.client.upsert(collection_name=self.collection, wait=False, points=points)
+        for batch in self._batch_points(points, batch_size):
+            self.client.upsert(collection_name=self.collection, wait=False, points=batch)
         log_debug(f"Upsert {len(points)} documents")
 
     async def async_insert(
@@ -453,6 +479,7 @@ class Qdrant(VectorDb):
         documents: List[Document],
         filters: Optional[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
+        batch_size: Optional[int] = None,
     ) -> None:
         """
         Insert documents asynchronously.
@@ -461,7 +488,9 @@ class Qdrant(VectorDb):
             documents (List[Document]): List of documents to insert
             filters (Optional[Dict[str, Any]]): Filters to apply while inserting documents
             user_id (Optional[str]): Owner of these chunks. ``None`` writes to the shared bucket
+            batch_size (Optional[int]): Max points per upsert request. ``None`` sends all points in one request
         """
+        self._validate_batch_size(batch_size)
         # See ``insert`` — pre-v3 collections get the tenant index from the write path
         await self._ensure_user_id_payload_index_async()
         log_debug(f"Inserting {len(documents)} documents asynchronously")
@@ -558,8 +587,8 @@ class Qdrant(VectorDb):
         # Process all documents in parallel
         points = await asyncio.gather(*[process_document(doc) for doc in documents])
 
-        if len(points) > 0:
-            await self.async_client.upsert(collection_name=self.collection, wait=False, points=points)
+        for batch in self._batch_points(list(points), batch_size):
+            await self.async_client.upsert(collection_name=self.collection, wait=False, points=batch)
         log_debug(f"Upserted {len(points)} documents asynchronously")
 
     def upsert(
@@ -846,6 +875,12 @@ class Qdrant(VectorDb):
         ``IsEmptyCondition`` matches a ``user_id`` that is null as well as one that is absent.
         """
         # Only ``None`` is unscoped — an empty string is an owner like any other
+        if exact_owner_search.get():
+            if user_id is None:
+                return models.Filter(must=[models.IsEmptyCondition(is_empty=models.PayloadField(key=self.USER_ID_KEY))])
+            return models.Filter(
+                must=[models.FieldCondition(key=self.USER_ID_KEY, match=models.MatchValue(value=user_id))]
+            )
         if user_id is None:
             return None
         return models.Filter(
@@ -1000,6 +1035,9 @@ class Qdrant(VectorDb):
 
     def delete_by_metadata(self, metadata: Dict[str, Any]) -> bool:
         """Delete all points where the given metadata is contained in the meta_data payload field."""
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every point.")
+            return False
         try:
             log_info(f"Attempting to delete all points with metadata: {metadata}")
 

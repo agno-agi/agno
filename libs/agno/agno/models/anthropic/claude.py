@@ -13,6 +13,7 @@ from agno.models.base import Model
 from agno.models.message import Citations, DocumentCitation, Message, UrlCitation
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.models.claude import (
@@ -23,6 +24,7 @@ from agno.utils.models.claude import (
     format_tools_for_model,
     resolve_http_client,
     route_sampling_params_to_extra_body,
+    route_thinking_budget_to_adaptive,
     serialize_content_blocks,
     supports_prefill,
 )
@@ -126,7 +128,7 @@ class Claude(Model):
         "claude-opus-4-0",
     }
 
-    id: str = "claude-sonnet-4-5-20250929"
+    id: str = "claude-sonnet-5-5"
     name: str = "Claude"
     provider: str = "Anthropic"
 
@@ -581,6 +583,11 @@ class Claude(Model):
 
         if self.context_management:
             _request_params["context_management"] = self.context_management
+        # MCP servers and skills are run by Anthropic, not the Agent
+        if self.mcp_servers or self.skills:
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
         if self.mcp_servers:
             _request_params["mcp_servers"] = [
                 {k: v for k, v in asdict(server).items() if v is not None} for server in self.mcp_servers
@@ -590,7 +597,8 @@ class Claude(Model):
         if self.request_params:
             _request_params.update(self.request_params)
 
-        return route_sampling_params_to_extra_body(_request_params)
+        route_thinking_budget_to_adaptive(_request_params, model_id=self.id)
+        return route_sampling_params_to_extra_body(_request_params, model_id=self.id)
 
     @staticmethod
     def _extract_container_id_from_messages(messages: List["Message"]) -> Optional[str]:

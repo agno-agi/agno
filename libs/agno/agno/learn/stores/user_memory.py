@@ -34,6 +34,7 @@ from agno.learn.config import LearningMode, UserMemoryConfig
 from agno.learn.schemas import Memories
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import build_learning_id, from_dict_safe, to_dict_safe
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -273,6 +274,7 @@ class UserMemoryStore(LearningStore):
             user_id=user_id,
             agent_id=agent_id,
             team_id=team_id,
+            run_metrics=kwargs.get("run_metrics"),
         )
 
     async def aget_tools(
@@ -289,6 +291,7 @@ class UserMemoryStore(LearningStore):
             user_id=user_id,
             agent_id=agent_id,
             team_id=team_id,
+            run_metrics=kwargs.get("run_metrics"),
         )
 
     @property
@@ -341,6 +344,7 @@ class UserMemoryStore(LearningStore):
         user_id: str,
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
+        run_metrics: Optional["RunMetrics"] = None,
     ) -> List[Callable]:
         """Get the tools to expose to the agent.
 
@@ -357,6 +361,7 @@ class UserMemoryStore(LearningStore):
         # Memory update tool (delegates to extraction)
         if self.config.agent_can_update_memories:
 
+            @_run_bound
             def update_user_memory(task: str) -> str:
                 """Save or update information about this user for future conversations.
 
@@ -382,6 +387,7 @@ class UserMemoryStore(LearningStore):
                     user_id=user_id,
                     agent_id=agent_id,
                     team_id=team_id,
+                    run_metrics=run_metrics,
                 )
 
             tools.append(update_user_memory)
@@ -393,12 +399,14 @@ class UserMemoryStore(LearningStore):
         user_id: str,
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
+        run_metrics: Optional["RunMetrics"] = None,
     ) -> List[Callable]:
         """Get the async tools to expose to the agent."""
         tools = []
 
         if self.config.agent_can_update_memories:
 
+            @_run_bound
             async def update_user_memory(task: str) -> str:
                 """Save or update information about this user for future conversations.
 
@@ -424,6 +432,7 @@ class UserMemoryStore(LearningStore):
                     user_id=user_id,
                     agent_id=agent_id,
                     team_id=team_id,
+                    run_metrics=run_metrics,
                 )
 
             tools.append(update_user_memory)
@@ -786,10 +795,10 @@ class UserMemoryStore(LearningStore):
             tool_call_limit=self.config.max_updates_per_run,
         )
 
-        if run_metrics is not None and response.response_usage is not None:
-            from agno.metrics import ModelType, accumulate_model_metrics
+        # Accumulate learning model metrics, for every model call of the tool loop
+        from agno.metrics import ModelType, accumulate_tool_loop_metrics
 
-            accumulate_model_metrics(response, model_copy, ModelType.LEARNING_MODEL, run_metrics)
+        accumulate_tool_loop_metrics(messages_for_model[2:], model_copy, ModelType.LEARNING_MODEL, run_metrics)
 
         if response.tool_executions:
             self.memories_updated = True
@@ -849,10 +858,10 @@ class UserMemoryStore(LearningStore):
             tool_call_limit=self.config.max_updates_per_run,
         )
 
-        if run_metrics is not None and response.response_usage is not None:
-            from agno.metrics import ModelType, accumulate_model_metrics
+        # Accumulate learning model metrics, for every model call of the tool loop
+        from agno.metrics import ModelType, accumulate_tool_loop_metrics
 
-            accumulate_model_metrics(response, model_copy, ModelType.LEARNING_MODEL, run_metrics)
+        accumulate_tool_loop_metrics(messages_for_model[2:], model_copy, ModelType.LEARNING_MODEL, run_metrics)
 
         if response.tool_executions:
             self.memories_updated = True
@@ -871,6 +880,7 @@ class UserMemoryStore(LearningStore):
         user_id: str,
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
+        run_metrics: Optional["RunMetrics"] = None,
     ) -> str:
         """Run a memories update task.
 
@@ -892,6 +902,7 @@ class UserMemoryStore(LearningStore):
             agent_id=agent_id,
             team_id=team_id,
             instructed=True,
+            run_metrics=run_metrics,
         )
 
     async def arun_memories_update(
@@ -900,6 +911,7 @@ class UserMemoryStore(LearningStore):
         user_id: str,
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
+        run_metrics: Optional["RunMetrics"] = None,
     ) -> str:
         """Async version of run_memories_update."""
         from agno.models.message import Message
@@ -911,6 +923,7 @@ class UserMemoryStore(LearningStore):
             agent_id=agent_id,
             team_id=team_id,
             instructed=True,
+            run_metrics=run_metrics,
         )
 
     # =========================================================================

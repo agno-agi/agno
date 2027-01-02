@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import zlib
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import PurePath
+from time import monotonic
 from typing import Any, Optional
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
@@ -18,7 +20,11 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from agno.os.auth import require_verified_public_workflow, verify_internal_service_request
+from agno.os._public_context import _public_request, _PublicRequest
+from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
+from agno.os.authz.audit import arecord_decision
+from agno.os.middleware.cors import OriginPolicy
+from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
 from agno.os.public._policy import RUN_ROUTE, PublicRoutePolicy
 from agno.utils.bounded import BoundedWorkers
@@ -41,10 +47,37 @@ def _uuid(value: str) -> None:
         raise Rejected(400, "invalid_handle") from exc
 
 
+def _ip_identity(value: str, *, require_global: bool = False) -> str:
+    try:
+        address = ip_address(value)
+        if isinstance(address, IPv6Address):
+            if require_global and (address.scope_id is not None or address.is_site_local):
+                return "unknown"
+            address = address.ipv4_mapped or address
+        if require_global and (not address.is_global or address.is_multicast):
+            return "unknown"
+        if isinstance(address, IPv6Address):
+            return str(ip_network(f"{address}/64", strict=False))
+        return str(address)
+    except ValueError:
+        return "unknown"
+
+
 class PublicMiddleware:
-    def __init__(self, app: Any, *, surface: Any, agent_os: Any, policy: Optional[PublicRoutePolicy] = None):
+    def __init__(
+        self,
+        app: Any,
+        *,
+        surface: Any,
+        agent_os: Any,
+        policy: Optional[PublicRoutePolicy] = None,
+        origin_policy: Optional[OriginPolicy] = None,
+    ):
         self.app, self.surface, self.agent_os = app, surface, agent_os
         self.policy = policy or PublicRoutePolicy(surface, agent_os)
+        self.origin_policy = origin_policy
+        if getattr(surface, "enforce_browser_origins", False) and origin_policy is None:
+            raise ValueError("Browser origin enforcement requires an AgentOS origin policy")
         self.active_runs = self.active_mcp = 0
         self.pending_websockets = 0
         self.selected = self.policy.selected
@@ -53,6 +86,13 @@ class PublicMiddleware:
         }
         self.oauth_paths = self.policy.oauth_paths
         self.interface_routes = set(getattr(agent_os, "_public_interface_routes", []))
+
+    def _check_origin(self, request: Request) -> None:
+        if not getattr(self.surface, "enforce_browser_origins", False):
+            return
+        origins = request.headers.getlist("origin")
+        if origins and (len(origins) != 1 or self.origin_policy is None or not self.origin_policy.allows(origins[0])):
+            raise Rejected(403, "origin_not_allowed")
 
     async def _identity(self, request: Request) -> str:
         if self.surface.client_id is not None:
@@ -71,13 +111,15 @@ class PublicMiddleware:
             if not isinstance(result, str) or len(result.encode()) > 256:
                 raise Rejected(503, "identity_unavailable")
             return result or "unknown"
-        try:
-            address = ip_address(request.client.host if request.client else "")
-            if isinstance(address, IPv6Address):
-                return str(address.ipv4_mapped or ip_network(str(address) + "/64", strict=False))
-            return str(address)
-        except ValueError:
-            return "unknown"
+        header = getattr(self.surface, "client_ip_header", None)
+        if header is not None:
+            # ASGI may preserve header casing. Count every occurrence before trusting a value.
+            key = header.lower().encode("ascii")
+            values = [value for name, value in request.headers.raw if name.lower() == key]
+            if len(values) != 1:
+                return "unknown"
+            return _ip_identity(values[0].decode("latin-1").strip(" \t"), require_global=True)
+        return _ip_identity(request.client.host if request.client else "")
 
     async def _body(self, receive: Any, maximum: int, seconds: float) -> bytes:
         body = bytearray()
@@ -180,6 +222,7 @@ class PublicMiddleware:
                 # Preserve the Request contract of application-owned identity callbacks
                 # while resolving the identity of the HTTP upgrade request.
                 request = Request({**scope, "type": "http", "method": "GET"})
+                self._check_origin(request)
                 identity = await asyncio.wait_for(self._identity(request), timeout=3)
                 decision = await self.surface.limiter.aconsume("socket", client_id=identity)
             except Exception:
@@ -226,6 +269,7 @@ class PublicMiddleware:
         error_headers = {}
         capacity = None
         identity_token = None
+        admitted = None
         mcp = False
         public_run = False
         decoder = None
@@ -271,6 +315,9 @@ class PublicMiddleware:
                     return
                 started = True
             elif message["type"] == "http.response.body":
+                if admitted is not None and not message.get("more_body", False):
+                    # ASGI background tasks can run after the final response body.
+                    admitted.limiter = None
                 if error_status is not None:
                     if not message.get("more_body", False):
                         await error(error_status, "request_failed", error_headers)
@@ -337,9 +384,17 @@ class PublicMiddleware:
                         clean.append(stream_buffer)
                         stream_buffer = b""
                     message = {**message, "body": b"".join(clean)}
-            await send(message)
+            try:
+                await send(message)
+            except OSError:
+                # ASGI 2.4 servers can report disconnects on a streaming send.
+                if admitted is not None:
+                    admitted.limiter = None
+                raise
 
         try:
+            if method == "POST" and RUN_ROUTE.fullmatch(path):
+                self._check_origin(request)
             if len(request.headers.getlist("authorization")) > 1:
                 raise Rejected(401, "ambiguous_authorization")
             internal = verify_internal_service_request(request)
@@ -353,9 +408,16 @@ class PublicMiddleware:
                 return
             from agno.os.middleware.jwt import _VERIFIED_API_JWT
 
+            # A verified deployment credential can reach only the native refresh routes.
+            # The handlers check the collection grant and the owner of the specific run.
+            refresh_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app and (
+                (method == "POST" and path == "/knowledge/refresh")
+                or (method == "GET" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}", path))
+                or (method == "POST" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}/cancel", path))
+            )
             if (
                 self.policy.authenticated_api
-                and getattr(request.state, "_agno_verified_api_jwt", None) is _VERIFIED_API_JWT
+                and (getattr(request.state, "_agno_verified_api_jwt", None) is _VERIFIED_API_JWT or refresh_account)
                 and not self.policy.is_mcp(path)
                 and path not in ("/", "/health", "/readyz")
             ):
@@ -397,7 +459,13 @@ class PublicMiddleware:
                 from agno.os.public._limits import WORKERS
 
                 await WORKERS.run(ready, seconds=3)
-                await JSONResponse({"status": "ok", "database": "ok", "request_limits": "ok"})(scope, receive, send)
+                readiness: dict[str, Any] = {"status": "ok", "database": "ok", "request_limits": "ok"}
+                if not self.policy.authenticated_api:
+                    # Public-only deployments keep /info closed. Advertise only the public transport.
+                    from agno.os.router import _mcp_info
+
+                    readiness["agentos_mcp"] = _mcp_info(self.agent_os, public_only=True).model_dump()
+                await JSONResponse(readiness)(scope, receive, send)
                 return
             if path in ("/agents", "/teams") and method == "GET":
                 await JSONResponse(
@@ -417,14 +485,46 @@ class PublicMiddleware:
                 await self.app(scope, receive, send)
                 return
             if not mcp:
-                if not match or component_id not in self.selected[component_kind]:
+                if not match:
                     raise Rejected(404, "not_found")
                 workflow = component_kind == "workflows"
+                selected = component_id in self.selected[component_kind]
+                polling = method == "GET" and bool(run_id) and not cancellation
+                if not selected and not self.policy._is_private_run(method, path):
+                    raise Rejected(404, "not_found")
+                if not selected or (polling and not workflow):
+                    # Authenticate before looking up private IDs so invalid tokens get the same response.
+                    if not await _verify_public_run_token(request):
+                        raise Rejected(404, "not_found")
+                if not selected:
+                    private_check = await self.policy._check_service_account(
+                        component_kind,
+                        component_id,
+                        request.state.scopes,
+                        is_admin=caller_is_admin(request),
+                        polling=polling,
+                        role_id=getattr(request.state, "_agno_service_role", None),
+                    )
+                    await arecord_decision(
+                        request,
+                        allowed=private_check.allowed,
+                        target=f"{method} {path}",
+                        principal=request.state.user_id,
+                        required_scopes=private_check.required_scopes or request.state.required_scopes,
+                        scopes=request.state.scopes,
+                        token=request.headers.get("authorization", "").partition(" ")[2],
+                        reason=None if private_check.allowed else "private_component_denied",
+                    )
+                    if not private_check.allowed:
+                        raise Rejected(403, "access_denied")
+                    if component_id not in self.registered[component_kind]:
+                        raise Rejected(404, "not_found")
                 if workflow:
                     await require_verified_public_workflow(request, self.agent_os.settings, component_id)
                 if run_id:
                     _uuid(run_id)
-                if method == "GET" and workflow and run_id and not cancellation:
+                public_run = not workflow and not cancellation
+                if polling:
                     params = parse_qsl(scope.get("query_string", b"").decode(), keep_blank_values=True)
                     if len(params) != 1 or params[0][0] != "session_id":
                         raise Rejected(400, "invalid_query")
@@ -443,7 +543,8 @@ class PublicMiddleware:
             scope.setdefault("state", {})["public_client_id"] = identity
             identity_token = _client_id.set(identity)
             bucket = "mcp" if mcp else "cancel" if cancellation else "run"
-            decision = await self.surface.limiter.aconsume(bucket, client_id=identity)
+            limiter = self.surface.limiter
+            decision = await limiter.aconsume(bucket, client_id=identity)
             if not decision.allowed:
                 await error(429, "rate_limited", {"Retry-After": str(decision.retry_after)})
                 return
@@ -469,19 +570,37 @@ class PublicMiddleware:
                     raise Rejected(400, "mcp_batch_not_supported")
             else:
                 await self._validate_form(scope, body, workflow=workflow, cancel=bool(cancellation))
-                public_run = component_kind in ("agents", "teams") and not cancellation
             delivered = False
+            timeout = 60 if mcp else self.surface.max_run_seconds
+            admitted = _PublicRequest(limiter, monotonic() + timeout)
 
             async def replay():
                 nonlocal delivered
                 if not delivered:
                     delivered = True
                     return {"type": "http.request", "body": body, "more_body": False}
-                return await receive()
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    admitted.limiter = None
+                return message
 
-            await asyncio.wait_for(
-                self.app(scope, replay, bounded_send), timeout=60 if mcp else self.surface.max_run_seconds
-            )
+            async def dispatch():
+                token = _public_request.set(admitted)
+                try:
+                    await asyncio.wait_for(self.app(scope, replay, bounded_send), timeout=timeout)
+                finally:
+                    admitted.limiter = None
+                    _public_request.reset(token)
+
+            # Revoke copied contexts before cancellation reaches tool cleanup.
+            task = asyncio.create_task(dispatch())
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                admitted.limiter = None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
         except HTTPException as exc:
             await error(
                 exc.status_code,

@@ -457,6 +457,50 @@ async def test_get_eval_run():
 
 
 @pytest.mark.asyncio
+async def test_run_eval_suite():
+    """Verify run_eval_suite posts the selection to the suite's run route."""
+    client = AgentOSClient(base_url="http://localhost:7777")
+    mock_data = {"id": "run-1", "eval_type": "suite", "eval_data": {"summary": {"total": 1}}}
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = mock_data
+        eval_run = await client.run_eval_suite("math-quality", tag="smoke")
+
+        assert mock_post.call_args.args[0] == "/eval-suites/math-quality/runs"
+        assert mock_post.call_args.args[1] == {"tag": "smoke", "default_timeout": 120}
+        assert eval_run.id == "run-1"
+
+
+@pytest.mark.asyncio
+async def test_run_eval_suite_from_body():
+    """Verify run_eval_suite_from_body posts the cases to /eval-suites."""
+    from agno.os.routers.evals.schemas import EvalSuiteCaseInput
+
+    client = AgentOSClient(base_url="http://localhost:7777")
+    mock_data = {"id": "run-2", "eval_type": "suite", "eval_data": {"summary": {"total": 1}}}
+    case = EvalSuiteCaseInput(name="mul", agent_id="math-tutor", input="17 * 23", criteria="391")
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = mock_data
+        eval_run = await client.run_eval_suite_from_body(name="nightly", cases=[case])
+
+        assert mock_post.call_args.args[0] == "/eval-suites"
+        assert mock_post.call_args.args[1]["cases"][0]["agent_id"] == "math-tutor"
+        assert eval_run.id == "run-2"
+
+
+@pytest.mark.asyncio
+async def test_cancel_eval_run():
+    """Verify cancel_eval_run cancels an eval run."""
+    client = AgentOSClient(base_url="http://localhost:7777")
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = None
+        await client.cancel_eval_run("run-1", db_id="main-db")
+
+        mock_post.assert_called_once()
+        assert mock_post.call_args.args[0] == "/eval-runs/run-1/cancel"
+        assert mock_post.call_args.kwargs["params"] == {"db_id": "main-db"}
+
+
+@pytest.mark.asyncio
 async def test_list_content():
     """Verify list_content returns paginated content."""
     client = AgentOSClient(base_url="http://localhost:7777")
@@ -588,6 +632,41 @@ async def test_run_workflow():
 
         mock_post.assert_called_once()
         assert result.run_id == "run-123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+async def test_edit_queued_run_posts_the_new_message_as_a_form(kind):
+    client = AgentOSClient(base_url="http://localhost:7777")
+    body = {"run_id": "run-123", "session_id": "s1", "status": "PENDING"}
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = body
+        edit = getattr(client, f"edit_queued_{kind}_run")
+        assert await edit(f"{kind}-1", "run-123", "final wording", session_id="s1") == body
+
+        mock_post.assert_called_once_with(
+            f"/{kind}s/{kind}-1/runs/run-123/edit",
+            {"message": "final wording", "session_id": "s1"},
+            headers=None,
+            as_form=True,
+        )
+
+
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+def test_edit_queued_run_sync_posts_the_new_message_as_a_form(kind):
+    client = AgentOSClient(base_url="http://localhost:7777")
+    body = {"run_id": "run-123", "session_id": "s1", "status": "PENDING"}
+    with patch.object(client, "_request", return_value=body) as mock_request:
+        edit = getattr(client, f"edit_queued_{kind}_run_sync")
+        assert edit(f"{kind}-1", "run-123", "final wording", session_id="s1") == body
+
+        mock_request.assert_called_once_with(
+            "POST",
+            f"/{kind}s/{kind}-1/runs/run-123/edit",
+            data={"message": "final wording", "session_id": "s1"},
+            headers=None,
+            as_form=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -813,5 +892,155 @@ async def test_run_workflow_stream_returns_typed_events():
         assert isinstance(events[1], RunCompletedEvent)
 
 
+@pytest.mark.asyncio
+async def test_run_workflow_stream_parses_step_progress_with_its_step_identity():
+    """A function step's progress arrives typed, not skipped as an unknown event."""
+    import json
+
+    from agno.run.workflow import StepProgressEvent, WorkflowCompletedEvent
+
+    client = AgentOSClient(base_url="http://localhost:7777")
+    progress = {
+        "event": "StepProgress",
+        "created_at": 1234567890,
+        "workflow_id": "sync-docs",
+        "run_id": "run-123",
+        "session_id": "session-123",
+        "step_id": "step-123",
+        "step_name": "reconcile",
+        "step_index": 0,
+        "attempt": 2,
+        "content": "Processed 1 of 2 pages (1 updated, 0 failed)",
+        "data": {"stage": "publishing", "discovered": 2, "processed": 1, "updated": 1, "failed": 0},
+    }
+    mock_lines = [
+        "data: " + json.dumps(progress),
+        'data: {"event": "WorkflowCompleted", "run_id": "run-123", "created_at": 1234567890}',
+    ]
+
+    async def async_generator():
+        for line in mock_lines:
+            yield line
+
+    with patch.object(client, "_astream_post_form_data") as mock_stream:
+        mock_stream.return_value = async_generator()
+        events = [event async for event in client.run_workflow_stream("sync-docs", '{"reason": "test"}')]
+
+    assert [type(event) for event in events] == [StepProgressEvent, WorkflowCompletedEvent]
+    event = events[0]
+    assert event.content == progress["content"] and event.data == progress["data"]
+    assert (event.run_id, event.session_id) == ("run-123", "session-123")
+    assert (event.step_name, event.step_index, event.step_id, event.attempt) == ("reconcile", 0, "step-123", 2)
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_stream_forwards_request_headers():
+    client = AgentOSClient(base_url="http://localhost:7777")
+    headers = {"Authorization": "Bearer test-token"}
+
+    async def async_generator():
+        return
+        yield
+
+    with patch.object(client, "_astream_post_form_data") as mock_stream:
+        mock_stream.return_value = async_generator()
+        assert [event async for event in client.run_workflow_stream("sync-docs", "go", headers=headers)] == []
+
+    mock_stream.assert_called_once_with(
+        "/workflows/sync-docs/runs", {"message": "go", "stream": "true"}, headers=headers
+    )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.asyncio
+async def test_get_session_runs_without_limit_returns_list():
+    client = AgentOSClient(base_url="http://localhost:7777")
+    with patch.object(client, "_aget", new_callable=AsyncMock) as mock_get:
+        mock_get.return_value = [{"run_id": "run-0", "run_index": 0, "agent_id": "agent-1"}]
+        result = await client.get_session_runs("session-1")
+
+        assert isinstance(result, list)
+        assert result[0].run_index == 0
+        assert "limit" not in mock_get.call_args.kwargs["params"]
+
+
+@pytest.mark.asyncio
+async def test_get_session_runs_with_limit_returns_runs_page():
+    from agno.os.schema import RunsPage
+
+    client = AgentOSClient(base_url="http://localhost:7777")
+    with patch.object(client, "_aget", new_callable=AsyncMock) as mock_get:
+        mock_get.return_value = {
+            "data": [{"run_id": "run-3", "run_index": 3, "team_id": "team-1"}],
+            "meta": {"limit": 1, "total_count": 5, "has_more": True, "oldest_run_index": 3, "newest_run_index": 3},
+        }
+        result = await client.get_session_runs("session-1", limit=1, before_run_index=4)
+
+        assert isinstance(result, RunsPage)
+        assert result.data[0].run_index == 3
+        assert result.meta.has_more is True
+        assert result.meta.oldest_run_index == 3
+        params = mock_get.call_args.kwargs["params"]
+        assert params["limit"] == 1
+        assert params["before_run_index"] == 4
+
+
+@pytest.mark.asyncio
+async def test_get_session_runs_keeps_positional_arguments():
+    """limit and the cursors are appended, so existing positional db_id/table/headers still bind correctly."""
+    client = AgentOSClient(base_url="http://localhost:7777")
+    with patch.object(client, "_aget", new_callable=AsyncMock) as mock_get:
+        mock_get.return_value = []
+        await client.get_session_runs("session-1", None, None, None, None, "db-1", "table-1", {"X-Test": "1"})
+
+        params = mock_get.call_args.kwargs["params"]
+        assert params == {"db_id": "db-1", "table": "table-1"}
+        assert mock_get.call_args.kwargs["headers"] == {"X-Test": "1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_native_refresh_client(sync):
+    from agno.client import Wait
+    from agno.run.base import RunStatus
+
+    client = AgentOSClient("https://local.invalid")
+    pending = {"run_id": "r", "knowledge_id": "docs", "status": "PENDING", "created_at": 1}
+    done = dict(pending, status="CANCELLED")
+    calls = []
+
+    def request(method, path, **kwargs):
+        calls.append((method, path))
+        if path == "/knowledge/refresh":
+            assert kwargs["params"] == {"knowledge_id": "docs"}
+            assert kwargs["headers"] == {"Idempotency-Key": "release"}
+            assert kwargs["data"] == {"reason": "deploy", "force": True, "reindex": True}
+            return pending
+        return done if path.endswith("/cancel") or len(calls) > 3 else pending
+
+    client._request = request
+    client._arequest = AsyncMock(side_effect=request)
+
+    async def call(method, *args, **kwargs):
+        if sync:
+            return getattr(client, method + "_sync")(*args, **kwargs)
+        return await getattr(client, method)(*args, **kwargs)
+
+    receipt = await call(
+        "refresh_knowledge", "docs", reason="deploy", force=True, reindex=True, idempotency_key="release"
+    )
+    assert receipt.run_id == "r"
+    assert (await call("get_knowledge_refresh", "r")).status == RunStatus.pending
+    assert (await call("cancel_knowledge_refresh", "r")).status == RunStatus.cancelled
+    assert (await call("wait_for_knowledge_refresh", "r", wait=Wait(timeout=1))).status == RunStatus.cancelled
+    assert calls == [
+        ("POST", "/knowledge/refresh"),
+        ("GET", "/knowledge/refresh/r"),
+        ("POST", "/knowledge/refresh/r/cancel"),
+        ("GET", "/knowledge/refresh/r"),
+    ]
+    with pytest.raises(ValueError, match="different refresh"):
+        await call("get_knowledge_refresh", "wrong")

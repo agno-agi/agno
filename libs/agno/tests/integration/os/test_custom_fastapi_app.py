@@ -302,7 +302,7 @@ def test_authorization_config_extends_default_route_exclusions(test_agent: Agent
         ),
     ).get_app()
 
-    assert sum(middleware.cls is JWTMiddleware for middleware in app.user_middleware) == 1
+    assert sum(issubclass(middleware.cls, JWTMiddleware) for middleware in app.user_middleware) == 1
     client = TestClient(app)
 
     public_response = client.get("/public")
@@ -487,7 +487,7 @@ def test_cors_origin_merging(test_agent: Agent):
     # Mock AgentOS settings with different origins
     with patch("agno.os.app.AgnoAPISettings") as mock_settings_class:
         mock_settings = Mock()
-        mock_settings.docs_enabled = True
+        mock_settings.api_docs_enabled = True
         mock_settings.cors_origin_list = ["https://agno.com", "http://localhost:3000"]
         mock_settings_class.return_value = mock_settings
 

@@ -427,6 +427,19 @@ class TestTailResilience:
         assert await stream.get_run_status("r1") == RunStatus.completed
 
     @pytest.mark.asyncio
+    async def test_reopen_for_an_attempt_declines_once_a_newer_one_began(self, stream):
+        await stream.register_run("r1", RunStatus.running)
+        await stream.begin_attempt("r1", 1)
+        await stream.complete_run("r1", RunStatus.error)
+        # The next attempt starts and fails before the reopen for attempt 1 runs.
+        await stream.begin_attempt("r1", 2)
+        await stream.complete_run("r1", RunStatus.error)
+
+        assert await stream.reopen_run("r1", include_error=True, generation=1) is False
+        assert await stream.get_run_status("r1") == RunStatus.error
+        assert await stream.reopen_run("r1", include_error=True, generation=2) is True
+
+    @pytest.mark.asyncio
     async def test_reopen_marker_invisible_to_replay_and_index(self, stream):
         await stream.register_run("r1", RunStatus.running)
         await stream.add_event("r1", make_event("r1", "a"))

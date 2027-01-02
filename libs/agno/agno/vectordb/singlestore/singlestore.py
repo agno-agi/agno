@@ -24,8 +24,10 @@ from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
     embed_before_replace,
+    exact_owner_search,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 
@@ -188,6 +190,8 @@ class SingleStore(VectorDb):
 
     def _apply_user_scope(self, stmt, user_id: Optional[str]):
         """Scope stmt to this owner's rows plus shared (``user_id IS NULL``) rows. None adds no predicate."""
+        if exact_owner_search.get() and self._require_owner_column(user_id):
+            return stmt.where(self.table.c.user_id == user_id)
         if user_id is None:
             return stmt
         return stmt.where((self.table.c.user_id == user_id) | (self.table.c.user_id.is_(None)))
@@ -208,7 +212,7 @@ class SingleStore(VectorDb):
         Validating if the document exists or not
 
         Args:
-            document (Document): Document to validate
+            content_hash (str): Content hash to look for in the scoped bucket
             user_id (Optional[str]): Scope the check to this owner's rows. None scopes to the
                 shared bucket (user_id IS NULL) alone, matching what _delete_by_content_hash clears.
         """
@@ -248,6 +252,17 @@ class SingleStore(VectorDb):
             result = sess.execute(stmt).first()
             return result is not None
 
+    @staticmethod
+    def _validate_batch_size(batch_size: int) -> None:
+        """Reject a non-positive batch_size before any embedding or writes happen."""
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be a positive integer, got {batch_size}")
+
+    @staticmethod
+    def _batch_documents(documents: List[Document], batch_size: int) -> List[List[Document]]:
+        """Split documents into consecutive batches of at most ``batch_size``."""
+        return [documents[start : start + batch_size] for start in range(0, len(documents), batch_size)]
+
     def insert(
         self,
         content_hash: str,
@@ -265,44 +280,47 @@ class SingleStore(VectorDb):
             batch_size (int): Number of documents to insert in each batch.
             user_id (Optional[str]): Owner for per-user isolation; None means shared.
         """
+        self._validate_batch_size(batch_size)
         self._require_owner_column(user_id)
-        with self.Session.begin() as sess:
-            counter = 0
-            for document in documents:
-                document.embed(embedder=self.embedder)
-                cleaned_content = document.content.replace("\x00", "\ufffd")
-                # Include content_hash in ID to ensure uniqueness across different content hashes
-                base_id = document.id or md5(cleaned_content.encode()).hexdigest()
-                record_id = self._scoped_record_id(base_id, content_hash, user_id)
-                _id = record_id
+        for batch in self._batch_documents(documents, batch_size):
+            # One transaction per batch, so a failure only rolls back its own batch.
+            with self.Session.begin() as sess:
+                counter = 0
+                for document in batch:
+                    document.embed(embedder=self.embedder)
+                    cleaned_content = document.content.replace("\x00", "\ufffd")
+                    # Include content_hash in ID to ensure uniqueness across different content hashes
+                    base_id = document.id or md5(cleaned_content.encode()).hexdigest()
+                    record_id = self._scoped_record_id(base_id, content_hash, user_id)
+                    _id = record_id
 
-                meta_data_json = json.dumps(document.meta_data)
-                usage_json = json.dumps(document.usage)
+                    meta_data_json = json.dumps(document.meta_data)
+                    usage_json = json.dumps(document.usage)
 
-                # Convert embedding list to SingleStore VECTOR format
-                embeddings = f"[{','.join(map(str, document.embedding))}]" if document.embedding else None
+                    # Convert embedding list to SingleStore VECTOR format
+                    embeddings = f"[{','.join(map(str, document.embedding))}]" if document.embedding else None
 
-                record: Dict[str, Any] = dict(
-                    id=_id,
-                    name=document.name,
-                    meta_data=meta_data_json,
-                    content=cleaned_content,
-                    embedding=embeddings,
-                    usage=usage_json,
-                    content_hash=content_hash,
-                    content_id=document.content_id,
-                )
-                # Only name the owner column when the live table has it.
-                if self._user_id_column_exists():
-                    record["user_id"] = user_id
+                    record: Dict[str, Any] = dict(
+                        id=_id,
+                        name=document.name,
+                        meta_data=meta_data_json,
+                        content=cleaned_content,
+                        embedding=embeddings,
+                        usage=usage_json,
+                        content_hash=content_hash,
+                        content_id=document.content_id,
+                    )
+                    # Only name the owner column when the live table has it.
+                    if self._user_id_column_exists():
+                        record["user_id"] = user_id
 
-                stmt = mysql.insert(self.table).values(**record)
-                sess.execute(stmt)
-                counter += 1
-                log_debug(f"Inserted document: {document.name} ({document.meta_data})")
+                    stmt = mysql.insert(self.table).values(**record)
+                    sess.execute(stmt)
+                    counter += 1
+                    log_debug(f"Inserted document: {document.name} ({document.meta_data})")
 
-            sess.commit()
-            log_debug(f"Committed {counter} documents")
+                sess.commit()
+                log_debug(f"Committed batch of {counter} documents")
 
     def upsert_available(self) -> bool:
         """Indicate that upsert functionality is available."""
@@ -316,6 +334,8 @@ class SingleStore(VectorDb):
         batch_size: int = 20,
         user_id: Optional[str] = None,
     ) -> None:
+        # Validate before the delete below so a bad batch_size cannot drop existing chunks.
+        self._validate_batch_size(batch_size)
         # Embed before the delete below: clearing the old chunks first would destroy
         # retrievable content if the embedder then fails.
         embed_before_replace(documents, self.embedder)
@@ -343,53 +363,56 @@ class SingleStore(VectorDb):
             batch_size (int): Number of documents to upsert in each batch.
             user_id (Optional[str]): Owner for per-user isolation; None means shared.
         """
-        with self.Session.begin() as sess:
-            counter = 0
-            for document in documents:
-                document.embed(embedder=self.embedder)
-                cleaned_content = document.content.replace("\x00", "\ufffd")
-                # Include content_hash in ID to ensure uniqueness across different content hashes
-                base_id = document.id or md5(cleaned_content.encode()).hexdigest()
-                record_id = self._scoped_record_id(base_id, content_hash, user_id)
-                _id = record_id
+        self._validate_batch_size(batch_size)
+        for batch in self._batch_documents(documents, batch_size):
+            # One transaction per batch, so a failure only rolls back its own batch.
+            with self.Session.begin() as sess:
+                counter = 0
+                for document in batch:
+                    document.embed(embedder=self.embedder)
+                    cleaned_content = document.content.replace("\x00", "\ufffd")
+                    # Include content_hash in ID to ensure uniqueness across different content hashes
+                    base_id = document.id or md5(cleaned_content.encode()).hexdigest()
+                    record_id = self._scoped_record_id(base_id, content_hash, user_id)
+                    _id = record_id
 
-                meta_data_json = json.dumps(document.meta_data)
-                usage_json = json.dumps(document.usage)
+                    meta_data_json = json.dumps(document.meta_data)
+                    usage_json = json.dumps(document.usage)
 
-                # Convert embedding list to SingleStore VECTOR format
-                embeddings = f"[{','.join(map(str, document.embedding))}]" if document.embedding else None
+                    # Convert embedding list to SingleStore VECTOR format
+                    embeddings = f"[{','.join(map(str, document.embedding))}]" if document.embedding else None
 
-                record: Dict[str, Any] = dict(
-                    id=_id,
-                    name=document.name,
-                    meta_data=meta_data_json,
-                    content=cleaned_content,
-                    embedding=embeddings,
-                    usage=usage_json,
-                    content_hash=content_hash,
-                    content_id=document.content_id,
-                )
-                set_clause: Dict[str, Any] = dict(
-                    name=document.name,
-                    meta_data=meta_data_json,
-                    content=cleaned_content,
-                    embedding=embeddings,
-                    usage=usage_json,
-                    content_hash=content_hash,
-                    content_id=document.content_id,
-                )
-                # Only name the owner column when the live table has it.
-                if self._user_id_column_exists():
-                    record["user_id"] = user_id
-                    set_clause["user_id"] = user_id
+                    record: Dict[str, Any] = dict(
+                        id=_id,
+                        name=document.name,
+                        meta_data=meta_data_json,
+                        content=cleaned_content,
+                        embedding=embeddings,
+                        usage=usage_json,
+                        content_hash=content_hash,
+                        content_id=document.content_id,
+                    )
+                    set_clause: Dict[str, Any] = dict(
+                        name=document.name,
+                        meta_data=meta_data_json,
+                        content=cleaned_content,
+                        embedding=embeddings,
+                        usage=usage_json,
+                        content_hash=content_hash,
+                        content_id=document.content_id,
+                    )
+                    # Only name the owner column when the live table has it.
+                    if self._user_id_column_exists():
+                        record["user_id"] = user_id
+                        set_clause["user_id"] = user_id
 
-                stmt = mysql.insert(self.table).values(**record).on_duplicate_key_update(**set_clause)
-                sess.execute(stmt)
-                counter += 1
-                log_debug(f"Upserted document: {document.name} ({document.meta_data})")
+                    stmt = mysql.insert(self.table).values(**record).on_duplicate_key_update(**set_clause)
+                    sess.execute(stmt)
+                    counter += 1
+                    log_debug(f"Upserted document: {document.name} ({document.meta_data})")
 
-            sess.commit()
-            log_debug(f"Committed {counter} documents")
+                sess.commit()
+                log_debug(f"Committed batch of {counter} documents")
 
     def search(
         self,
@@ -416,6 +439,8 @@ class SingleStore(VectorDb):
             log_warning("Filters are not supported in SingleStore. No filters will be applied.")
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -486,6 +511,7 @@ class SingleStore(VectorDb):
                     name=neighbor.name,
                     meta_data=meta_data_dict,
                     content=neighbor.content,
+                    content_id=neighbor.content_id,
                     embedder=self.embedder,
                     embedding=embedding_list,
                     usage=usage_dict,

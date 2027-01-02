@@ -36,7 +36,7 @@ from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
-from agno.vectordb.base import VectorDb, embed_before_replace
+from agno.vectordb.base import VectorDb, embed_before_replace, exact_owner_search, raise_search_errors
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -153,7 +153,7 @@ class ValkeyDb(VectorDb):
             search_type (SearchType): Type of search to perform.
             distance (Distance): Distance metric for vector comparisons.
             vector_algorithm (str): Vector indexing algorithm ("HNSW" or "FLAT").
-            reranker (Optional[Reranker]): Reranker instance.
+            reranker (Optional[Reranker]): Reranker instance. Deprecated: pass the reranker to Knowledge instead.
             id (Optional[str]): Optional custom ID. If not provided, an id will be generated.
             name (Optional[str]): Optional name for the vector database.
             description (Optional[str]): Optional description for the vector database.
@@ -672,6 +672,9 @@ class ValkeyDb(VectorDb):
         (which store the sentinel owner tag).
         user_id None -> empty string (no scope; admin sees everything).
         """
+        if exact_owner_search.get() and self._require_owner_field(user_id):
+            owner = _escape_tag_value(user_id) if user_id is not None else self.SHARED_OWNER_TAG
+            return f"@{self.USER_ID_FIELD}:{{{owner}}}"
         if user_id is None:
             return ""
         return f"@{self.USER_ID_FIELD}:{{{_escape_tag_value(user_id)}|{self.SHARED_OWNER_TAG}}}"
@@ -735,6 +738,8 @@ class ValkeyDb(VectorDb):
                 )
             return self.vector_search(query, limit, filters=cast(Optional[Dict[str, Any]], filters), user_id=user_id)
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in search: {str(e)}")
             return []
 
@@ -781,6 +786,7 @@ class ValkeyDb(VectorDb):
                     ReturnField("id"),
                     ReturnField("name"),
                     ReturnField("content"),
+                    ReturnField("content_id"),
                 ],
                 limit=FtSearchLimit(0, limit),
             )
@@ -798,6 +804,8 @@ class ValkeyDb(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in vector search: {str(e)}")
             return []
 
@@ -840,6 +848,7 @@ class ValkeyDb(VectorDb):
                     ReturnField("id"),
                     ReturnField("name"),
                     ReturnField("content"),
+                    ReturnField("content_id"),
                 ],
                 limit=FtSearchLimit(0, limit),
             )
@@ -853,6 +862,8 @@ class ValkeyDb(VectorDb):
 
             return documents
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in keyword search: {str(e)}")
             return []
 

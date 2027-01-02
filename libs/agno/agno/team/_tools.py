@@ -33,6 +33,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools import Toolkit
+from agno.tools._mocks import check_tools
 from agno.tools.function import Function, entrypoint_accepts_media
 from agno.tools.toolkit import (
     ToolkitKey,
@@ -74,6 +75,7 @@ async def _aget_learning_tools(
     team: "Team",
     user_id: Optional[str] = None,
     session: Optional[TeamSession] = None,
+    run_response: Optional[TeamRunOutput] = None,
 ) -> List[Callable]:
     """Async helper to fetch learning tools for Team runs."""
     if team._learning is None:
@@ -82,6 +84,7 @@ async def _aget_learning_tools(
         user_id=user_id,
         session_id=session.session_id if session else None,
         team_id=team.id,
+        run_metrics=run_response.metrics if run_response else None,
     )
 
 
@@ -141,6 +144,7 @@ def _determine_tools_for_model(
         _get_delegate_task_function,
         _get_update_user_memory_function,
         _read_past_session_function,
+        _search_chat_history_function,
         _search_past_sessions_function,
         _update_session_state_tool,
         create_add_to_knowledge_tool,
@@ -190,9 +194,13 @@ def _determine_tools_for_model(
 
     if team.read_chat_history:
         _tools.append(_get_chat_history_function(team, session=session, async_mode=async_mode))
+    if team.search_chat_history:
+        _tools.append(_search_chat_history_function(team, session=session, async_mode=async_mode))
 
     if team.memory_manager is not None and team.enable_agentic_memory:
-        _tools.append(_get_update_user_memory_function(team, user_id=user_id, async_mode=async_mode))
+        _tools.append(
+            _get_update_user_memory_function(team, user_id=user_id, run_response=run_response, async_mode=async_mode)
+        )
 
     # Add learning machine tools
     # In async mode, caller should pre-fetch with await team._learning.aget_tools() and pass learning_tools
@@ -204,6 +212,7 @@ def _determine_tools_for_model(
                 user_id=user_id,
                 session_id=session.session_id if session else None,
                 team_id=team.id,
+                run_metrics=run_response.metrics,
             )
             _tools.extend(_learning_tools)
 
@@ -216,6 +225,11 @@ def _determine_tools_for_model(
 
         _tools.append(get_read_result_function(team, run_context=run_context, async_mode=async_mode))
         _tools.append(get_search_result_function(team, run_context=run_context, async_mode=async_mode))
+
+    # Read-only search over the history this session compacted away
+    from agno.team import _compaction
+
+    _tools.extend(_compaction.search_tools(team, session, run_response))
 
     if team.search_past_sessions:
         _tools.append(
@@ -405,6 +419,8 @@ def _determine_tools_for_model(
                     continue
                 _function_names.append(name)
                 _func = _func._per_run_copy()
+                if isinstance(tool.name, str) and tool.name:
+                    _func.owning_toolkit = tool.recorded_name
 
                 _func._team = team
                 # Respect the function's explicit strict setting if set
@@ -438,6 +454,10 @@ def _determine_tools_for_model(
                 continue
             _function_names.append(tool.name)
             tool = tool._per_run_copy()
+            # The saved toolkit name can be stale (renamed, or an MCP default name
+            # holding the old command's arguments): record the live toolkit's name,
+            # and no name when no live toolkit runs the function
+            tool.owning_toolkit = tool.bound_toolkit.recorded_name if isinstance(tool.bound_toolkit, Toolkit) else None
             tool._team = team
             # Respect the function's explicit strict setting if set
             effective_strict = strict if tool.strict is None else tool.strict
@@ -485,6 +505,10 @@ def _determine_tools_for_model(
             except Exception as e:
                 log_warning(f"Could not add tool {tool}: {str(e)}")
 
+    check_tools(_functions)
+
+    if _functions or team.context is not None:
+        run_context._bind_references(run_response)
     if _functions:
         # Check if any functions need media before collecting
         needs_media = any(
@@ -518,6 +542,7 @@ def get_member_information(team: "Team", run_context: Optional["RunContext"] = N
 def _get_history_for_member_agent(
     team: "Team", session: TeamSession, member_agent: Union[Agent, "Team"]
 ) -> List[Message]:
+    from agno.compaction import _conversation
     from agno.team.team import Team
 
     log_debug(f"Adding messages from history for {member_agent.name}")
@@ -528,15 +553,24 @@ def _get_history_for_member_agent(
     if not member_agent_id and not member_team_id:
         return []
 
+    # A member with compaction of its own is given its fold's summary and the turns kept after it
+    from agno.team import _compaction
+
+    compacted = _compaction.member_history(team, session, member_agent)
+    if compacted is not None:
+        return compacted
+
     # Only skip messages from history when system_message_role is NOT a standard conversation role.
     # Standard conversation roles ("user", "assistant", "tool") should never be filtered
     # to preserve conversation continuity.
-    skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
+    # The member's runs hold the member's own system message, so its role is the one skipped
+    member_role = member_agent.system_message_role
+    skip_role = member_role if member_role not in ["user", "assistant", "tool"] else None
 
     history = session.get_messages(
         last_n_runs=member_agent.num_history_runs or team.num_history_runs,
         limit=member_agent.num_history_messages,
-        skip_roles=[skip_role] if skip_role else None,
+        skip_roles=_conversation.history_skip_roles(skip_role),
         member_ids=[member_agent_id] if member_agent_id else None,
         team_id=member_team_id,
     )

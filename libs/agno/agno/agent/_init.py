@@ -2,26 +2,34 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from os import getenv
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Dict,
+    List,
     Literal,
     Optional,
     Sequence,
+    Tuple,
     Union,
     cast,
 )
 
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
+    from agno.fs import FileSystem
 
+from agno.agent.followup import FollowupConfig
+from agno.compaction._setup import set_compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb
 from agno.memory import MemoryManager
-from agno.models.utils import get_model
+from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
+from agno.models.utils import get_agent_model, get_model
 from agno.session import SessionSummaryManager
 from agno.tools import Toolkit
 from agno.tools.function import Function
@@ -81,6 +89,13 @@ def set_checkpoint(agent: Agent) -> None:
         )
 
 
+def chat_model(agent: Agent) -> Model:
+    """The agent's model on paths that generate text; a decision model never reaches them."""
+    if isinstance(agent.model, DecisionModel):
+        raise ValueError(f"{type(agent.model).__name__} is a decision model and cannot generate text")
+    return cast(Model, agent.model)
+
+
 def set_default_model(agent: Agent) -> None:
     # Use the default Model (OpenAIResponses) if no model is provided
     if agent.model is None:
@@ -101,10 +116,10 @@ def set_memory_manager(agent: Agent) -> None:
         log_warning("Database not provided. Memories will not be stored.")
 
     if agent.memory_manager is None:
-        agent.memory_manager = MemoryManager(model=agent.model, db=agent.db)
+        agent.memory_manager = MemoryManager(model=chat_model(agent), db=agent.db)
     else:
         if agent.memory_manager.model is None:
-            agent.memory_manager.model = agent.model
+            agent.memory_manager.model = chat_model(agent)
         if agent.memory_manager.db is None:
             agent.memory_manager.db = agent.db
 
@@ -142,7 +157,7 @@ def set_learning_machine(agent: Agent) -> None:
     # Handle learning=True: create default LearningMachine
     # Enables user_profile (structured fields) and user_memory (unstructured observations)
     if agent.learning is True:
-        agent._learning = LearningMachine(db=agent.db, model=agent.model, user_profile=True, user_memory=True)
+        agent._learning = LearningMachine(db=agent.db, model=chat_model(agent), user_profile=True, user_memory=True)
         return
 
     # Handle learning=LearningMachine(...): inject dependencies
@@ -150,7 +165,7 @@ def set_learning_machine(agent: Agent) -> None:
         if agent.learning.db is None:
             agent.learning.db = agent.db
         if agent.learning.model is None:
-            agent.learning.model = agent.model
+            agent.learning.model = chat_model(agent)
         if (
             agent.learning.learned_knowledge
             and agent.learning.knowledge is None
@@ -166,11 +181,11 @@ def set_learning_machine(agent: Agent) -> None:
 
 def set_session_summary_manager(agent: Agent) -> None:
     if agent.enable_session_summaries and agent.session_summary_manager is None:
-        agent.session_summary_manager = SessionSummaryManager(model=agent.model)
+        agent.session_summary_manager = SessionSummaryManager(model=chat_model(agent))
 
     if agent.session_summary_manager is not None:
         if agent.session_summary_manager.model is None:
-            agent.session_summary_manager.model = agent.model
+            agent.session_summary_manager.model = chat_model(agent)
 
     if agent.add_session_summary_to_context is None:
         agent.add_session_summary_to_context = (
@@ -181,11 +196,11 @@ def set_session_summary_manager(agent: Agent) -> None:
 def set_compression_manager(agent: Agent) -> None:
     if agent.compress_tool_results and agent.compression_manager is None:
         agent.compression_manager = CompressionManager(
-            model=agent.model,
+            model=chat_model(agent),
         )
 
     if agent.compression_manager is not None and agent.compression_manager.model is None:
-        agent.compression_manager.model = agent.model
+        agent.compression_manager.model = chat_model(agent)
 
     # Check compression flag on the compression manager
     if agent.compression_manager is not None and agent.compression_manager.compress_tool_results:
@@ -231,6 +246,112 @@ def set_result_store(agent: Agent) -> None:
     agent._result_store_setting = agent.offload_tool_results
 
 
+def set_filesystem(agent: Agent) -> None:
+    """Resolve the filesystem shorthand or attach an explicitly provided instance."""
+    if (
+        agent.filesystem is None
+        or agent.filesystem is False
+        or (isinstance(agent.filesystem, list) and not agent.filesystem)
+    ):
+        agent._filesystem = None
+        return
+    if agent._filesystem is not None:
+        return
+
+    from agno.fs import FileSystem
+    from agno.fs.toolkit import FileSystemTools
+
+    stores: List[Any] = list(agent.filesystem) if isinstance(agent.filesystem, list) else [agent.filesystem]
+    if any(isinstance(store, FileSystemTools) for store in stores):
+        # Access is configured on the FileSystem itself; a toolkit here is the old spelling.
+        raise TypeError(
+            "filesystem takes FileSystem instances, not toolkits. Set the tool options on the "
+            "FileSystem instead, e.g. FileSystem(db, namespace=..., read_only=True)."
+        )
+
+    if _manual_filesystem_tools(agent):
+        # Every FileSystemTools registers the same tool names, and the resolver keeps
+        # only the first registration per name, so a second toolkit would be dropped.
+        raise ValueError(
+            "filesystem manages its own FileSystemTools. Remove the manually configured "
+            "FileSystemTools or disable the filesystem setting."
+        )
+
+    if isinstance(agent.filesystem, list):
+        if any(not isinstance(store, FileSystem) for store in agent.filesystem):
+            raise TypeError("filesystem lists must contain only FileSystem instances")
+        agent._filesystem = agent.filesystem[0]
+    elif isinstance(agent.filesystem, FileSystem):
+        agent._filesystem = agent.filesystem
+    elif agent.filesystem is True:
+        if agent.db is None:
+            raise ValueError("filesystem=True requires a database on the agent or AgentOS")
+        if isinstance(agent.db, AsyncBaseDb):
+            raise ValueError("filesystem=True currently requires a synchronous database")
+        if not agent.id:
+            raise ValueError("filesystem=True requires the agent to have a stable id")
+        # One namespace per agent; each run acts in its user's partition of it.
+        agent._filesystem = FileSystem(agent.db, namespace="{agent_id}").resolve(agent_id=agent.id)
+        log_debug(f"Filesystem enabled: files are stored in namespace {agent._filesystem.namespace!r}")
+    else:
+        raise TypeError("filesystem must be a bool, a FileSystem, or a list of FileSystem instances")
+
+
+def apply_filesystem_user_isolation(agent: Agent, enabled: bool) -> None:
+    """Set ``user_scoped`` from the AgentOS ``user_isolation`` setting on stores that left it unset.
+
+    Isolation on the OS then partitions every agent filesystem by the run's user;
+    off, the stores stay shared. A store that chose ``user_scoped`` itself keeps
+    its choice. The stores are resolved to apply it, and a store that cannot be
+    built is reported here and left for the run to fail on.
+    """
+    try:
+        filesystems = get_filesystems(agent)
+    except Exception as e:
+        log_warning(f"Agent {agent.id or agent.name!r}: filesystem could not be resolved ({e})")
+        return
+    for filesystem, _ in filesystems:
+        if filesystem.user_scoped is None:
+            filesystem.user_scoped = bool(enabled)
+
+
+def _manual_filesystem_tools(agent: Agent) -> List[Any]:
+    """FileSystemTools the developer attached through ``tools=[...]``."""
+    if not isinstance(agent.tools, list):
+        return []
+
+    from agno.fs.toolkit import FileSystemTools
+
+    return [tool for tool in agent.tools if isinstance(tool, FileSystemTools)]
+
+
+def has_filesystem(agent: Agent) -> bool:
+    """Whether the agent holds any filesystem, through the setting or its tools. Never builds one."""
+    return bool(agent.filesystem) or bool(_manual_filesystem_tools(agent))
+
+
+def get_filesystems(agent: Agent) -> List[Tuple["FileSystem", bool]]:
+    """Every filesystem this agent holds, as ``(filesystem, read_only)`` pairs.
+
+    Covers the ``filesystem`` setting and any FileSystemTools attached through
+    ``tools=[...]``, so an agent that only reads another agent's namespace is
+    still discoverable. The setting comes first. Namespace templates are left
+    unresolved for the caller to bind. ``read_only`` follows the tools the agent
+    actually gets: a store narrowed to read tools by ``include_tools`` or
+    ``exclude_tools`` counts as read-only too.
+    """
+    filesystems: List[Tuple["FileSystem", bool]] = []
+    managed = agent.filesystem_instance
+    if isinstance(agent.filesystem, list):
+        for store in agent.filesystem:
+            filesystems.append((store, not store.tools().can_write))
+    elif managed is not None:
+        filesystems.append((managed, not managed.tools().can_write))
+    for toolkit in _manual_filesystem_tools(agent):
+        filesystems.append((toolkit.fs, not toolkit.can_write))
+    return filesystems
+
+
 def _initialize_session_state(
     session_state: Dict[str, Any],
     user_id: Optional[str] = None,
@@ -261,8 +382,8 @@ def get_models(agent: Agent) -> None:
     from agno.metrics import ModelType
 
     if agent.model is not None:
-        agent.model = get_model(agent.model)
-        if agent.model is not None:
+        agent.model = get_agent_model(agent.model)
+        if isinstance(agent.model, Model):
             agent.model.model_type = ModelType.MODEL
     if agent.reasoning_model is not None:
         agent.reasoning_model = get_model(agent.reasoning_model)
@@ -277,11 +398,30 @@ def get_models(agent: Agent) -> None:
         if agent.output_model is not None:
             agent.output_model.model_type = ModelType.OUTPUT_MODEL
 
+    if isinstance(agent.model, DecisionModel):
+        from agno.agent._decision import validate_decision_agent
+
+        validate_decision_agent(agent, agent.output_schema, require_schema=False)
+
+    # Follow-up slots resolve strings like the siblings but keep the instance's
+    # model_type: follow-up metrics are attributed explicitly at the call site, and
+    # the same instance may also serve as the main model.
+    if agent.followup_model is not None:
+        agent.followup_model = get_model(agent.followup_model)
+    if isinstance(agent.followups, FollowupConfig) and isinstance(agent.followups.model, str):
+        # Resolve on a copy: one config object may be shared across components.
+        agent.followups = replace(agent.followups, model=get_model(agent.followups.model))
+
     if agent.fallback_config is not None:
         agent.fallback_config.resolve_models()
 
     if agent.compression_manager is not None and agent.compression_manager.model is None:
-        agent.compression_manager.model = agent.model
+        agent.compression_manager.model = chat_model(agent)
+
+    from agno.compaction.compaction import Compaction as _Compaction
+
+    if isinstance(agent.compaction, _Compaction) and agent.compaction.model is None and isinstance(agent.model, Model):
+        agent.compaction.model = agent.model
 
 
 def initialize_agent(agent: Agent, debug_mode: Optional[bool] = None) -> None:
@@ -290,12 +430,16 @@ def initialize_agent(agent: Agent, debug_mode: Optional[bool] = None) -> None:
     set_id(agent)
     set_telemetry(agent)
     set_checkpoint(agent)
+    if agent.filesystem or agent._filesystem is not None:
+        set_filesystem(agent)
     if agent.update_memory_on_run or agent.enable_agentic_memory or agent.memory_manager is not None:
         set_memory_manager(agent)
     if agent.enable_session_summaries or agent.session_summary_manager is not None:
         set_session_summary_manager(agent)
     if agent.compress_tool_results or agent.compression_manager is not None:
         set_compression_manager(agent)
+    if agent.compaction is not None:
+        set_compaction(agent)
     # Resolved when a setting is present or when a store exists.
     if agent.offload_tool_results or agent._result_store is not None:
         set_result_store(agent)

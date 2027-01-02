@@ -29,8 +29,66 @@ Paths may omit the .md extension: `cat /concepts/agents` works.\
 """
 
 
+class _CommandCorpus(Mapping[str, str]):
+    def __init__(self, files: Mapping[str, str]):
+        self.files = files
+        self.sources: dict[str, tuple[int, str]] = {}
+        self.summary_chars = 0
+        self.max_output = getattr(getattr(files, "filesystem", None), "max_output_chars", MAX_OUTPUT)
+        self.status = {"errors": [], "partial": False, "truncated": False, "continuation": None, "stop_reason": None}
+
+    def mark(self, path: str, required: int) -> None:
+        """Minimum characters needed to see this page, excluding any search summary."""
+        if required > self.max_output or path in self.sources:
+            return
+        lookup = getattr(self.files, "_revision_for", None)
+        revision = lookup(path) if lookup else None
+        if revision:
+            self.sources[path] = (required, revision)
+
+    def __getitem__(self, key):
+        return self.files[key]
+
+    def __iter__(self):
+        return iter(self.files)
+
+    def __len__(self):
+        return len(self.files)
+
+    def __bool__(self):
+        return bool(self.files)
+
+    def __contains__(self, key):
+        return key in self.files
+
+    def __getattr__(self, name):
+        return getattr(self.files, name)
+
+
+def _error(files, code="invalid_command"):
+    files.status["errors"].append(code)
+
+
+def _file_error(files, exc):
+    _error(files, exc.code)
+    _partial(files, "file_error")
+    files.status.setdefault("first_file_error", str(exc))
+
+
+def _partial(files, reason):
+    files.status.update(partial=True, stop_reason=reason)
+    if reason == "output_limit":
+        files.status["truncated"] = True
+
+
 class CommandError(Exception):
     """User-facing command error; its message is returned as the tool output."""
+
+    def __init__(self, message: str, code: str = "invalid_command", missing: str | None = None):
+        super().__init__(message)
+        self.code = code
+        # The path the command resolved and could not find, when it reported one.
+        self.missing = missing
 
 
 class _PageRead(str):
@@ -82,7 +140,7 @@ def _resolve_file(path: str, files: Mapping[str, str]) -> str:
     for candidate in _file_candidates(clean, index=True):
         if candidate in files:
             return candidate
-    raise CommandError(f"{path}: no such file. Use ls/tree to explore, or rg to search.")
+    raise CommandError(f"{path}: no such file. Use ls/tree to explore, or rg to search.", "page_not_found")
 
 
 def _files_under(directory: str, files: Mapping[str, str]) -> list[str]:
@@ -176,7 +234,7 @@ def _cmd_ls(args: list[str], files: Mapping[str, str]) -> str:
             if _has_file(candidate, files) and candidate not in lines:
                 lines.append(candidate)
         if not lines:
-            raise CommandError(f"{target}: no such file or directory")
+            raise CommandError(f"{target}: no such file or directory", "page_not_found", _norm(target))
         header = f"{clean}:\n" if len(targets) > 1 else ""
         blocks.append(header + "\n".join(lines))
     return "\n\n".join(blocks)
@@ -191,7 +249,7 @@ def _cmd_tree(args: list[str], files: Mapping[str, str]) -> str:
         for candidate in _file_candidates(root):
             if _has_file(candidate, files):
                 return candidate
-        raise CommandError(f"{root}: no such directory")
+        raise CommandError(f"{root}: no such directory", "page_not_found", _norm(root))
     lines = [root]
     seen_dirs = set()
     canonical_root = _canonical(root, files)
@@ -230,7 +288,7 @@ def _cmd_find(args: list[str], files: Mapping[str, str]) -> str:
         i += 1
     candidates = _files_under(root, files)
     if not candidates:
-        raise CommandError(f"find: {root}: no such directory")
+        raise CommandError(f"find: {root}: no such directory", "page_not_found", _norm(root))
     if pattern is None:
         return "\n".join(candidates)
     matches = [
@@ -244,39 +302,46 @@ def _cmd_find(args: list[str], files: Mapping[str, str]) -> str:
     return "\n".join(matches) if matches else f"find: no files matching {pattern!r} under {_norm(root)}"
 
 
-def _read_files(paths: list[str], files: Mapping[str, str], render: Callable[[str, str], tuple[str, int]]) -> str:
+def _read_files(paths: list[str], files: _CommandCorpus, render: Callable[[str, str], tuple[str, int]]) -> str:
     """Apply `render` per file; its integer is the first rendered source line (one-based)."""
     parts = []
+    offset = 0
     single_page: tuple[str, int] | None = None
     for p in paths:
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
+            _file_error(files, exc)
             parts.append(str(exc))
+            offset += len(parts[-1]) + 2
             continue
         rendered, first_source_line = render(resolved, files[resolved])
-        parts.append(f"==> {resolved} <==\n" + rendered)
+        header = f"==> {resolved} <==\n"
+        if rendered:
+            files.mark(resolved, offset + len(header) + 1)
+        parts.append(header + rendered)
+        offset += len(parts[-1]) + 2
         if len(paths) == 1:
             single_page = resolved, first_source_line
     output = "\n\n".join(parts)
     return _PageRead(output, *single_page) if single_page is not None else output
 
 
-def _cmd_cat(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_cat(args: list[str], files: _CommandCorpus) -> str:
     paths = _strip_flags(args, {"n", "s", "b"})
     if not paths:
         raise CommandError("usage: cat <file> ...")
     return _read_files(paths, files, lambda _p, content: (content, 1))
 
 
-def _cmd_head(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_head(args: list[str], files: _CommandCorpus) -> str:
     n, paths = _int_flag(args, "-n", default=10)
     if not paths:
         raise CommandError("usage: head [-n N] <file> ...")
     return _read_files(paths, files, lambda _p, content: ("\n".join(content.splitlines()[:n]), 1))
 
 
-def _cmd_tail(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_tail(args: list[str], files: _CommandCorpus) -> str:
     # `tail -n +N` (or -n+N) means "from line N to the end", as in GNU tail.
     from_start = any(
         (arg == "-n" and i + 1 < len(args) and args[i + 1].startswith("+")) or arg.startswith("-n+")
@@ -297,7 +362,7 @@ def _cmd_tail(args: list[str], files: Mapping[str, str]) -> str:
     return _read_files(paths, files, render)
 
 
-def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_wc(args: list[str], files: _CommandCorpus) -> str:
     flags = {a for a in args if a.startswith("-")}
     paths = [a for a in args if not a.startswith("-")]
     unknown = {f for f in flags if f not in ("-l", "-w", "-c", "-m")}
@@ -306,11 +371,14 @@ def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
     if not paths:
         raise CommandError("usage: wc [-l] <file> ...")
     lines = []
+    offset = 0
     for p in paths:
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
+            _file_error(files, exc)
             lines.append(str(exc))
+            offset += len(lines[-1]) + 1
             continue
         content = files[resolved]
         counts = {"-l": len(content.splitlines()), "-w": len(content.split()), "-c": len(content)}
@@ -318,6 +386,8 @@ def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
             counts.values()
         )
         lines.append(" ".join(f"{c:>7}" for c in shown) + f" {resolved}")
+        files.mark(resolved, offset + len(lines[-1]))
+        offset += len(lines[-1]) + 1
     return "\n".join(lines)
 
 
@@ -348,13 +418,13 @@ def _rg_targets(roots: list[str], files: Mapping[str, str]) -> list[str]:
             targets.extend(under)
             found = True
         if not found:
-            raise CommandError(f"rg: {root}: no such file or directory")
+            raise CommandError(f"rg: {root}: no such file or directory", "page_not_found", _norm(root))
     if not targets:
         raise CommandError(f"rg: no files under {', '.join(roots)}")
     return targets
 
 
-def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_rg(args: list[str], files: _CommandCorpus) -> str:
     limits = getattr(files, "filesystem", None)
     max_output = getattr(limits, "max_output_chars", MAX_OUTPUT)
     max_pattern = getattr(limits, "max_pattern_chars", MAX_PATTERN_CHARS)
@@ -433,8 +503,9 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
     from agno.knowledge.page.filesystem import PageCorpus
 
     literal_pattern = "F" in flags or not regex.search(r"[.^$*+?{}\[\]\\|()]", positional[0])
+    page_corpus = files.files
     if (
-        isinstance(files, PageCorpus)
+        isinstance(page_corpus, PageCorpus)
         and literal_pattern
         and "w" not in flags
         and not before
@@ -450,11 +521,11 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
             prefix = None
         else:
             exact = next((candidate for candidate in _file_candidates(clean) if candidate in files), None)
-            prefix = clean + "/" if files.has_directory(clean + "/") else None
+            prefix = clean + "/" if page_corpus.has_directory(clean + "/") else None
             if prefix is None and exact is None:
-                raise CommandError(f"rg: {roots[0]}: no such file or directory")
+                raise CommandError(f"rg: {roots[0]}: no such file or directory", "page_not_found", _norm(roots[0]))
         if prefix is not None:
-            result = files.grep(positional[0], prefix=prefix, ignore_case="i" in flags)
+            result = page_corpus.grep(positional[0], prefix=prefix, ignore_case="i" in flags)
             matches = [(m.path, m.line_number, m.text) for m in result.matches if m.path.startswith(prefix)]
             complete, stop_reason = result.complete, result.stop_reason
             if exact is not None:
@@ -479,18 +550,27 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
             count = len({path for path, _, _ in matches})
             summary = f"[{len(matches)} matching lines in {count} files]"
             if not complete:
+                _partial(files, stop_reason)
                 summary = (
                     f"[stopped at {stop_reason}: {len(matches)} matching lines "
                     f"in {count} files so far; narrow the path]"
                 )
+            paths = [path for path, _, _ in matches]
             if "l" in flags:
-                entries = list(dict.fromkeys(path for path, _, _ in matches))
+                paths = entries = list(dict.fromkeys(paths))
             elif "c" in flags:
                 from collections import Counter
 
-                entries = [f"{path}:{count}" for path, count in Counter(path for path, _, _ in matches).items()]
+                counts = Counter(paths)
+                paths = list(counts)
+                entries = [f"{path}:{count}" for path, count in counts.items()]
             else:
                 entries = [f"{path}:{number}:{text}" for path, number, text in matches]
+            files.summary_chars = len(summary) + 1
+            offset = 0
+            for path, entry in zip(paths, entries):
+                files.mark(path, offset + len(path))
+                offset += len(entry) + 1
             return "\n".join([summary, *entries])
 
     targets = _rg_targets(roots, files)
@@ -545,6 +625,8 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
                         entries.append(f"{path}{sep}{j + 1}{sep}{lines[j]}")
             if before or after:
                 entries.append("--")
+        if entries and entries[0] != "--":
+            files.mark(path, out_chars + len(path))
         out.extend(entries)
         out_chars += sum(len(entry) + 1 for entry in entries)
         if truncated_by_time:
@@ -554,19 +636,22 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
     # The summary goes first so the output cap can never cut it off.
     summary = f"[{total_hits} matching lines in {matched_files} files]"
     if truncated_by_time:
+        _partial(files, "deadline")
         summary = (
             f"[stopped after {command_budget:.0f}s: {total_hits} matching lines in "
             f"{matched_files} files so far; narrow the path]"
         )
     elif truncated_by_size:
+        _partial(files, "output_limit")
         summary = (
             f"[stopped at the output cap: {total_hits} matching lines in {matched_files} files so far; "
             "narrow the path or use rg -l]"
         )
+    files.summary_chars = len(summary) + 1
     return "\n".join([summary, *out])
 
 
-_COMMANDS: dict[str, Callable[[list[str], Mapping[str, str]], str]] = {
+_COMMANDS: dict[str, Callable[[list[str], _CommandCorpus], str]] = {
     "ls": _cmd_ls,
     "tree": _cmd_tree,
     "find": _cmd_find,
@@ -579,45 +664,146 @@ _COMMANDS: dict[str, Callable[[list[str], Mapping[str, str]], str]] = {
 }
 
 
-def _execute_command(command: str, files: Mapping[str, str]) -> str:
+EMPTY_INDEX = "The page index is empty."
+
+
+class _RootOnlyCorpus(Mapping[str, str]):
+    """A corpus whose root holds pages that no operand can name.
+
+    Every lookup of a specific path misses, so replaying a command here fails on
+    exactly the operands that name something other than the root. Path validation
+    is delegated to the real corpus so an invalid path keeps its own error.
+    """
+
+    #: Unreachable by design: _norm strips trailing slashes, so no operand can
+    #: normalize to a non-root path that ends in one.
+    HIDDEN = "/page/"
+
+    def __init__(self, source: Mapping[str, str]):
+        normalize = getattr(source, "canonical_prefix", None)
+        if callable(normalize):
+            self.canonical_prefix = normalize
+
+    def __getitem__(self, key: str) -> str:
+        if key == self.HIDDEN:
+            return ""
+        raise KeyError(key)
+
+    def __iter__(self):
+        return iter((self.HIDDEN,))
+
+    def __len__(self) -> int:
+        return 1
+
+    def paths_under(self, prefix: str) -> list[str]:
+        return [self.HIDDEN] if prefix == "/" else []
+
+    def _metadata_contains(self, path: str) -> bool:
+        return path == self.HIDDEN
+
+
+def _replay_on_root(command: str, exc: "CommandError", files: Mapping[str, str]) -> tuple[tuple[str, ...], str] | None:
+    """What this command reports when only the corpus root holds pages.
+
+    The handler stops at the first path it cannot resolve, so on an empty index a
+    later operand never gets its say and a leading root masks it. Replaying against
+    a root-only corpus judges every operand, so an empty index reports the codes and
+    text the same command would once pages exist. None when the root was not the
+    blocker.
+    """
+    if exc.missing != "/":
+        return None
+    probe = _CommandCorpus(_RootOnlyCorpus(files))
+    output = _execute_command(command, probe)
+    errors: list[str] = probe.status["errors"]  # type: ignore[assignment]
+    return tuple(errors), output
+
+
+def _execute_command(command: str, files: _CommandCorpus) -> str:
     """Parse and execute one emulated command against the corpus. Never raises."""
-    if not files:
-        return "The page index is empty."
     try:
         argv = shlex.split(command or "")
     except ValueError as exc:
+        _error(files)
         return f"parse error: {exc}\n\n{USAGE}"
     if not argv:
         return USAGE
     if any(token in ("|", ">", ">>", "&&", ";", "<") for token in argv):
+        _error(files)
         return f"pipes and command chaining are not supported; run one command per call.\n\n{USAGE}"
     handler = _COMMANDS.get(argv[0])
     if handler is None:
+        _error(files)
         return f"unsupported command: {argv[0]!r}\n\n{USAGE}"
+    # One cheap existence probe, as before. The handler decides what is valid; an
+    # empty index only rewrites the presentation of a command that ran cleanly, so a
+    # real failure keeps its typed status instead of reading as success.
+    empty = not files
     try:
         output = handler(argv[1:], files)
     except CommandError as exc:
+        files.sources.clear()
+        # An empty index has no paths at all, so browsing one reports that instead of
+        # a missing directory. Named paths and invalid usage keep their own error.
+        replayed = _replay_on_root(command, exc, files) if empty else None
+        if replayed is not None:
+            codes, text = replayed
+            if not codes:
+                files.status["empty_index"] = True
+                return EMPTY_INDEX
+            # Report the operand the command would fail on once pages exist, not the
+            # root it happened to stop at first. MCP surfaces this text verbatim.
+            for code in codes:
+                _error(files, code)
+            return text
+        _error(files, exc.code)
         return str(exc)
     except (ValueError, RecursionError, OverflowError, MemoryError, TimeoutError) as exc:
+        files.sources.clear()
+        _error(files, "command_failed")
         return f"{argv[0]}: could not run this command ({exc.__class__.__name__}: {exc})\n\n{USAGE}"
-    return output if output else "(no output)"
+    if empty and not files.status["errors"]:
+        files.status["empty_index"] = True
+    return output if output else EMPTY_INDEX if empty else "(no output)"
 
 
-def run_command(command: str, files: Mapping[str, str]) -> str:
-    """Apply the same output bound to successful commands and readable errors."""
+def run_command_result(command: str, files: Mapping[str, str]):
+    """Retain execution status alongside the existing command presentation."""
+    from agno.knowledge.page.types import PageCommandResult
+
+    files = _CommandCorpus(files)
     output = _execute_command(command, files)
-    max_output = getattr(getattr(files, "filesystem", None), "max_output_chars", MAX_OUTPUT)
+    max_output = files.max_output
+    visible = len(output)
     if len(output) > max_output:
+        files.status["truncated"] = True
         # Cut on a line boundary and say where it stopped. Only a single resolved page read
         # carries enough information to give an exact source-file continuation command.
         page_read = output if isinstance(output, _PageRead) else None
         body = output.rstrip("\n")
         kept = body[:max_output].rsplit("\n", 1)[0]
+        visible = len(kept)
         shown, total = kept.count("\n") + 1, body.count("\n") + 1
         advice = "narrow the path or use rg -l"
         if page_read is not None:
             # `shown` includes the `==> path <==` header, hence `shown - 1` source lines.
             next_source_line = page_read.first_source_line + shown - 1
-            advice += f", or continue with tail -n +{next_source_line} {shlex.quote(page_read.path)}"
+            files.status["continuation"] = f"tail -n +{next_source_line} {shlex.quote(page_read.path)}"
+            advice += f", or continue with {files.status['continuation']}"
         output = f"{kept}\n... [output truncated: {shown} of {total} lines shown — {advice}]"
-    return str(output) if output else "(no output)"
+    first_file_error = files.status.pop("first_file_error", None)
+    result = PageCommandResult(
+        text=str(output) if output else "(no output)", is_error=bool(files.status["errors"]), **files.status
+    )
+    result._sources = {
+        path: (required + files.summary_chars, revision)
+        for path, (required, revision) in files.sources.items()
+        if required + files.summary_chars <= visible
+    }
+    result._first_file_error = first_file_error  # type: ignore[assignment]
+    return result
+
+
+def run_command(command: str, files: Mapping[str, str]) -> str:
+    """Apply the same output bound to successful commands and readable errors."""
+    return run_command_result(command, files).text

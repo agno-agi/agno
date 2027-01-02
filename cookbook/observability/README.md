@@ -24,6 +24,7 @@ Observability examples for tracing and monitoring Agno agents, teams, and workfl
 - `the_context_company.py`
 - `trace_to_database.py`
 - `traceloop_op.py`
+- `viewchat_via_openinference.py`
 - `weave_op.py`
 
 ## Subdirectories

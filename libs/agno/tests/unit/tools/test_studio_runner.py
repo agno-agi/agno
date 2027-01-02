@@ -1422,6 +1422,50 @@ class TestDispatchDepthCap:
 
 
 class TestDiscovery:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.parametrize("description", [None, "", "   ", "Stored description."])
+    async def test_description_fallback_does_not_change_stored_components(self, registry, db, use_async, description):
+        from agno.agent import Agent
+
+        studio = StudioTools(registry=registry, db=db)
+        studio.create_agent(name="Radar", instructions="i", model_id="gpt-5.4", description=description)
+        original = _loads(StudioRunnerTools(db=db).list_agents())["agents"][0]
+        agent = Agent(id="code", description=description)
+        runner = StudioRunnerTools(
+            db=db,
+            include_agents=[agent],
+            description_fallback={"radar": "Manifest description.", "code": "Manifest description."}.get,
+        )
+        listing = await runner.alist_agents() if use_async else runner.list_agents()
+        rows = {row["id"]: row for row in _loads(listing)["agents"]}
+        expected = (description or "").strip() or "Manifest description."
+        assert rows["code"]["description"] == rows["radar"]["description"] == expected
+        assert rows["radar"]["status"] == "draft"
+        assert agent.description == description
+        # A standalone runner still sees the original persisted metadata.
+        assert _loads(StudioRunnerTools(db=db).list_agents())["agents"][0] == original
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.parametrize("with_db", [False, True])
+    async def test_failing_description_fallback_keeps_the_listing(self, registry, db, use_async, with_db):
+        from agno.agent import Agent
+
+        def fallback(component_id: str) -> str:
+            raise RuntimeError("manifest unavailable")
+
+        if with_db:
+            StudioTools(registry=registry, db=db).create_agent(name="Radar", instructions="i", model_id="gpt-5.4")
+        runner = StudioRunnerTools(
+            db=db if with_db else None, include_agents=[Agent(id="code")], description_fallback=fallback
+        )
+        listing = _loads(await runner.alist_agents() if use_async else runner.list_agents())
+        assert "error" not in listing
+        assert {row["id"]: row["description"] for row in listing["agents"]} == (
+            {"code": None, "radar": None} if with_db else {"code": None}
+        )
+
     def test_list_agents_reports_what_dispatch_admits(self, registry, db):
         # The instructions tell the caller to list first and run by id, so a
         # component that runs and cannot be found leaves it no way in. An
@@ -3278,9 +3322,12 @@ class TestDispatchCheckInvariants:
             )
 
         runner = StudioRunnerTools(db=db)
-        for component_id in ("elsewhere", "retabled"):
-            error = _loads(runner.run_agent(component_id, "hi")).get("error", "")
-            assert "somewhere other than configured" in error, component_id
+        error = _loads(runner.run_agent("elsewhere", "hi")).get("error", "")
+        assert "somewhere other than configured" in error
+        # The catalog can now supply its own connection for an override.
+        retabled = runner._agent_for_run("retabled")
+        assert retabled.db.session_table_name == "somewhere_else"
+        assert retabled.db.db_engine is db.db_engine
 
         # The one that names the db it would actually get still dispatches --
         # that is what keeps the unserializable adapters working.
@@ -4471,3 +4518,18 @@ class TestEndToEndSelfDispatchOnce:
         assert model.recorder["finals"] == ["saw-refusal", "saw-success"]
         assert output.content == "saw-success"
         assert model.recorder["provider_calls"] == 4
+
+
+def test_legacy_postgres_rotation_keeps_routing_checks(db):
+    from agno.agent import Agent
+    from agno.db.postgres import PostgresDb
+    from agno.tools.studio_runner import ComponentNotDispatchableError
+
+    runtime = PostgresDb(id="prod", db_url="postgresql://u:new@localhost/db", db_schema="tenant")
+    config = {"db": {**runtime.to_dict(), "db_url": "postgresql://u:old@localhost/db"}}
+    runner = StudioRunnerTools(db=db)
+    agent = Agent(id="legacy", db=runtime)
+    runner._require_matching_db(config, agent, "agent", "legacy")
+    config["db"]["session_table"] = "another_table"
+    with pytest.raises(ComponentNotDispatchableError, match="session_table"):
+        runner._require_matching_db(config, agent, "agent", "legacy")

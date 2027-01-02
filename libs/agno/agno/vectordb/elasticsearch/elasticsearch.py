@@ -23,6 +23,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 from agno.vectordb.elasticsearch.index import HybridStrategy, Similarity
@@ -75,7 +76,7 @@ class Elasticsearch(VectorDb):
         similarity (Similarity): Similarity function for the dense_vector field
         search_type (SearchType): Default search type (vector, keyword, or hybrid)
         embedder (Embedder): Embedder instance for generating vector embeddings
-        reranker (Optional[Reranker]): Optional reranker for improving search results
+        reranker (Optional[Reranker]): Optional reranker for improving search results. Deprecated: pass the reranker to Knowledge instead.
     """
 
     def __init__(
@@ -143,7 +144,7 @@ class Elasticsearch(VectorDb):
                 no replica, which keeps a single-node cluster green; pass a replica count
                 on a multi-node cluster to make the index redundant. A serverless project
                 rejects shard settings, and the index is then created without them.
-            reranker: Optional reranker for improving search results
+            reranker: Optional reranker for improving search results. Deprecated: pass the reranker to Knowledge instead.
             id: Optional custom ID. Derived from the url and index name if not provided.
             name: Optional name for the vector database
             description: Optional description for the vector database
@@ -548,6 +549,8 @@ class Elasticsearch(VectorDb):
             log_debug(f"Index {self.index_name} exists: {exists}")
             return exists
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error checking if index exists: {e}")
             return False
 
@@ -567,6 +570,8 @@ class Elasticsearch(VectorDb):
             log_debug(f"Index {self.index_name} exists: {exists}")
             return exists
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error checking if index exists: {e}")
             return False
 
@@ -1751,6 +1756,8 @@ class Elasticsearch(VectorDb):
         log_info(f"Performing {search_type} search for: '{query}' (limit: {limit})")
 
         if not await self.async_exists():
+            if raise_search_errors.get():
+                raise RuntimeError(f"Index {self.index_name} does not exist")
             logger.warning(f"Index {self.index_name} does not exist")
             return []
 
@@ -1783,6 +1790,8 @@ class Elasticsearch(VectorDb):
                 )
                 self.hybrid_strategy = HybridStrategy.boost
                 return await self._async_execute_search(search_type, query, limit, query_builder, filters, user_id)
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error during {search_type} search: {e}")
             return []
         finally:
@@ -1916,6 +1925,8 @@ class Elasticsearch(VectorDb):
         log_info(f"Performing {search_type} search for: '{query}' (limit: {limit})")
 
         if not self.exists():
+            if raise_search_errors.get():
+                raise RuntimeError(f"Index {self.index_name} does not exist")
             logger.warning(f"Index {self.index_name} does not exist")
             return []
 
@@ -1945,6 +1956,8 @@ class Elasticsearch(VectorDb):
                 )
                 self.hybrid_strategy = HybridStrategy.boost
                 return self._execute_search_with_timing(search_type, query, limit, query_builder, filters, user_id)
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error during {search_type} search: {e}")
             return []
         finally:

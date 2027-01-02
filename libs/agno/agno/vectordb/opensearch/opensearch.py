@@ -23,6 +23,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 from agno.vectordb.opensearch.index import Engine, SpaceType
@@ -57,7 +58,7 @@ class OpenSearch(VectorDb):
         distance (Distance): Distance metric for similarity calculations
         search_type (SearchType): Default search type (vector, keyword, or hybrid)
         embedder (Embedder): Embedder instance for generating vector embeddings
-        reranker (Optional[Reranker]): Optional reranker for improving search results
+        reranker (Optional[Reranker]): Optional reranker for improving search results. Deprecated: pass the reranker to Knowledge instead.
     """
 
     def __init__(
@@ -108,7 +109,7 @@ class OpenSearch(VectorDb):
             timeout: Request timeout in seconds
             max_retries: Maximum number of retry attempts
             retry_on_timeout: Whether to retry on timeout errors
-            reranker: Optional reranker for improving search results
+            reranker: Optional reranker for improving search results. Deprecated: pass the reranker to Knowledge instead.
             id: Optional custom ID. Derived from the url and index name if not provided.
             name: Optional name for the vector database
             description: Optional description for the vector database
@@ -474,6 +475,8 @@ class OpenSearch(VectorDb):
             log_debug(f"Index {self.index_name} exists: {exists}")
             return exists
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error checking if index exists: {e}")
             return False
 
@@ -493,6 +496,8 @@ class OpenSearch(VectorDb):
             log_debug(f"Index {self.index_name} exists: {exists}")
             return exists
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error checking if index exists: {e}")
             return False
 
@@ -1674,6 +1679,8 @@ class OpenSearch(VectorDb):
         log_info(f"Performing {search_type} search for: '{query}' (limit: {limit})")
 
         if not self.exists():
+            if raise_search_errors.get():
+                raise RuntimeError(f"Index {self.index_name} does not exist")
             logger.warning(f"Index {self.index_name} does not exist")
             return []
 
@@ -1693,6 +1700,8 @@ class OpenSearch(VectorDb):
             return documents
 
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error during {search_type} search: {e}")
             return []
         finally:

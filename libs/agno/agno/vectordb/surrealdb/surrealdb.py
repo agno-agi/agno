@@ -15,7 +15,13 @@ from agno.filters import FilterExpr
 from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.utils.log import log_debug, log_error, log_warning
-from agno.vectordb.base import VectorDb, aembed_before_replace, embed_before_replace
+from agno.vectordb.base import (
+    VectorDb,
+    aembed_before_replace,
+    embed_before_replace,
+    exact_owner_search,
+    raise_search_errors,
+)
 from agno.vectordb.distance import Distance
 
 
@@ -97,6 +103,7 @@ class SurrealDb(VectorDb):
     SEARCH_QUERY: Final[str] = """
         SELECT
             content,
+            content_id,
             meta_data,
             vector::distance::knn() as distance
         FROM {collection}
@@ -250,6 +257,8 @@ class SurrealDb(VectorDb):
         An owner matches its own rows plus the shared (NONE) rows; None applies no scope.
 
         """
+        if exact_owner_search.get():
+            return "AND user_id = NONE" if user_id is None else "AND user_id = $scope_user_id"
         if user_id is None:
             return ""
         return "AND (user_id = $scope_user_id OR user_id = NONE)"
@@ -491,6 +500,8 @@ class SurrealDb(VectorDb):
             filters = None
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -518,6 +529,7 @@ class SurrealDb(VectorDb):
             if isinstance(item, dict):
                 doc = Document(
                     content=item.get("content", ""),
+                    content_id=item.get("content_id"),
                     embedding=item.get("embedding", []),
                     meta_data=item.get("meta_data", {}),
                     embedder=self.embedder,
@@ -871,6 +883,8 @@ class SurrealDb(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -895,6 +909,7 @@ class SurrealDb(VectorDb):
             if isinstance(item, dict):
                 doc = Document(
                     content=item.get("content", ""),
+                    content_id=item.get("content_id"),
                     embedding=item.get("embedding", []),
                     meta_data=item.get("meta_data", {}),
                     embedder=self.embedder,

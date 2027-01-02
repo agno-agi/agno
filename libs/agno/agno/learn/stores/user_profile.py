@@ -39,6 +39,7 @@ from agno.learn.config import LearningMode, UserProfileConfig
 from agno.learn.schemas import UserProfile
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import build_learning_id, from_dict_safe, to_dict_safe
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -428,6 +429,7 @@ class UserProfileStore(LearningStore):
         # Capture self and IDs in closure
         store = self
 
+        @_run_bound
         def update_profile(**kwargs) -> str:
             try:
                 profile = store.get(user_id=user_id)
@@ -505,6 +507,7 @@ class UserProfileStore(LearningStore):
 
         store = self
 
+        @_run_bound
         async def update_profile(**kwargs) -> str:
             try:
                 profile = await store.aget(user_id=user_id)
@@ -874,10 +877,10 @@ class UserProfileStore(LearningStore):
             tool_call_limit=self.config.max_updates_per_run,
         )
 
-        if run_metrics is not None and response.response_usage is not None:
-            from agno.metrics import ModelType, accumulate_model_metrics
+        # Accumulate learning model metrics, for every model call of the tool loop
+        from agno.metrics import ModelType, accumulate_tool_loop_metrics
 
-            accumulate_model_metrics(response, model_copy, ModelType.LEARNING_MODEL, run_metrics)
+        accumulate_tool_loop_metrics(messages_for_model[2:], model_copy, ModelType.LEARNING_MODEL, run_metrics)
 
         if response.tool_executions:
             self.profile_updated = True
@@ -934,10 +937,10 @@ class UserProfileStore(LearningStore):
             tool_call_limit=self.config.max_updates_per_run,
         )
 
-        if run_metrics is not None and response.response_usage is not None:
-            from agno.metrics import ModelType, accumulate_model_metrics
+        # Accumulate learning model metrics, for every model call of the tool loop
+        from agno.metrics import ModelType, accumulate_tool_loop_metrics
 
-            accumulate_model_metrics(response, model_copy, ModelType.LEARNING_MODEL, run_metrics)
+        accumulate_tool_loop_metrics(messages_for_model[2:], model_copy, ModelType.LEARNING_MODEL, run_metrics)
 
         if response.tool_executions:
             self.profile_updated = True

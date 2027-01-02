@@ -28,7 +28,14 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_warning, logger
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error, raise_embedding_failures
+from agno.vectordb.base import (
+    VectorDb,
+    embed_before_replace,
+    exact_owner_search,
+    is_rate_limit_error,
+    raise_embedding_failures,
+    raise_search_errors,
+)
 from agno.vectordb.search import SearchType
 
 # Pinecone caps ``top_k`` at 10 000 and returns no cursor, so filtered reads page by
@@ -525,7 +532,6 @@ class PineconeDb(VectorDb):
             namespace (Optional[str], optional): The namespace to search in. Defaults to None.
             include_values (Optional[bool], optional): Whether to include vectors in the results.
                 Defaults to None, which follows the return_vectors setting on the instance.
-            include_metadata (Optional[bool], optional): Whether to include metadata in the search results. Defaults to None.
             user_id (Optional[str], optional): Scope results to this user plus shared chunks.
                 Defaults to None, which applies no scope.
 
@@ -543,6 +549,8 @@ class PineconeDb(VectorDb):
             sparse_embedding = self.sparse_encoder.encode_queries(query)
 
         if dense_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -571,6 +579,7 @@ class PineconeDb(VectorDb):
             Document(
                 content=(result.metadata.get("text", "") if result.metadata is not None else ""),
                 id=result.id,
+                content_id=(result.metadata or {}).get("content_id"),
                 embedder=self.embedder,
                 embedding=result.values,
                 meta_data=result.metadata,
@@ -869,6 +878,8 @@ class PineconeDb(VectorDb):
 
     def _user_scope_filter(self, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Own-OR-shared scope predicate; user_id=None returns None (no scope)."""
+        if exact_owner_search.get():
+            return {self.USER_ID_KEY: user_id if user_id is not None else {"$exists": False}}
         if user_id is None:
             return None
         return {

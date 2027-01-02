@@ -1,6 +1,7 @@
 """Tests for the learnings REST API router."""
 
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID
 
@@ -579,16 +580,38 @@ class TestIDORScoping:
         assert resp.status_code == 403
         mock_db.list_learnings.assert_not_called()
 
-    def test_create_null_user_id_creates_global(self, jwt_client, mock_db):
-        mock_db.get_learning_by_id = MagicMock(return_value=_make_learning(user_id=None))
+    def test_create_without_user_id_is_pinned_to_the_caller(self, jwt_client, mock_db):
+        """A scoped caller owns what it writes: an omitted user_id does not create an ownerless
+        (global) row that every user's agent reads and only an admin may change."""
+        mock_db.get_learning_by_id = MagicMock(return_value=_make_learning(user_id="user-A"))
         resp = jwt_client.post(
             "/learnings",
             json={"learning_type": "agent_memory", "content": {"hello": "world"}, "agent_id": "ag-1"},
         )
         assert resp.status_code == 201
         kwargs = mock_db.upsert_learning.call_args[1]
-        assert kwargs["user_id"] is None
+        assert kwargs["user_id"] == "user-A"
         assert kwargs["agent_id"] == "ag-1"
+
+    def test_create_session_context_for_another_users_session_is_refused(self, jwt_client, mock_db):
+        """session_context is read back by session id alone, so a row keyed to another user's
+        session would be injected into that user's next run."""
+        mock_db.get_session = MagicMock(return_value=SimpleNamespace(user_id="user-B"))
+        resp = jwt_client.post(
+            "/learnings",
+            json={"learning_type": "session_context", "content": {"summary": "x"}, "session_id": "sess-B"},
+        )
+        assert resp.status_code == 404
+        mock_db.upsert_learning.assert_not_called()
+
+    def test_create_session_context_for_own_session_is_allowed(self, jwt_client, mock_db):
+        mock_db.get_session = MagicMock(return_value=SimpleNamespace(user_id="user-A"))
+        mock_db.get_learning_by_id = MagicMock(side_effect=[None, _make_learning(user_id="user-A")])
+        resp = jwt_client.post(
+            "/learnings",
+            json={"learning_type": "session_context", "content": {"summary": "x"}, "session_id": "sess-A"},
+        )
+        assert resp.status_code == 201, resp.text
 
     def test_create_matching_user_id_allowed(self, jwt_client, mock_db):
         # existence check -> None (not present), then readback -> created
@@ -1087,3 +1110,158 @@ class TestCreateEntityReservedNamespaceSegments:
         kwargs = mock_db.upsert_learning.call_args[1]
         assert kwargs["id"] == expected_id
         assert kwargs["namespace"] == namespace
+
+
+# ---------------------------------------------------------------------------
+# Ids that hold slashes
+# ---------------------------------------------------------------------------
+
+_URL_USER_IDS = [
+    "__oauth__:https://claude.ai/oauth/mcp-oauth-client-metadata",
+    "https://id.example/users/bob",
+    "https://id.example/users/bob/",
+    "a/../b",
+    "users/bob",
+]
+
+
+def _encoded(value: str) -> str:
+    from urllib.parse import quote
+
+    return quote(value, safe="")
+
+
+def _async_mock_db():
+    from unittest.mock import AsyncMock
+
+    from agno.db.base import AsyncBaseDb
+
+    db = MagicMock(spec=AsyncBaseDb)
+    db.list_learnings = AsyncMock(return_value=([], 0))
+    db.get_learnings_user_stats = AsyncMock(return_value=([], 0))
+    db.get_learning_by_id = AsyncMock(return_value=None)
+    db.upsert_learning = AsyncMock(return_value=None)
+    db.update_learning = AsyncMock(return_value=True)
+    db.delete_learning = AsyncMock(return_value=True)
+    db.delete_user_learnings = AsyncMock(return_value=3)
+    return db
+
+
+def _plain_client(db, settings):
+    app = FastAPI()
+    app.include_router(get_learnings_router(dbs={"default": [db]}, settings=settings))
+    return TestClient(app)
+
+
+@pytest.fixture(params=["sync", "async"])
+def any_db(request, mock_db):
+    """The same mock surface over a sync database and over an async one."""
+    return mock_db if request.param == "sync" else _async_mock_db()
+
+
+class TestIdsWithSlashes:
+    """A user id can be shaped like a web address, and a learning id can embed it
+    (``user_profile_<user_id>``). The client percent-encodes the id; the server decodes ``%2F``
+    before it picks a route, so each route takes the id as the rest of the path."""
+
+    @pytest.mark.parametrize("user_id", _URL_USER_IDS)
+    def test_get_update_delete_a_learning_whose_id_embeds_the_user_id(self, any_db, settings, user_id):
+        learning_id = build_learning_id("user_profile", user_id=user_id)
+        assert learning_id == f"user_profile_{user_id}"
+        record = _make_learning(learning_id=learning_id, user_id=user_id)
+        any_db.get_learning_by_id.return_value = record
+        client = _plain_client(any_db, settings)
+        path = f"/learnings/{_encoded(learning_id)}"
+
+        got = client.get(path)
+        assert got.status_code == 200, got.text
+        assert got.json()["learning_id"] == learning_id
+        any_db.get_learning_by_id.assert_called_with(learning_id)
+
+        updated = client.patch(path, json={"content": {"k": "v2"}})
+        assert updated.status_code == 200, updated.text
+        any_db.update_learning.assert_called_once_with(learning_id, content={"k": "v2"}, metadata=None)
+
+        assert client.delete(path).status_code == 204
+        any_db.delete_learning.assert_called_once_with(learning_id)
+        any_db.delete_user_learnings.assert_not_called()
+
+    @pytest.mark.parametrize("user_id", _URL_USER_IDS)
+    def test_delete_a_users_learnings(self, any_db, settings, user_id):
+        client = _plain_client(any_db, settings)
+
+        resp = client.delete(f"/learnings/users/{_encoded(user_id)}?learning_type=user_memory")
+
+        assert resp.status_code == 204, resp.text
+        any_db.delete_user_learnings.assert_called_once_with(user_id, learning_type="user_memory")
+        any_db.delete_learning.assert_not_called()
+
+    def test_an_unknown_id_with_slashes_is_a_404_from_the_handler(self, any_db, settings):
+        client = _plain_client(any_db, settings)
+
+        resp = client.get("/learnings/user_profile_https%3A%2F%2Fid.example%2Fusers%2Fnobody")
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Learning not found"
+        any_db.get_learning_by_id.assert_called_once_with("user_profile_https://id.example/users/nobody")
+
+    def test_email_and_plain_ids_are_unchanged(self, any_db, settings):
+        record = _make_learning(learning_id="user_profile_bob@example.com", user_id="bob@example.com")
+        any_db.get_learning_by_id.return_value = record
+        client = _plain_client(any_db, settings)
+
+        for path in ("/learnings/user_profile_bob%40example.com", "/learnings/user_profile_bob@example.com"):
+            assert client.get(path).json()["learning_id"] == "user_profile_bob@example.com"
+        any_db.get_learning_by_id.assert_called_with("user_profile_bob@example.com")
+
+        assert client.delete("/learnings/users/bob%40example.com").status_code == 204
+        any_db.delete_user_learnings.assert_called_once_with("bob@example.com", learning_type=None)
+
+    def test_fixed_routes_stay_ahead_of_the_path_parameters(self, any_db, settings):
+        client = _plain_client(any_db, settings)
+
+        # GET /learnings/users is the per-user stats list, never get_learning("users").
+        assert client.get("/learnings/users").status_code == 200
+        assert client.get("/learnings/users?limit=5&page=1").status_code == 200
+        any_db.get_learning_by_id.assert_not_called()
+        assert any_db.get_learnings_user_stats.call_count == 2
+
+        # GET /learnings with a query string is the list.
+        assert client.get("/learnings?user_id=https%3A%2F%2Fid.example%2Fusers%2Fbob").status_code == 200
+        assert any_db.list_learnings.call_args[1]["user_id"] == "https://id.example/users/bob"
+
+        # DELETE /learnings/users/<id> removes that user's learnings, never one learning.
+        assert client.delete("/learnings/users/a/b").status_code == 204
+        any_db.delete_user_learnings.assert_called_once_with("a/b", learning_type=None)
+        any_db.delete_learning.assert_not_called()
+
+    def _scoped(self, db, settings, user_id):
+        return _scoped_client(db, settings, user_isolation_enabled=True, user_id=user_id, scopes=[])
+
+    def test_a_scoped_caller_reaches_only_their_own_learning(self, any_db, settings):
+        owner = "https://id.example/users/bob"
+        learning_id = build_learning_id("user_profile", user_id=owner)
+        any_db.get_learning_by_id.return_value = _make_learning(learning_id=learning_id, user_id=owner)
+        path = f"/learnings/{_encoded(learning_id)}"
+
+        assert self._scoped(any_db, settings, owner).get(path).status_code == 200
+
+        # Another user gets the 404 an unknown id gets, whatever their own id looks like.
+        for other in ("https://id.example/users", "https://id.example/users/bob/", "bob"):
+            client = self._scoped(any_db, settings, other)
+            assert client.get(path).status_code == 404
+            assert client.patch(path, json={"content": {"k": "v"}}).status_code == 404
+            assert client.delete(path).status_code == 404
+        any_db.update_learning.assert_not_called()
+        any_db.delete_learning.assert_not_called()
+
+    def test_a_scoped_caller_deletes_only_their_own_learnings(self, any_db, settings):
+        me = "https://id.example/users/bob"
+        client = self._scoped(any_db, settings, me)
+
+        for other in ("https://id.example/users/bob/", "https://id.example/users", "https://id.example/users/bob/x"):
+            assert client.delete(f"/learnings/users/{_encoded(other)}").status_code == 403
+        any_db.delete_user_learnings.assert_not_called()
+
+        assert client.delete(f"/learnings/users/{_encoded(me)}").status_code == 204
+        any_db.delete_user_learnings.assert_called_once_with(me, learning_type=None)
