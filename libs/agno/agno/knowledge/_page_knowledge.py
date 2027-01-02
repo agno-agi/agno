@@ -26,6 +26,7 @@ from agno.knowledge.page import (
 )
 from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reranker.base import Reranker
+from agno.knowledge.utils import _validate_knowledge_id
 
 if TYPE_CHECKING:
     from agno.db.postgres import PostgresDb
@@ -131,8 +132,7 @@ class _PageKnowledge(Knowledge):
                 _identifier(table)
         if vector_db is not None and embedder is not None:
             raise ValueError("Configure the embedder on the supplied vector_db instead of passing both")
-        if id is not None and (not isinstance(id, str) or not id.strip()):
-            raise ValueError("id must be a non-empty string")
+        _validate_knowledge_id(id)
         self.url = self._site_url(url)
         self._setup_lock = Lock()
         self._pending_setup: Optional[Future[None]] = None
@@ -157,8 +157,10 @@ class _PageKnowledge(Knowledge):
             raise ValueError("index_version must be a non-empty string")
         self.index_version = index_version
 
-        self.id = id or self._prefix + "-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
-        key = hashlib.sha256(self.id.encode()).hexdigest()[:32]
+        # Keep existing namespaces and vector tables stable. The generated
+        # AgentOS ID includes the display name, which can change independently.
+        storage_seed = id or self._prefix + "-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
+        key = hashlib.sha256(storage_seed.encode()).hexdigest()[:32]
         if page_store is None:
             page_store = FileSystem(
                 DbFileSystem(
@@ -183,7 +185,8 @@ class _PageKnowledge(Knowledge):
             )
         super().__init__(
             content_db=db,
-            name=name or self.id,
+            id=id,
+            name=name or storage_seed,
             description=description,
             vector_db=vector_db,
             page_store=page_store,

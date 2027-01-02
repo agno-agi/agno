@@ -498,6 +498,26 @@ def get_all_chunkers_info() -> List[Dict]:
     return chunkers_info
 
 
+def _validate_knowledge_id(value: Optional[str]) -> None:
+    # IDs appear in both URL paths and resource-scoped permissions. In particular,
+    # '*' would grant access to every collection and ':' separates scope fields.
+    if value is not None and (
+        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value)
+    ):
+        raise ValueError(
+            "Knowledge id must start with a letter or digit and contain 1-128 letters, digits, '.', '_' or '-'"
+        )
+
+
+def _knowledge_catalog_key(knowledge: Any) -> Tuple[str, str, str]:
+    """Return the name, database ID and content table used for catalog isolation."""
+    db = knowledge.contents_db
+    if db is None or not db.id:
+        raise ValueError("Set Knowledge(db=...) to generate a collection ID or pass id explicitly")
+    name = getattr(knowledge, "name", None) or f"knowledge_{db.id}"
+    return name, db.id, getattr(db, "knowledge_table_name", None) or "unknown"
+
+
 def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
     """Generate a deterministic unique ID for a knowledge instance.
 

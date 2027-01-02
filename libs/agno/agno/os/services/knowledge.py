@@ -54,8 +54,8 @@ class _Request(BaseModel):
 
 
 def _target(kb: Knowledge) -> str:
-    # The public knowledge ID covers catalog, table and name. Those can
-    # stay the same across a deployment that replaces the managed site.
+    # The same collection ID can point to a different site after a deployment.
+    # Bind queued refreshes and history to the configured source as well.
     if isinstance(kb, _PageKnowledge):
         assert kb.page_store is not None
         return generate_id(json.dumps([type(kb).__name__, kb.index_url, kb.public_url, kb.page_store.namespace]))

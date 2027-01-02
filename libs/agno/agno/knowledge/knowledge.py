@@ -5,7 +5,7 @@ import json
 import math
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from io import BytesIO
 from os.path import basename
@@ -61,7 +61,10 @@ from agno.knowledge.remote_knowledge import RemoteKnowledge
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
 from agno.knowledge.utils import (
+    _generate_knowledge_id,
     _is_managed_page,
+    _knowledge_catalog_key,
+    _validate_knowledge_id,
     get_agno_metadata,
     merge_user_metadata,
     set_agno_metadata,
@@ -104,6 +107,7 @@ class KnowledgeContentOrigin(Enum):
 class Knowledge(RemoteKnowledge):
     """Knowledge class"""
 
+    _id: Optional[str] = field(default=None, repr=False)
     name: Optional[str] = None
     description: Optional[str] = None
     vector_db: Optional[Any] = None
@@ -142,6 +146,7 @@ class Knowledge(RemoteKnowledge):
         self,
         *,
         db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        id: Optional[str] = None,
         name: Optional[str] = None,
         description: Optional[str] = None,
         vector_db: Optional[Any] = None,
@@ -160,9 +165,12 @@ class Knowledge(RemoteKnowledge):
         query_transformer: Optional[QueryTransformer] = None,
         content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        _id: Optional[str] = None,
     ):
         """Configure Knowledge using keyword arguments.
 
+        Set id for a stable AgentOS collection ID across renames. Otherwise the
+        ID is derived from the collection name, database ID and content table.
         Use db for content records and vector_db for vector storage.
         content_db and contents_db remain supported read/write aliases for db.
         Dataclass fields, serialization and replace retain the contents_db spelling.
@@ -180,6 +188,10 @@ class Knowledge(RemoteKnowledge):
         self._discovered_pages: Dict[Tuple[Optional[str], str], Candidate] = {}
         self.fetcher = fetcher
         self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
+        # asdict() and replace() pass the stored override. Never pin a generated
+        # ID when replacing the name or database on a copy.
+        self._id = id if id is not None else _id
+        _validate_knowledge_id(self._id)
         self.name = name
         self.description = description
         self.vector_db = vector_db
@@ -214,6 +226,15 @@ class Knowledge(RemoteKnowledge):
                 "so remove it and keep the reranker on Knowledge."
             )
         self.__post_init__()
+
+    @property
+    def id(self) -> str:
+        """Collection ID for AgentOS routes, tools and permission scopes.
+
+        Resolved locally from the current configuration, before AgentOS starts.
+        Without an explicit ID, a content database is required.
+        """
+        return self._id or _generate_knowledge_id(*_knowledge_catalog_key(self))
 
     @property
     def db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:

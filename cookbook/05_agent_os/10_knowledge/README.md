@@ -74,6 +74,46 @@ per promotion. For retries across replicas, use shared PostgreSQL run storage.
 With SQLite and in-process execution, two replicas can start the same refresh.
 New and changed pages use embeddings.
 
+### Give a service account access to one collection
+
+Use `docs.id` when declaring the role, before creating AgentOS. Reading the ID
+requires no database connection or network request.
+
+```python
+from agno.os.authz import Authorization, Role, ServiceAccount
+
+docs_sync = Role("docs-sync", scopes=[f"knowledge:{docs.id}:refresh"])
+worker = ServiceAccount("docs-sync-worker", role=docs_sync)
+authorization = Authorization(roles=[docs_sync], service_accounts=[worker])
+```
+
+Include these declarations in your server's authorization configuration.
+The worker can refresh this collection and inspect or cancel its own runs.
+
+`Knowledge`, `DocsKnowledge` and `WebsiteKnowledge` generate the same ID that
+AgentOS publishes in `/config` from the name, database ID and knowledge table.
+For a stable ID across renames, choose one when creating the collection.
+Start with an ASCII letter or digit and use up to 128 letters, digits, dots,
+underscores or hyphens.
+
+```python
+docs = DocsKnowledge(id="product-docs", name="Product docs", db=db, url=environ["DOCS_URL"])
+```
+
+Use `agno knowledge refresh product-docs` or pass `knowledge_id=docs.id` to the
+Python client. IDs must be unique on the server. Collections sharing a catalog
+table also need distinct names.
+
+For managed sites, the URL seeds the default storage namespace and vector table
+unless you pass `id=`. An explicit ID also seeds those storage defaults. When
+reusing an index, keep its existing settings or specify `namespace`, `files_table`
+and `vectors_table` directly. Changing the collection ID requires updating grants
+and starts a separate refresh history.
+
+If you previously used `docs.id` to locate page storage, use
+`docs.page_store.namespace` and `docs.vector_db.table_name` for those settings.
+Existing explicit IDs now also identify the collection in AgentOS.
+
 ### Control Plane and deployment clients
 
 Read `GET /config` for `knowledge.knowledge_instances[].id` and caller-specific

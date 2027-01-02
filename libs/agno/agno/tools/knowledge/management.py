@@ -34,14 +34,8 @@ Only remove content at the operator's explicit request. Check failures and verif
 
 
 def _knowledge_id(kb: Knowledge) -> str:
-    from agno.knowledge.utils import _generate_knowledge_id
-
-    db = kb.contents_db
-    if db is None or not db.id:
-        raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
-    return _generate_knowledge_id(
-        kb.name or f"knowledge_{db.id}", db.id, getattr(db, "knowledge_table_name", None) or "unknown"
-    )
+    """Compatibility wrapper for callers that predate Knowledge.id."""
+    return kb.id
 
 
 def _status_message(row: Content) -> Optional[str]:
@@ -155,7 +149,7 @@ class KnowledgeManagementTools(Toolkit):
 
     Configure extraction and allowed hosts on Knowledge. max_pages limits page attempts per
     collection per run, including across approvals. Text and server paths require opt-in.
-    Set a stable database id to preserve collection identity when changing connection URLs.
+    Use Knowledge(id=...) for a stable collection ID across renames and database changes.
     Give collections sharing a vector store distinct names. Website refresh requires a
     store with safe page replacement, such as LanceDB or PgVector.
     """
@@ -249,7 +243,9 @@ class KnowledgeManagementTools(Toolkit):
                 scope = (type(kb.vector_db), store, kb.name or "")
                 if stores.setdefault(scope, kb) is not kb:
                     raise ValueError("Collections sharing a vector store must have distinct names")
-            key = _knowledge_id(kb)
+            if not getattr(kb.db, "id", None):
+                raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
+            key = kb.id
             if result.setdefault(key, kb) is not kb:
                 raise ValueError("Duplicate knowledge ID")
         return result
@@ -287,7 +283,7 @@ class KnowledgeManagementTools(Toolkit):
 
     def _adjust_ingestion_budget(self, ctx: RunContext, kb: Knowledge, delta: int) -> None:
         budgets = _budgets(ctx)
-        key = _knowledge_id(kb)
+        key = kb.id
         total = budgets.get(key, 0) + delta
         if total > self.max_pages:
             remaining = self.max_pages - budgets.get(key, 0)
@@ -471,7 +467,7 @@ class KnowledgeManagementTools(Toolkit):
                         return _error("Provide public page URLs on allowed hosts without credentials or query strings")
                     # Wait for the previous selection to return unused slots before
                     # deciding whether another call in this run fits.
-                    key = _knowledge_id(kb)
+                    key = kb.id
                     locks = vars(ctx).setdefault("_knowledge_ingestion_locks", {})
                     async with locks.setdefault(key, asyncio.Lock()):
                         if operation == "ingest_url":

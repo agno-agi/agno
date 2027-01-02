@@ -24,7 +24,7 @@ from agno.factory import (
     RequestContext,
 )
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _generate_knowledge_id as _generate_knowledge_id
+from agno.knowledge.utils import _generate_knowledge_id, _knowledge_catalog_key
 from agno.media import Audio, Image, Video
 from agno.media import File as FileMedia
 from agno.models.message import Message
@@ -1127,6 +1127,28 @@ def stop_metrics_refresh_on_read(db: Union[BaseDb, AsyncBaseDb, RemoteDb]) -> No
         db.stop_metrics_refresh_on_read()
 
 
+def _knowledge_id(knowledge: Union[Knowledge, RemoteKnowledge]) -> str:
+    if isinstance(knowledge, Knowledge):
+        return knowledge.id
+    # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
+    # Keep the local proxy's existing catalog identity.
+    return _generate_knowledge_id(*_knowledge_catalog_key(knowledge))
+
+
+def _knowledge_by_id(
+    instances: Sequence[Union[Knowledge, RemoteKnowledge]],
+) -> Dict[str, Union[Knowledge, RemoteKnowledge]]:
+    # Generated IDs follow the current name and database. If either changes
+    # after registration, never resolve an ambiguous grant by list order.
+    result: Dict[str, Union[Knowledge, RemoteKnowledge]] = {}
+    for kb in instances:
+        if not getattr(kb.contents_db, "id", None):
+            continue
+        if result.setdefault(_knowledge_id(kb), kb) is not kb:
+            raise HTTPException(status_code=409, detail="Duplicate knowledge ID. Check the collection configuration.")
+    return result
+
+
 def get_knowledge_instance(
     knowledge_instances: List[Union[Knowledge, RemoteKnowledge]],
     db_id: Optional[str] = None,
@@ -1137,7 +1159,7 @@ def get_knowledge_instance(
     Args:
         knowledge_instances: List of knowledge instances to search
         db_id: Database ID to filter by (for backward compatibility)
-        knowledge_id: Unique generated ID to filter by (preferred)
+        knowledge_id: Collection ID to filter by (preferred)
 
     Returns:
         The matching knowledge instance
@@ -1149,21 +1171,10 @@ def get_knowledge_instance(
     if len(knowledge_instances) == 1 and not knowledge_id and not db_id:
         return next(iter(knowledge_instances))
 
-    # If knowledge_id provided, find by unique ID (preferred)
     if knowledge_id:
-        for knowledge in knowledge_instances:
-            if not knowledge.contents_db:
-                continue
-            # Use knowledge name or generate fallback name from db_id
-            name = getattr(knowledge, "name", None) or f"knowledge_{knowledge.contents_db.id}"
-            kb_table_name = knowledge.contents_db.knowledge_table_name or "unknown"
-            # Generate the unique ID for this knowledge instance
-            generated_id = _generate_knowledge_id(name, knowledge.contents_db.id, kb_table_name)
-
-            # Match by unique generated ID
-            if generated_id == knowledge_id:
-                return knowledge
-
+        collection = _knowledge_by_id(knowledge_instances).get(knowledge_id)
+        if collection is not None:
+            return collection
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_id}' not found")
 
     # If db_id provided, find by database ID (backward compatible)
@@ -1174,12 +1185,7 @@ def get_knowledge_instance(
         if len(matches) == 1:
             return matches[0]
         # Multiple matches - recommend using knowledge_id
-        knowledge_ids = []
-        for k in matches:
-            if k.contents_db:
-                name = getattr(k, "name", None) or f"knowledge_{k.contents_db.id}"
-                table_name = k.contents_db.knowledge_table_name or "unknown"
-                knowledge_ids.append(_generate_knowledge_id(name, k.contents_db.id, table_name))
+        knowledge_ids = list(_knowledge_by_id(matches))
         raise HTTPException(
             status_code=400,
             detail=f"Multiple knowledge instances found for db_id '{db_id}'. "
@@ -1200,12 +1206,7 @@ def get_knowledge_instance(
         )
 
     # List available IDs
-    knowledge_ids = []
-    for k in knowledge_instances:
-        if k.contents_db:
-            name = getattr(k, "name", None) or f"knowledge_{k.contents_db.id}"
-            table_name = k.contents_db.knowledge_table_name or "unknown"
-            knowledge_ids.append(_generate_knowledge_id(name, k.contents_db.id, table_name))
+    knowledge_ids = list(_knowledge_by_id(knowledge_instances))
     raise HTTPException(
         status_code=400,
         detail=f"db_id or knowledge_id query parameter is required when using multiple knowledge bases. "

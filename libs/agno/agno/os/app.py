@@ -27,6 +27,7 @@ from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
+from agno.knowledge.utils import _knowledge_catalog_key
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.os.config import (
     AgentOSConfig,
@@ -82,8 +83,9 @@ from agno.os.routers.workflows import get_workflow_router
 from agno.os.settings import AgentOSSettings
 from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
-    _generate_knowledge_id,
     _is_cors_middleware,
+    _knowledge_by_id,
+    _knowledge_id,
     collect_components_from_os,
     collect_mcp_tools_from_registry,
     collect_mcp_tools_from_team,
@@ -3739,58 +3741,37 @@ class AgentOS:
                     continue
                 _add_knowledge_if_not_duplicate(knowledge_base)
 
+        # A failed resync must leave the previous collection bindings in service.
+        self._validate_knowledge_instance_names(knowledge_instances)
         self.knowledge_instances = knowledge_instances
-
-        # Validate that all knowledge instances have unique names
-        # Duplicate names cause content isolation issues since linked_to uses the name
-        self._validate_knowledge_instance_names()
         if self._knowledge_workflow is not None:
             from agno.os.manager.knowledge import bind_knowledge
 
             bind_knowledge(self)
 
-    def _validate_knowledge_instance_names(self) -> None:
-        """Validate that all knowledge instances have unique names.
-
-        Raises:
-            ValueError: If duplicate knowledge instance names are detected.
-        """
-        # Track seen combinations of (name, db_id, table) to detect true duplicates
-        # Same name is OK if using different contents_db or different table
-        seen_combinations: dict[tuple[str, str, str], str] = {}  # (name, db_id, table) -> description
-        duplicates: list[str] = []
-
-        for knowledge in self.knowledge_instances:
-            contents_db = getattr(knowledge, "contents_db", None)
-            if not contents_db:
+    def _validate_knowledge_instance_names(
+        self, instances: Optional[List[Union[Knowledge, RemoteKnowledge]]] = None
+    ) -> None:
+        """Protect both catalog isolation and unambiguous collection-scoped grants."""
+        seen_catalogs: set[tuple[str, str, str]] = set()
+        seen_ids: set[str] = set()
+        if instances is None:
+            instances = self.knowledge_instances
+        for knowledge in instances:
+            if not getattr(knowledge.contents_db, "id", None):
                 continue
-
-            db_id = getattr(contents_db, "id", None)
-            if not db_id:
-                continue
-
-            # Get the name (with fallback)
-            knowledge_name = getattr(knowledge, "name", None) or f"knowledge_{db_id}"
-            table_name = getattr(contents_db, "knowledge_table_name", None) or "unknown"
-
-            # Create unique key based on name + db + table
-            key = (knowledge_name, db_id, table_name)
-
-            if key in seen_combinations:
-                duplicates.append(f"'{knowledge_name}' in table '{table_name}'")
-            else:
-                seen_combinations[key] = table_name
-
-        if duplicates:
-            unique_duplicates = list(set(duplicates))
-            error_msg = (
-                f"Duplicate knowledge instances detected:\n"
-                f"  {', '.join(unique_duplicates)}\n\n"
-                "Each knowledge instance must have a unique combination of (knowledgename, database, table). "
-                "To fix this, give each knowledge instance a unique `name` parameter."
-            )
-            log_error(error_msg)
-            raise ValueError(error_msg)
+            key = _knowledge_catalog_key(knowledge)
+            if key in seen_catalogs:
+                name, _, table = key
+                raise ValueError(
+                    f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
+                    "Give each collection in the same database table a unique name."
+                )
+            seen_catalogs.add(key)
+            knowledge_id = _knowledge_id(knowledge)
+            if knowledge_id in seen_ids:
+                raise ValueError(f"Duplicate knowledge ID '{knowledge_id}'. Give each collection a unique id.")
+            seen_ids.add(knowledge_id)
 
     def _get_session_config(self) -> SessionConfig:
         session_config = self.config.session if self.config and self.config.session else SessionConfig()
@@ -3971,41 +3952,32 @@ class AgentOS:
         )
 
     def _get_knowledge_config(self) -> KnowledgeConfig:
-        knowledge_config = self.config.knowledge if self.config and self.config.knowledge else KnowledgeConfig()
+        # Build a fresh snapshot. Repeated /config reads and resyncs must not
+        # accumulate discovered IDs in the application's configuration.
+        knowledge_config = (
+            self.config.knowledge.model_copy(deep=True) if self.config and self.config.knowledge else KnowledgeConfig()
+        )
 
         if knowledge_config.dbs is None:
             knowledge_config.dbs = []
         if knowledge_config.knowledge_instances is None:
             knowledge_config.knowledge_instances = []
 
-        # Track seen knowledge IDs to deduplicate
-        seen_knowledge_ids: set[str] = set()
+        configured_ids = {entry.id for entry in knowledge_config.knowledge_instances}
         # Collect db_id → table_names from knowledge instances for building dbs below
         discovered_db_tables: Dict[str, set] = {}
 
         # Build flat list of knowledge instances
-        for knowledge in self.knowledge_instances:
-            contents_db = getattr(knowledge, "contents_db", None)
-            if not contents_db:
-                continue
-
-            db_id = getattr(contents_db, "id", None)
-            if not db_id:
-                continue
-
-            table_name = getattr(contents_db, "knowledge_table_name", None) or "unknown"
-            knowledge_name = getattr(knowledge, "name", None) or f"knowledge_{db_id}"
-            knowledge_id = _generate_knowledge_id(knowledge_name, db_id, table_name)
+        for knowledge_id, knowledge in _knowledge_by_id(self.knowledge_instances).items():
+            knowledge_name, db_id, table_name = _knowledge_catalog_key(knowledge)
 
             # Collect table names per db_id for building dbs list
             if db_id not in discovered_db_tables:
                 discovered_db_tables[db_id] = set()
             discovered_db_tables[db_id].add(table_name)
 
-            # Skip if already processed (deduplicate by knowledge_id)
-            if knowledge_id in seen_knowledge_ids:
+            if knowledge_id in configured_ids:
                 continue
-            seen_knowledge_ids.add(knowledge_id)
 
             instance_config = KnowledgeInstanceConfig(
                 id=knowledge_id,

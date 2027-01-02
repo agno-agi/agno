@@ -15,7 +15,7 @@ from agno.os.services.knowledge import _Request, _run_operation, _target
 from agno.os.services.knowledge import _validate_discovery as _validate_discovery
 from agno.run import RunContext
 from agno.run.authorization import current_authorization
-from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id
+from agno.tools.knowledge.management import KnowledgeManagementTools, _error
 from agno.utils.live_sequence import LiveSequence
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -65,7 +65,7 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         try:
             request = _Request.model_validate(
                 dict(
-                    knowledge_id=_knowledge_id(kb),
+                    knowledge_id=kb.id,
                     expected_target=_target(kb),
                     operation=operation,
                     **{k: v for k, v in options.items() if k != "model"},
