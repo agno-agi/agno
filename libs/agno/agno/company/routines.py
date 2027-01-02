@@ -1051,6 +1051,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
 
         from agno.db.schemas.scheduler import Schedule, ScheduleRun
         from agno.scheduler.cron import next_run_for
+        from agno.scheduler.lease import ScheduleLease
         from agno.scheduler.run_id import new_schedule_run_id
         from agno.utils.log import log_error, log_warning
 
@@ -1058,6 +1059,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
         if sched.id != _AUTOMATION_SCHEDULE_ID:
             return await super().execute(self._service_account_run(sched), db, release_schedule=release_schedule)
         schedule_id = sched.id
+        lease = ScheduleLease(db, sched) if release_schedule else None
         started_at = int(time.time())
         try:
             try:
@@ -1072,7 +1074,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                         triggered_at=started_at,
                         completed_at=int(time.time()),
                         status="cancelled",
-                        error="Execution cancelled during shutdown",
+                        error="Schedule claim lost" if lease and lease.lost else "Execution cancelled during shutdown",
                         user_id=sched.user_id,
                     ).to_dict(),
                 )
@@ -1114,8 +1116,8 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                 return result if task_failures else run
             return result
         finally:
-            # Always release the schedule lock so it doesn't stay stuck
-            if release_schedule and schedule_id is not None:
+            # A displaced worker must not reschedule or disable its successor.
+            if lease is not None and schedule_id is not None and await lease.stop():
                 try:
                     next_run_at = next_run_for(
                         sched.cron,
@@ -1137,19 +1139,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                         log_error(f"Failed to disable schedule {schedule_id} after cron failure: {exc}")
 
                 try:
-                    from inspect import signature
-
-                    release_kwargs: Dict[str, Any] = {"next_run_at": next_run_at}
-                    # An expired worker must not release a newer worker's claim.
-                    parameters = signature(db.release_schedule).parameters
-                    if sched.locked_by is not None and "worker_id" in parameters:
-                        release_kwargs["worker_id"] = sched.locked_by
-                    if sched.locked_at is not None and "locked_at" in parameters:
-                        release_kwargs["locked_at"] = sched.locked_at
-                    if asyncio.iscoroutinefunction(getattr(db, "release_schedule", None)):
-                        await db.release_schedule(schedule_id, **release_kwargs)
-                    else:
-                        db.release_schedule(schedule_id, **release_kwargs)
+                    await lease.release(next_run_at)
                 except Exception as exc:
                     log_error(f"Failed to release schedule {schedule_id}: {exc}")
 

@@ -2497,6 +2497,10 @@ class BaseDb(ABC):
         """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
+    def renew_schedule(self, schedule_id: str, worker_id: str, locked_at: int) -> Optional[int]:
+        """Refresh only the matching claim. Return its new timestamp or None if ownership changed."""
+        raise NotImplementedError
+
     def release_schedule(
         self,
         schedule_id: str,
@@ -2504,10 +2508,12 @@ class BaseDb(ABC):
         *,
         worker_id: Optional[str] = None,
         locked_at: Optional[int] = None,
+        claimed_at: Optional[int] = None,
         preserve_updated_at: bool = False,
     ) -> bool:
         """Release a schedule, optionally matching its worker and individual claim timestamp.
 
+        ``claimed_at`` is the original claim time, used to preserve cadence edits across renewals.
         ``preserve_updated_at`` leaves ``updated_at`` as stored, so releasing a routine the user edited
         mid-run does not read as a newer edit.
         """
@@ -4815,6 +4821,10 @@ class AsyncBaseDb(ABC):
         """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
+    async def renew_schedule(self, schedule_id: str, worker_id: str, locked_at: int) -> Optional[int]:
+        """Refresh only the matching claim. Return its new timestamp or None if ownership changed."""
+        raise NotImplementedError
+
     async def release_schedule(
         self,
         schedule_id: str,
@@ -4822,10 +4832,12 @@ class AsyncBaseDb(ABC):
         *,
         worker_id: Optional[str] = None,
         locked_at: Optional[int] = None,
+        claimed_at: Optional[int] = None,
         preserve_updated_at: bool = False,
     ) -> bool:
         """Release a schedule, optionally matching its worker and individual claim timestamp.
 
+        ``claimed_at`` is the original claim time, used to preserve cadence edits across renewals.
         ``preserve_updated_at`` leaves ``updated_at`` as stored, so releasing a routine the user edited
         mid-run does not read as a newer edit.
         """

@@ -66,6 +66,7 @@ SchedulerDbMethod = Literal[
     "create_schedule",
     "update_schedule",
     "delete_schedule",
+    "renew_schedule",
     "release_schedule",
     "claim_due_schedule",
     "create_schedule_run",
