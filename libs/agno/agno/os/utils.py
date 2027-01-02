@@ -1130,8 +1130,8 @@ def stop_metrics_refresh_on_read(db: Union[BaseDb, AsyncBaseDb, RemoteDb]) -> No
 def _knowledge_by_id(
     instances: Sequence[Union[Knowledge, RemoteKnowledge]],
 ) -> Dict[str, Union[Knowledge, RemoteKnowledge]]:
-    # Generated IDs follow the current name and database. If either changes
-    # after registration, never resolve an ambiguous grant by list order.
+    # Recheck mutable names and storage bindings after registration so an
+    # ambiguous grant can never be resolved by list order.
     try:
         return _index_knowledge(instances)
     except ValueError as exc:

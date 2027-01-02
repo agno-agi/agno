@@ -209,7 +209,7 @@ async def test_live_progress_and_cancellation(db):
 
 
 @pytest.mark.parametrize("revoked", [False, True])
-@pytest.mark.parametrize("collection_id", [None, "agno-docs"])
+@pytest.mark.parametrize("collection_id", [None, "docs-prod"])
 def test_declared_deployment_credential(db, monkeypatch, revoked, collection_id):
     import jwt
     from fastapi.testclient import TestClient
@@ -217,8 +217,9 @@ def test_declared_deployment_credential(db, monkeypatch, revoked, collection_id)
     from agno.os.authz import Authorization, Role, ServiceAccount
 
     secret = "local-test-signing-key-for-fixture-only"
-    kb = collection(id=collection_id)
-    site = collection("Website", WebsiteKnowledge, id="site")
+    kb = collection("Agno Docs", id=collection_id)
+    assert kb.id == (collection_id or "agno-docs")
+    site = collection("Agno Docs", WebsiteKnowledge, id="site")
     kb.db = site.db = db
     role = Role("deploy", scopes=[f"knowledge:{kb.id}:refresh"])
     account = ServiceAccount("worker", role)
@@ -395,15 +396,17 @@ async def test_duplicate_durable_receipt_is_immediately_pollable_on_another_repl
 
 
 @pytest.mark.asyncio
-async def test_explicit_id_retains_history_and_retry_across_rename(db):
-    before = collection(id="manual")
+@pytest.mark.parametrize("collection_id, new_name", [(None, "AGNO_Docs"), ("manual", "New name")])
+async def test_same_id_retains_history_and_retry_across_rename(db, collection_id, new_name):
+    before = collection("Agno Docs", id=collection_id)
     headers = {"Idempotency-Key": "publish-manual"}
     async with client(AgentOS(db=db, knowledge=[before], telemetry=False).get_app()) as api:
         receipt = await api.post("/knowledge/refresh", headers=headers)
         run_id = receipt.json()["run_id"]
         assert (await wait(api, "/knowledge/refresh/" + run_id))["status"] == "COMPLETED"
 
-    after = collection("New name", id="manual")
+    after = collection(new_name, id=collection_id)
+    assert before.id == after.id
     async with client(AgentOS(db=db, knowledge=[after], telemetry=False).get_app()) as api:
         history = (await api.get("/knowledge/config", params={"knowledge_id": after.id})).json()["refresh"]
         assert history["last_success"]["run_id"] == run_id
@@ -497,8 +500,9 @@ async def test_retry_after_adding_another_eligible_collection(db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["database", "catalog", "files", "vectors"])
-async def test_explicit_id_cannot_redirect_queued_work(db, monkeypatch, change):
-    original = collection(id="manual")
+@pytest.mark.parametrize("collection_id", [None, "manual"])
+async def test_same_id_cannot_redirect_queued_work(db, monkeypatch, change, collection_id):
+    original = collection(id=collection_id)
     queue = QueueConfig(durable=True, db=InMemoryQueueStore())
     server = AgentOS(db=db, knowledge=[original], queue=queue, telemetry=False)
     app = server.get_app()
@@ -513,7 +517,7 @@ async def test_explicit_id_cannot_redirect_queued_work(db, monkeypatch, change):
             "files": {"files_table": "other_files"},
             "vectors": {"vectors_table": "other_vectors"},
         }
-        replacement = collection(id="manual", **options[change])
+        replacement = collection(id=collection_id, **options[change])
         server.knowledge = [replacement]
         server.resync(app)
         worker = app.state.queue_worker

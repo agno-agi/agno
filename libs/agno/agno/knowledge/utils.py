@@ -511,7 +511,8 @@ def _validate_knowledge_id(value: Optional[str]) -> None:
         not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value)
     ):
         raise ValueError(
-            "Knowledge id must start with a letter or digit and contain 1-128 letters, digits, '.', '_' or '-'"
+            "Pass a valid knowledge id explicitly. Start with an ASCII letter or digit and use "
+            "up to 128 letters, digits, '.', '_' or '-'."
         )
 
 
@@ -519,16 +520,13 @@ def _knowledge_catalog_key(knowledge: "Union[Knowledge, RemoteKnowledge]") -> Tu
     """Return the name, database ID and content table used for catalog isolation."""
     db = knowledge.contents_db
     if db is None or not db.id:
-        raise ValueError("Set Knowledge(db=...) to generate a collection ID or pass id explicitly")
+        raise ValueError("Provide a name, an explicit id or Knowledge(db=...) to generate a collection ID")
     name = getattr(knowledge, "name", None) or f"knowledge_{db.id}"
     return name, db.id, getattr(db, "knowledge_table_name", None) or "unknown"
 
 
 def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
-    """Generate a deterministic unique ID for a knowledge instance.
-
-    Uses db_id, table_name, and name to ensure uniqueness across all knowledge instances.
-    """
+    """Preserve deterministic catalog IDs for unnamed collections and remote proxies."""
     import hashlib
 
     id_seed = f"{db_id}:{table_name}:{name}"
@@ -539,23 +537,35 @@ def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
 
 def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]:
     """Check both the public ID and the name used for content isolation."""
+    from agno.knowledge._page_knowledge import _PageKnowledge
     from agno.knowledge.knowledge import Knowledge
 
     result: Dict[str, _Collection] = {}
     catalogs: Dict[Tuple[str, str, str], _Collection] = {}
+    namespaces: Dict[Tuple[str, str, str], _Collection] = {}
     for kb in instances:
         if not getattr(kb.contents_db, "id", None):
             continue
         key = _knowledge_catalog_key(kb)
-        if catalogs.setdefault(key, kb) is not kb:
-            name, _, table = key
-            raise ValueError(
-                f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
-                "Give each collection in the same database table a unique name."
-            )
-        # A remote proxy's knowledge_id selects its upstream collection.
-        # Its local registration still uses the generated catalog ID.
+        # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
         ident = kb.id if isinstance(kb, Knowledge) else _generate_knowledge_id(*key)
         if result.setdefault(ident, kb) is not kb:
-            raise ValueError(f"Duplicate knowledge ID '{ident}'. Give each collection a unique id.")
+            raise ValueError(f"Duplicate knowledge ID '{ident}'. Pass a distinct id explicitly for each collection.")
+
+        # Ordinary content is scoped by linked_to (the name). Managed pages
+        # instead use the storage namespace, even when names are identical.
+        name, db_id, table = key
+        previous = catalogs.setdefault(key, kb)
+        if isinstance(kb, _PageKnowledge):
+            assert kb.page_store is not None
+            scope = (kb.page_store.namespace, db_id, table)
+            if namespaces.setdefault(scope, kb) is not kb:
+                raise ValueError(f"Duplicate knowledge namespace '{scope[0]}' in table '{table}'.")
+            if isinstance(previous, _PageKnowledge):
+                continue
+        if previous is not kb:
+            raise ValueError(
+                f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
+                "Give ordinary collections in the same database table distinct names."
+            )
     return result

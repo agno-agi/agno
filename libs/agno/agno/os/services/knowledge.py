@@ -55,28 +55,23 @@ class _Request(BaseModel):
 
 
 def _target(kb: Knowledge) -> str:
-    # Generated IDs already bind the catalog. Keep their persisted targets
-    # unchanged so retries and history survive an upgrade.
+    # Neither a name-based nor an explicit ID identifies the storage a job
+    # was submitted against. A managed site can be renamed without moving it.
     if isinstance(kb, _PageKnowledge):
-        assert kb.page_store is not None
-        target = [type(kb).__name__, kb.index_url, kb.public_url, kb.page_store.namespace]
-        if kb._id is not None:
-            # An explicit ID survives a rename or a move. A queued refresh
-            # must only follow the rename when it still writes the same index.
-            assert kb.db is not None and kb.vector_db is not None
-            target.extend(
-                [
-                    kb.db.id,
-                    getattr(kb.db, "db_schema", None),
-                    kb.db.knowledge_table_name,
-                    kb.page_store.backend.table.fullname,
-                    kb.vector_db.table.fullname,
-                ]
-            )
+        assert kb.db is not None and kb.page_store is not None and kb.vector_db is not None
+        target = [
+            type(kb).__name__,
+            kb.index_url,
+            kb.public_url,
+            kb.page_store.namespace,
+            kb.db.id,
+            getattr(kb.db, "db_schema", None),
+            kb.db.knowledge_table_name,
+            kb.page_store.backend.table.fullname,
+            kb.vector_db.table.fullname,
+        ]
         return generate_id(json.dumps(target))
-    if kb._id is not None:
-        return generate_id(json.dumps(_knowledge_catalog_key(kb)))
-    return "ordinary"
+    return generate_id(json.dumps(_knowledge_catalog_key(kb)))
 
 
 def _validate_discovery(discovered: int, published: int, *, force: bool = False) -> None:

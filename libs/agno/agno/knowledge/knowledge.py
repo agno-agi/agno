@@ -74,7 +74,7 @@ from agno.tools._mocks import check_search
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.utils.string import generate_id
+from agno.utils.string import generate_id, generate_id_from_name
 
 if TYPE_CHECKING:
     from agno.knowledge.fetcher.base import PageFetcher
@@ -169,8 +169,8 @@ class Knowledge(RemoteKnowledge):
     ):
         """Configure Knowledge using keyword arguments.
 
-        Set id for a stable AgentOS collection ID across renames. Otherwise the
-        ID is derived from the collection name, database ID and content table.
+        The name generates the AgentOS ID just as it does for agents, teams and
+        workflows. Pass id to disambiguate collections or keep an ID across renames.
         Use db for content records and vector_db for vector storage.
         content_db and contents_db remain supported read/write aliases for db.
         Dataclass fields, serialization and replace retain the contents_db spelling.
@@ -232,9 +232,15 @@ class Knowledge(RemoteKnowledge):
         """Collection ID for AgentOS routes, tools and permission scopes.
 
         Resolved locally from the current configuration, before AgentOS starts.
-        Without an explicit ID, a content database is required.
+        Unnamed collections without an explicit ID use the content catalog.
         """
-        return self._id or _generate_knowledge_id(*_knowledge_catalog_key(self))
+        if self._id is not None:
+            return self._id
+        if self.name:
+            ident = generate_id_from_name(self.name)
+            _validate_knowledge_id(ident)
+            return ident
+        return _generate_knowledge_id(*_knowledge_catalog_key(self))
 
     @property
     def db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:

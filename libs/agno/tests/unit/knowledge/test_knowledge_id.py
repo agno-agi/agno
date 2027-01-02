@@ -25,10 +25,10 @@ def db():
     return db
 
 
-def test_generated_ids_match_existing_agentos_catalog(db):
-    # Fixed values from the previous AgentOS config, independent of the current resolver.
+def test_generated_ids_use_names_and_preserve_unnamed_catalog_ids(db):
+    # Unnamed ordinary collections keep their previous AgentOS catalog ID.
     assert Knowledge(db=db).id == "309b7316-c6a2-7b90-d1c5-e3cdaacdad34"
-    assert Knowledge(contents_db=db, name="Notes").id == "ebc55a38-fe1b-5969-f5fb-c722383a53ac"
+    assert Knowledge(contents_db=db, name="Notes").id == "notes"
     docs = DocsKnowledge(
         name="Agno Docs",
         db=db,
@@ -37,30 +37,59 @@ def test_generated_ids_match_existing_agentos_catalog(db):
         files_table="docs_files",
         vectors_table="docs_knowledge",
     )
-    assert docs.id == "81ab8320-a685-a744-a09b-1f3423910678"
+    assert docs.id == "agno-docs"
     assert docs.page_store.namespace == "agno-docs"
     assert docs.page_store.backend.table_name == "docs_files"
     assert docs.vector_db.table_name == "docs_knowledge"
-    assert WebsiteKnowledge(name="Website", db=db, url="https://agno.com").id == "995df60e-a509-a7a4-0a7e-f05721ee682b"
+    assert WebsiteKnowledge(name="Website", db=db, url="https://agno.com").id == "website"
 
 
-def test_generated_id_uses_current_catalog_and_explicit_id_is_stable(db):
-    generated = Knowledge()
-    explicit = Knowledge(id="notes")
+def test_generated_id_uses_current_name_and_explicit_id_is_stable(db):
     with pytest.raises(ValueError, match="db="):
-        _ = generated.id
-    assert explicit.id == "notes"
-    assert Knowledge(**asdict(explicit)).id == "notes"
-    assert replace(explicit, name="New").id == "notes"
+        _ = Knowledge().id
+    generated = Knowledge(name="Agno Docs")
+    explicit = Knowledge(id="pinned")
+    assert generated.id == "agno-docs"
+    assert explicit.id == "pinned"
+    assert Knowledge(**asdict(explicit)).id == "pinned"
+    assert replace(explicit, name="New").id == "pinned"
     assert replace(explicit, id="updated").id == "updated"
     generated.content_db = explicit.db = db
+    assert generated.id == "agno-docs"
     generated.name = explicit.name = "Notes"
-    assert generated.id == "ebc55a38-fe1b-5969-f5fb-c722383a53ac"
-    assert replace(generated, name="New").id != generated.id
-    assert explicit.id == "notes"
+    assert generated.id == "notes"
+    assert replace(generated, name="New").id == "new"
+    assert explicit.id == "pinned"
     assert replace(explicit, id=None).id == generated.id
     with pytest.raises(ValueError, match="db="):
         KnowledgeManagementTools(knowledge=Knowledge(id="without-db"))
+
+
+@pytest.mark.parametrize("name", ["*", "a:b", "a/b", "..", "a" * 129])
+def test_unsafe_generated_ids_require_an_explicit_id(name):
+    with pytest.raises(ValueError, match="id explicitly"):
+        _ = Knowledge(name=name).id
+    assert Knowledge(name=name, id="safe").id == "safe"
+
+
+def test_normalized_names_collide_across_catalogs(db):
+    docs = DocsKnowledge(name="Agno Docs", db=db, url="https://docs.agno.com")
+    other = PostgresDb(id="other", db_engine=db.db_engine)
+    notes = Knowledge(name="AGNO_Docs", db=other)
+    assert docs.id == notes.id == "agno-docs"
+    with pytest.raises(ValueError, match="Duplicate knowledge ID 'agno-docs'.*explicit"):
+        AgentOS(knowledge=[docs, notes], telemetry=False)
+    with pytest.raises(ValueError, match="Duplicate knowledge ID 'agno-docs'.*explicit"):
+        KnowledgeManagementTools(knowledge=[docs, notes])
+    notes = replace(notes, id="notes")
+    assert get_knowledge_instance([docs, notes], knowledge_id=notes.id) is notes
+
+
+def test_managed_collections_with_distinct_ids_still_need_distinct_namespaces(db):
+    first = DocsKnowledge(name="Docs", id="first", db=db, url="https://docs.agno.com", namespace="shared")
+    other = WebsiteKnowledge(name="Site", id="second", db=db, url="https://agno.com", namespace="shared")
+    with pytest.raises(ValueError, match="Duplicate knowledge namespace"):
+        AgentOS(knowledge=[first, other], telemetry=False)
 
 
 @pytest.mark.parametrize("bad_id", ["", " ", "*", "a:b", "a/b", "..", "a\n", "a" * 129, 123])
@@ -71,8 +100,8 @@ def test_invalid_collection_ids(bad_id):
 
 def test_shared_database_uses_public_ids_everywhere(db):
     docs = DocsKnowledge(id="agno-docs", name="Docs", db=db, url="https://docs.agno.com")
-    web = WebsiteKnowledge(id="site", name="Website", db=db, url="https://agno.com")
-    notes = Knowledge(id="notes", name="Notes", db=db)
+    web = WebsiteKnowledge(id="site", name="Docs", db=db, url="https://agno.com")
+    notes = Knowledge(name="Notes", db=db)
     entries = [docs, web, notes]
     assert [k.id for k in entries] == ["agno-docs", "site", "notes"]
     server = AgentOS(knowledge=entries, config=AgentOSConfig(knowledge=KnowledgeConfig()), telemetry=False)
@@ -168,10 +197,14 @@ def test_config_cannot_shadow_a_registered_collection(db):
     assert stale.db_id == "retired"
 
 
-def test_explicit_id_keeps_management_jobs_bound_to_their_catalog(db):
+def test_management_jobs_stay_bound_to_their_catalog(db):
     from agno.os.services.knowledge import _target
 
     before = Knowledge(id="manual", name="Manual", db=db)
     other = Knowledge(id="manual", name="Other", db=db)
     assert _target(before) != _target(other)
-    assert _target(Knowledge(name="Manual", db=db)) == "ordinary"
+    generated = Knowledge(name="Manual", db=db)
+    moved = Knowledge(name="Manual", db=PostgresDb(id="other", db_engine=db.db_engine))
+    assert generated.id == moved.id == before.id
+    assert _target(generated) == _target(before)
+    assert _target(generated) != _target(moved)

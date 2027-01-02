@@ -90,26 +90,39 @@ authorization = Authorization(roles=[docs_sync], service_accounts=[worker])
 Include these declarations in your server's authorization configuration.
 The worker can refresh this collection and inspect or cancel its own runs.
 
-By default, `Knowledge`, `DocsKnowledge` and `WebsiteKnowledge` hash the name,
-database ID and knowledge table to generate the ID that AgentOS publishes in
-`/config`. This lets collections in different catalogs share a display name.
-For a stable ID across renames, choose one when creating the collection.
-Start with an ASCII letter or digit and use up to 128 letters, digits, dots,
-underscores or hyphens.
+### Choose a collection ID
+
+`Knowledge`, `DocsKnowledge` and `WebsiteKnowledge` generate IDs from names
+just like agents, teams and workflows. Both `Product docs` and `PRODUCT_DOCS`
+become `product-docs`. AgentOS publishes that ID in `/config`. Use
+`agno knowledge refresh product-docs` or pass `knowledge_id=docs.id` to the
+Python client.
+
+If generated IDs collide, AgentOS rejects the configuration, even across
+databases. Pass a distinct `id=` to disambiguate a collection or keep its ID
+across renames. Also pass an ID if the generated value is unsuitable for a
+permission scope. IDs must start with an ASCII letter or digit and contain
+up to 128 ASCII letters, digits, dots, underscores or hyphens.
 
 ```python
-docs = DocsKnowledge(id="product-docs", name="Product docs", db=db, url=environ["DOCS_URL"])
+docs = DocsKnowledge(id="public-docs", name="Product docs", db=db, url=environ["DOCS_URL"])
 ```
 
-Use `agno knowledge refresh product-docs` or pass `knowledge_id=docs.id` to the
-Python client. IDs must be unique on the server. Collections sharing a catalog
-table also need distinct names.
+Ordinary collections in the same catalog table still need distinct names
+because their content is grouped by name. Managed sites can share a display
+name for AgentOS routes when their IDs and storage namespaces differ.
+If you load saved components through the registry, keep names unique there
+because saved components resolve knowledge by name.
+
+Without a name or ID, managed sites use a URL-based default name and
+ordinary collections retain their database-derived ID.
 
 For managed sites, the URL seeds the default storage namespace and vector table
 unless you pass `id=`. An explicit ID also seeds those storage defaults. When
 reusing an index, keep its existing settings or specify `namespace`, `files_table`
 and `vectors_table` directly. Changing the collection ID requires updating grants
-and starts a separate refresh history.
+and starts a separate refresh history. This includes upgrading from the
+previous generated IDs based on the name, database ID and table.
 
 If you previously used `docs.id` to locate page storage, use
 `docs.page_store.namespace` and `docs.vector_db.table_name` for those settings.

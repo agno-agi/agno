@@ -157,8 +157,8 @@ class _PageKnowledge(Knowledge):
             raise ValueError("index_version must be a non-empty string")
         self.index_version = index_version
 
-        # Keep existing namespaces and vector tables stable. The generated
-        # AgentOS ID includes the display name, which can change independently.
+        # The display name determines the public ID, but renaming a site
+        # must not move its default namespace or vector table.
         storage_seed = id or self._prefix + "-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
         key = hashlib.sha256(storage_seed.encode()).hexdigest()[:32]
         if page_store is None:

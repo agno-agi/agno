@@ -3188,7 +3188,10 @@ async def test_docs_knowledge_refresh_and_revision_reads(docs_site):
 
 
 def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
+    from fastapi.testclient import TestClient
+
     from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS
 
     first, site = docs_site
     first.refresh()
@@ -3199,6 +3202,12 @@ def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
     assert {hit.path for hit in other.search_pages("Agent").results} == {"/other.md"}
     assert {page.path for page in first.list_pages().pages} == {"/agent.md", "/tools.md"}
     assert first.get_content(limit=1)[1] == 3 and other.get_content()[1] == 2
+    # An explicit ID disambiguates equal display names without sharing content.
+    with TestClient(AgentOS(knowledge=[first, other], telemetry=False).get_app()) as client:
+        for kb, count in ((first, 3), (other, 2)):
+            response = client.get("/knowledge/content", params={"knowledge_id": kb.id})
+            assert response.status_code == 200, response.text
+            assert response.json()["meta"]["total_count"] == count
     foreign_id = first.list_pages().pages[0].content_id
     assert other.get_content_by_id(foreign_id) is None
     assert other.get_content_status(foreign_id)[0] is None
