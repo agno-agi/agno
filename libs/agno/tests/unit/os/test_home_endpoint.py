@@ -32,7 +32,7 @@ def test_returns_landing_links_by_default():
 
 
 def test_omits_docs_link_when_docs_disabled():
-    client = _build_client(settings=AgnoAPISettings(docs_enabled=False))
+    client = _build_client(settings=AgnoAPISettings(api_docs_enabled=False))
     response = client.get("/")
     assert response.status_code == 200
     assert response.json() == {"name": "AgentOS", "health": "/health", "info": "/info"}

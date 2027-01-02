@@ -126,6 +126,9 @@ FINISHED_WORK_REPORT_METADATA_KEY = "agno_finished_work_report"
 # Runtime-owned: a request cannot name a Task for its run.
 COMPANY_TASK_METADATA_KEY = "agno_company_task"
 
+# Page reservations survive approval pauses. A caller cannot reset them on continuation.
+KNOWLEDGE_BUDGET_METADATA_KEY = "_knowledge_ingestion_budgets"
+
 # Every run-metadata key the runtime owns. Component metadata is merged OVER
 # call-site metadata, so a stored config carrying one of these would overwrite
 # the value the runtime just wrote: a forged version stamp would continue a
@@ -139,6 +142,7 @@ RESERVED_RUN_METADATA_KEYS = frozenset(
         REQUESTED_FROM_METADATA_KEY,
         FINISHED_WORK_REPORT_METADATA_KEY,
         COMPANY_TASK_METADATA_KEY,
+        KNOWLEDGE_BUDGET_METADATA_KEY,
     }
 )
 

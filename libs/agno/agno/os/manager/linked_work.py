@@ -296,7 +296,7 @@ def stored_run(entry: Dict[str, Any], row: Any, run_context: Any) -> Any:
     return row if mine else _UNREAD
 
 
-def get_stored_run(stores: Any, run_id: str) -> Any:
+def get_stored_run(stores: Any, run_id: str, queue: Any = None) -> Any:
     """Read a run's row from the first of these databases that holds it, in a synchronous run.
 
     An asynchronous database cannot be read here. When the run is in none of the others it may be in
@@ -309,19 +309,26 @@ def get_stored_run(stores: Any, run_id: str) -> Any:
             continue
         row = store.get_run(run_id, deserialize=False)
         if row is not None:
+            if queue is not None and isinstance(row, dict) and row.get("status") == "ERROR":
+                from agno.agents.base import run_coroutine_sync
+                from agno.os.job_queue import areport_live_ticket
+
+                return run_coroutine_sync(areport_live_ticket(queue, run_id, row))
             return row
     return _UNREAD if skipped else None
 
 
-async def aget_stored_run(stores: Any, run_id: str) -> Any:
+async def aget_stored_run(stores: Any, run_id: str, queue: Any = None) -> Any:
     """Read a run's row from the first of these databases that holds it."""
+    from agno.os.job_queue import areport_live_ticket
+
     for store in stores or []:
         if isinstance(store, AsyncBaseDb):
             row = await store.get_run(run_id, deserialize=False)
         else:
             row = await asyncio.to_thread(store.get_run, run_id, deserialize=False)
         if row is not None:
-            return row
+            return await areport_live_ticket(queue, run_id, row) if isinstance(row, dict) else row
     return None
 
 
@@ -753,6 +760,7 @@ class LinkedWork:
                     authority.require("tasks", "read")
                 except PermissionError:
                     tasks_readable = False
+            queue = self.queue_worker() if self.queue_worker else None
             read: List[Tuple[Dict[str, Any], Any]] = []
             for entry in head:
                 if entry.get("kind") == "task":
@@ -769,9 +777,8 @@ class LinkedWork:
                 except PermissionError:
                     read.append((entry, _UNREAD))
                     continue
-                read.append((entry, stored_run(entry, get_stored_run(stores, entry["id"]), run_context)))
+                read.append((entry, stored_run(entry, get_stored_run(stores, entry["id"], queue), run_context)))
             found = [value for entry, value in read if entry.get("kind") == "task" and isinstance(value, dict)]
-            queue = self.queue_worker() if self.queue_worker else None
             pauses = _read_pauses(queue, _active_jobs(found)) if queue is not None else {}
             delivered: List[str] = []
             try:
@@ -802,6 +809,8 @@ class LinkedWork:
                 except PermissionError:
                     tasks_readable = False
 
+            queue = self.queue_worker() if self.queue_worker else None
+
             async def find(entry: Dict[str, Any]) -> Any:
                 if entry.get("kind") == "task":
                     if not tasks_readable:
@@ -817,12 +826,11 @@ class LinkedWork:
                         await authority.arequire(f"{entry.get('component_type')}s", "run", entry.get("component_id"))
                 except PermissionError:
                     return _UNREAD
-                return stored_run(entry, await aget_stored_run(stores, entry["id"]), run_context)
+                return stored_run(entry, await aget_stored_run(stores, entry["id"], queue), run_context)
 
             values = list(await asyncio.gather(*(find(entry) for entry in head)))
             read = list(zip(head, values))
             found = [value for entry, value in read if entry.get("kind") == "task" and isinstance(value, dict)]
-            queue = self.queue_worker() if self.queue_worker else None
             pauses = await _aread_pauses(queue, _active_jobs(found)) if queue is not None else {}
             delivered: List[str] = []
             try:

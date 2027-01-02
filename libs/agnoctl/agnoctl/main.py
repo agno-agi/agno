@@ -5,10 +5,13 @@ from rich.table import Table
 from rich.text import Text
 
 from agnoctl import __version__
+from agnoctl.commands.check import check
 from agnoctl.commands.connect import connect
 from agnoctl.commands.create import create
 from agnoctl.commands.disconnect import disconnect
+from agnoctl.commands.knowledge import knowledge_app
 from agnoctl.commands.lifecycle import down, restart, up
+from agnoctl.commands.sandbox import sandbox_app
 from agnoctl.commands.status import status
 from agnoctl.commands.tokens import tokens_app
 from agnoctl.console import BRAND_COLOR, MUTED_COLOR, console, print_info
@@ -25,7 +28,10 @@ app.command(name="connect")(connect)
 app.command(name="disconnect")(disconnect)
 app.command(name="create")(create)
 app.command(name="status")(status)
+app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(tokens_app, name="tokens")
+app.add_typer(sandbox_app, name="sandbox")
+app.command(name="check")(check)
 app.command(name="up")(up)
 app.command(name="down")(down)
 app.command(name="restart")(restart)
@@ -52,7 +58,10 @@ _GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
         "Operate",
         [
             ("agno up / down / restart", "Run your AgentOS"),
+            ("agno check", "Check the API and MCP server"),
             ("agno status", "Show the AgentOS and which agents are connected"),
+            ("agno sandbox aws", "Provision and inspect AWS AgentCore sandboxes"),
+            ("agno knowledge refresh", "Refresh a managed collection"),
         ],
     ),
     (

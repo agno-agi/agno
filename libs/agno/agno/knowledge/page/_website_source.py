@@ -147,7 +147,7 @@ class WebsitePageSource(PageSource):
         }
         # The root is probed by default. A catch-all redirect there is not evidence of a move.
         self._destinations.pop(canonical_page_url(self.base), None)
-        if self.complete:
+        if self.complete and self.verify_removals:
             self._verify_removals(pages)
         return pages
 

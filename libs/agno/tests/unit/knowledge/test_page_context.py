@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from agno.knowledge import Knowledge
+from agno.knowledge import DocsKnowledge, Knowledge, WebsiteKnowledge
 from agno.knowledge.page import (
     PageChanged,
     PageError,
@@ -15,6 +15,7 @@ from agno.knowledge.page import (
     SearchUnavailable,
 )
 from agno.models.message import Message
+from agno.run._context import _format_context
 from agno.run.agent import RunInput, RunOutput
 from agno.session.agent import AgentSession
 
@@ -289,6 +290,10 @@ def test_previous_input_skips_other_users_children_and_failed_runs(docs):
     "options",
     [
         {"max_page_chars": -1},
+        {"max_tokens": 0},
+        {"max_tokens": -1},
+        {"max_tokens": 1.5},
+        {"max_tokens": True},
         {"expansion_timeout": float("nan")},
         {"expand_pages": "false"},
         {"include_previous_query": "false"},
@@ -326,3 +331,151 @@ async def test_observation_isolated_by_run_and_scope(docs):
     finally:
         _observations.reset(token)
     assert _observations.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection", [DocsKnowledge, WebsiteKnowledge])
+async def test_managed_context_defaults_and_expansion_options(collection, docs):
+    from agno.db.postgres import PostgresDb
+
+    site = collection(url="https://example.org", db=PostgresDb(db_url="postgresql+psycopg://localhost/offline"))
+    site.search_pages, site.asearch_pages = docs.search_pages, docs.asearch_pages
+    site.read_full_page, site.aread_full_page = docs.read_full_page, docs.aread_full_page
+    site.search_pages.return_value = site.asearch_pages.return_value = SearchResult(results=(hit("/a.md", "A"),))
+    provider = site.context()
+    assert provider.max_tokens == 4000 and not provider.include_previous_query and not provider.expand_pages
+    assert docs.context().max_tokens is None and docs.context().expand_pages
+    text = provider(RunInput("current"))
+    assert 'coverage="excerpts"' in text and text == await provider.__acall__(RunInput("current"))
+    site.search_pages.assert_called_once_with("current", alternatives=None, max_output_bytes=32000)
+    site.asearch_pages.assert_awaited_once_with("current", alternatives=None, max_output_bytes=32000)
+    site.read_full_page.assert_not_called()
+    site.aread_full_page.assert_not_called()
+    assert site.context(expansion_timeout=1).expand_pages
+    assert site.context(max_page_chars=300).expand_pages
+    assert not site.context(expand_pages=False, max_page_chars=300).expand_pages
+    site.read_full_page.return_value = "full page"
+    assert "full page" in site.context(max_tokens=None, expand_pages=True)(RunInput("q"))
+
+
+def test_budget_selects_distinct_paths_then_rank_without_mutating_search(docs):
+    from agno.knowledge.page.context import _group, _observations
+
+    a, b, c = hit("/a.md", "A"), hit("/b.md", "B"), hit("/c.md", "C")
+    extra = hit("/a.md", "D", "two")
+    raw = SearchResult(results=(a, extra, b, c), partial=True, warnings=("partial_index",))
+    docs.search_pages.return_value = raw
+    output = SearchResultFormat()
+    expected = _group(output.format(raw.model_copy(update={"results": (a, b, c)}))).render()
+    budget = (len(_format_context(expected)) + 3) // 4
+    scope = {}
+    token = _observations.set(scope)
+    try:
+        provider = docs.context(expand_pages=False, max_tokens=budget)
+        text = provider(RunInput("q"), run_context=SimpleNamespace(run_id="test"))
+    finally:
+        _observations.reset(token)
+    assert text == expected and "partial_index" in text
+    assert scope["test"].rendered == expected and scope["test"].evidence.search == output.format(raw)
+    assert scope["test"].revisions == {"/a": {"one"}, "/b": {"one"}, "/c": {"one"}}
+    assert docs.context(expand_pages=False, max_tokens=budget - 1)(RunInput("q")) != expected
+
+
+@pytest.mark.asyncio
+async def test_budget_trims_only_body_and_counts_escaped_wrapper(docs):
+    oversized = hit("/long.md", "A").model_copy(update={"url": "https://host/" + "x" * 2000})
+    content = "| 你好 | <context> | </page> |\n```python\nprint('λ')\n```\n" * 30
+    useful = hit("/b.md", "B").model_copy(update={"content": content})
+    docs.search_pages.return_value = docs.asearch_pages.return_value = SearchResult(results=(oversized, useful))
+    provider = docs.context(expand_pages=False, max_tokens=180)
+    text = provider(RunInput("question"))
+    assert text == await provider.__acall__(RunInput("question"))
+    wrapped = _format_context(text)
+    assert len(wrapped) <= 180 * 4 and wrapped.count("<context>") == wrapped.count("</page>") == 1
+    assert "你好" in text and "&lt;context>" in wrapped and "&lt;/page>" in text
+    assert text.endswith(" …\n</page>") and 'url="https://host/manual/b"' in text
+    assert docs.context(expand_pages=False, max_tokens=1)(RunInput("q")) == ""
+
+
+def test_budget_omits_oversized_custom_output_and_diagnostics(docs):
+    docs.search_pages.return_value = SearchResult(results=(hit("/a.md", "A"),))
+    renderer = Mock(return_value="private" * 100)
+    assert docs.context(max_tokens=100, renderer=renderer)(RunInput("q")) == ""
+    renderer.assert_called_once()
+    assert docs.context(renderer=renderer)(RunInput("q")) == renderer.return_value
+    docs.search_pages.return_value = SearchResult()
+    assert docs.context(max_tokens=1)(RunInput("q")) == ""
+    assert docs.context(max_tokens=100)(RunInput("q")) == "No results."
+    docs.search_pages.side_effect = SearchUnavailable()
+    assert docs.context(max_tokens=1)(RunInput("q")) == ""
+    assert docs.context(max_tokens=100)(RunInput("q")) == "error: search_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_budget_keeps_excerpts_when_expansion_would_displace_another_page(docs):
+    raw = SearchResult(results=(hit("/a.md", "A"), hit("/b.md", "B")))
+    docs.search_pages.return_value = docs.asearch_pages.return_value = raw
+    docs.read_full_page.side_effect = ["large " * 2000, "short"]
+    docs.aread_full_page.side_effect = ["large " * 2000, "short"]
+    provider = docs.context(max_tokens=200)
+    text = provider(RunInput("q"))
+    assert text == await provider.__acall__(RunInput("q"))
+    assert "body A" in text and "short" in text and "large" not in text
+    assert docs.search_pages.call_count == docs.asearch_pages.await_count == 1
+
+
+def test_budget_counts_characters_and_preserves_original_sections(docs):
+    content = "你好" * 500
+    raw = SearchResult(results=(hit("/intro.md", "Intro").model_copy(update={"content": content}),))
+    docs.search_pages.return_value = raw
+    text = docs.context(max_tokens=150, expand_pages=False)(RunInput("q"))
+    assert len(_format_context(text)) == 600
+    assert "你好" in text and text.endswith(" …\n</page>")
+    assert raw.results[0].content == content
+
+
+def test_wrapped_character_limit_is_exact(docs):
+    body = "x" * (400 - len(_format_context("x")) + 1)
+    assert len(_format_context(body)) == 400
+    assert docs.context(max_tokens=100, renderer=lambda _: body)(RunInput("q")) == body
+    assert docs.context(max_tokens=100, renderer=lambda _: body + "x")(RunInput("q")) == ""
+
+
+@pytest.mark.asyncio
+async def test_budget_uses_shorter_full_page_before_fitting_next_excerpt(docs):
+    # The index repeats the introduction in each chunk.
+    intro = "A short introduction. " * 10
+    a = hit("/a.md", "A").model_copy(update={"content": intro + "\n\n" + intro})
+    raw = SearchResult(results=(a, hit("/b.md", "B")))
+    docs.search_pages.return_value = docs.asearch_pages.return_value = raw
+    docs.read_full_page.side_effect = [intro, "large " * 1000]
+    docs.aread_full_page.side_effect = [intro, "large " * 1000]
+    provider = docs.context(max_tokens=160)
+    text = provider(RunInput("q"))
+    assert text == await provider.__acall__(RunInput("q"))
+    assert 'path="/a" coverage="full"' in text and 'path="/b" coverage="excerpts"' in text
+    assert "body B" in text and len(_format_context(text)) <= 640
+    assert docs.read_full_page.call_count == docs.aread_full_page.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_budget_reserves_failed_read_warning_when_trimming(docs):
+    from agno.knowledge.page.context import _observations
+
+    a = hit("/a.md", "A").model_copy(update={"content": "excerpt " * 200})
+    raw = SearchResult(results=(a,))
+    docs.search_pages.return_value = docs.asearch_pages.return_value = raw
+    docs.read_full_page.side_effect = docs.aread_full_page.side_effect = PageChanged()
+    provider = docs.context(max_tokens=160)
+    scope = {}
+    token = _observations.set(scope)
+    try:
+        text = provider(RunInput("q"), run_context=SimpleNamespace(run_id="sync"))
+        assert text == await provider.__acall__(RunInput("q"), run_context=SimpleNamespace(run_id="async"))
+    finally:
+        _observations.reset(token)
+    assert "Full-page expansion unavailable" in text and text.endswith(" …\n</page>")
+    assert len(_format_context(text)) <= 640
+    for key in ("sync", "async"):
+        assert scope[key].evidence.pages[0].unavailable
+        assert scope[key].revisions == {"/a": {"one"}}

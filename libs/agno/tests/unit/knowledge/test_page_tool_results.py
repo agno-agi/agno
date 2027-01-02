@@ -108,6 +108,7 @@ def test_literal_grep_reports_incomplete_without_text_inference():
     )
     result = PageFileSystem(knowledge=knowledge).run_command_result("rg x /")
     assert result.partial and result.stop_reason == "deadline" and not result.is_error
+    assert result._read_revisions == {"/a.md": "r1"}
 
 
 @pytest.mark.asyncio
@@ -187,3 +188,63 @@ async def test_search_factory_parity_schema_references_and_failure(monkeypatch, 
         failed = await client.call_tool("search_docs", {"query": "fail"}, raise_on_error=False)
         assert failed.is_error
     assert calls[0][1] == {"alternatives": ["alternate"], "max_output_bytes": 32000}
+
+
+@pytest.mark.parametrize("command", ["cat /a /b", "rg -C 1 hit /", "rg hit /"])
+def test_revisions_follow_visible_output_after_clipping(command):
+    from agno.run.base import RunContext
+
+    pages = tuple(
+        SimpleNamespace(path=f"/{key}.md", revision=key, content_id=key, filesystem_version=1) for key in "ab"
+    )
+    bodies = {"/a.md": "hit " + "界" * 300, "/b.md": "hit " + "界" * 500}
+    matches = tuple(
+        GrepMatch(path=p.path, url="https://example.org", revision=p.revision, line_number=1, text=bodies[p.path])
+        for p in pages
+    )
+    knowledge = SimpleNamespace(
+        list_pages=lambda **kw: PageList.model_construct(pages=pages),
+        read_page=lambda path, **kw: SimpleNamespace(text=bodies[path], next_offset=None, revision=path[1]),
+        grep_pages=lambda *a, **kw: GrepResult(matches=matches, complete=False, stop_reason="deadline"),
+    )
+    files = PageFileSystem(knowledge=knowledge, max_output_chars=400)
+    result = files.run_command_result(command)
+    assert result.truncated and "/a.md" in result.text and result.text.count("hit ") == 1
+    assert result._read_revisions == {"/a.md": "a"}
+
+    files = PageFileSystem(knowledge=knowledge)
+    full = files.run_command_result(command)
+    prefix = full.text[: full.text.rindex("hit ") + 5]
+    budget = len(full.model_copy(update={"text": prefix}).model_dump_json().encode())
+    result = files.run_command_result(command, max_output_bytes=budget)
+    assert result.truncated and "/b.md" in result.text
+    assert result._read_revisions == {"/a.md": "a", "/b.md": "b"}
+    # The shared tool makes one final cut to fit the notice in the same byte budget.
+    run = RunOutput(run_id="run")
+    context = RunContext(run_id="run", session_id="s")
+    context._bind_references(run)
+    tool = files.tool(max_output_bytes=budget).functions["query_pages"]
+    text = tool.entrypoint(command, run_context=context).content
+    assert "Output truncated" in text and "/a.md" in text and "/b.md" not in text
+    assert run._page_revisions == {"/a": {"a"}}
+
+
+def test_regex_deadline_during_second_page_only_pins_returned_lines(monkeypatch):
+    import agno.knowledge.page._commands as commands
+
+    pages = tuple(
+        SimpleNamespace(path=f"/{key}.md", revision=key, content_id=key, filesystem_version=1) for key in "ab"
+    )
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(commands, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def read(path, **kwargs):
+        if path == "/b.md":
+            clock.now = 3
+        return SimpleNamespace(text="hit", revision=path[1], next_offset=None)
+
+    knowledge = SimpleNamespace(list_pages=lambda **kw: PageList.model_construct(pages=pages), read_page=read)
+    result = PageFileSystem(knowledge=knowledge).run_command_result("rg -C 1 hit /")
+    assert result.partial and result.stop_reason == "deadline"
+    assert "/a.md" in result.text and "/b.md" not in result.text
+    assert result._read_revisions == {"/a.md": "a"}
