@@ -211,6 +211,7 @@ class PageSource:
         self.issue_count = 0
         self.issue_codes: set[str] = set()
         self.reader = LLMsTxtReader(skip_optional=False)
+        self._index_redirects: Dict[str, str] = {}
 
     def _incomplete(self, issue: str, code: str = "invalid_index_entry") -> None:
         """Mark discovery incomplete and keep a bounded sample of reasons for the warning."""
@@ -314,7 +315,10 @@ class PageSource:
                                 if time.monotonic() > deadline or len(body) + len(chunk) > max_bytes:
                                     raise SyncFailed()
                                 body.extend(chunk)
-                            return body.decode("utf-8", errors="strict")
+                            content = body.decode("utf-8", errors="strict")
+                            if current != url and self._is_index(url):
+                                self._index_redirects[url] = current
+                            return content
                 raise SyncFailed()
             except (
                 httpx.TimeoutException,
@@ -373,7 +377,9 @@ class PageSource:
                 return
             # The reader's parser accepts sectioned indexes. A leading section also
             # exposes flat indexes without dropping their links as overview text.
-            _, entries, issues = self.reader._parse_index("## Pages\n" + content, index, line_offset=-1)
+            # Resolve relative links at the final index URL without changing the collection binding.
+            base_url = self._index_redirects.pop(index, index)
+            _, entries, issues = self.reader._parse_index("## Pages\n" + content, base_url, line_offset=-1)
             for issue in issues:
                 self._incomplete(f"{index} {issue}")
             if not entries:

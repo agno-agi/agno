@@ -3228,13 +3228,24 @@ def test_large_preview_preserves_valid_links_on_malformed_url(docs_site, broken)
     assert "secret" not in preview.model_dump_json()
 
 
-@pytest.mark.parametrize("broken", ["//[bad/secret", "https://[bad/secret"])
-def test_malformed_website_index_cannot_prune_pages_on_restart(website_site, broken):
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "- [Broken](//[bad/secret)",
+        "- [Broken](https://[bad/secret)",
+        "- [Start]()",
+        "- [Start](/start.md",
+        "- [Start](https://www.example.org:bad/start.md)",
+        "- [Start](//www.example.org:65536/start.md)",
+    ],
+)
+def test_malformed_website_index_cannot_prune_pages_on_restart(website_site, entry):
     from agno.knowledge import WebsiteKnowledge
+    from agno.os.services.knowledge import _validate_discovery
 
     website, site = website_site
     assert website.refresh().updated == 3
-    site["/llms.txt"] = f"- [Broken]({broken})"
+    site["/llms.txt"] = entry
     site["/pricing"] = "<main>Pricing</main>"
     del site["/start.md"]
     # The sitemap still supplies two pages. Read their published metadata without setup.
@@ -3242,11 +3253,23 @@ def test_malformed_website_index_cannot_prune_pages_on_restart(website_site, bro
     preview = restarted.preview_refresh()
     assert (preview.published, preview.discovered, preview.needs_inspection) == (3, 2, 2)
     assert not restarted.vector_db.embedder.calls
-    report = restarted.refresh()
+    report = restarted.refresh(validate_discovery=_validate_discovery)
     assert report.status == "partial" and report.deleted == 0
     assert "Installation instructions" in restarted.read_tool().invoke(path="/start.md").content
     assert not preview.complete and preview.issue_count and preview.potentially_removed is None
     assert "website_discovery_issue" in preview.errors
+
+
+def test_anchor_only_website_index_uses_sitemap(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = "# Example\n- [Intro](#intro)\n- [Usage](#usage)"
+    site["/pricing"] = "<main>Pricing</main>"
+    del site["/start.md"]
+    preview = website.preview_refresh()
+    assert preview.complete and not preview.errors and preview.potentially_removed == 1
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
 
 
 def test_website_preview_does_not_count_unchecked_export_as_removals(website_site):

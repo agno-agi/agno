@@ -362,17 +362,26 @@ def test_preview_rejects_non_index_redirects_before_download(monkeypatch, target
 
 
 @pytest.mark.parametrize("index_only", [True, False])
-def test_index_redirects_are_still_followed(monkeypatch, index_only):
+def test_redirected_indexes_resolve_relative_links_at_final_url(monkeypatch, index_only):
+    seen = []
+
     def handle(request):
+        seen.append(request.url.path)
         if request.url.path == "/llms.txt":
             return httpx.Response(307, headers={"location": "/docs/llms.txt"})
-        return httpx.Response(
-            200, content=b"- [A](https://docs.example.com/a.md)", headers={"content-type": "text/plain"}
-        )
+        if request.url.path == "/docs/llms.txt":
+            return httpx.Response(200, text="- [Guide](guide.md)\n- [API](api/llms.txt)")
+        if request.url.path == "/docs/api/llms.txt":
+            return httpx.Response(302, headers={"location": "/v2/llms.txt"})
+        if request.url.path == "/v2/llms.txt":
+            return httpx.Response(200, text="- [Tools](tools.md)\n- [Home](/home.md)")
+        return httpx.Response(404)
 
     source, _ = _source_with(monkeypatch, handle)
     source.index_only = index_only
-    assert source.fetch("https://docs.example.com/llms.txt", 1000).startswith("- [A]")
+    assert set(source.discover()) == {"/docs/guide.md", "/v2/tools.md", "/home.md"}
+    assert source.complete and source.url == "https://docs.example.com/llms.txt"
+    assert seen == ["/llms.txt", "/docs/llms.txt", "/docs/api/llms.txt", "/v2/llms.txt"]
 
 
 def test_markdown_page_served_as_html_is_never_stored(monkeypatch):

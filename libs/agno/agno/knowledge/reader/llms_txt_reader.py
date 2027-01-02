@@ -185,7 +185,7 @@ class LLMsTxtReader(Reader):
         """Report unsupported entries by line number only, since raw entries can carry tokens."""
         entries: List[LLMsTxtEntry] = []
         issues: List[str] = []
-        has_links = False
+        has_page_entries = False
         current_section = ""
         overview_lines: List[str] = []
 
@@ -202,18 +202,25 @@ class LLMsTxtReader(Reader):
                 link_match = _LINK_PATTERN.match(line)
                 if not link_match:
                     if _unresolved_link(line):
+                        # An empty or truncated Markdown destination is evidence of a broken index.
+                        if re.match(r"-\s+\[.*\]\(", line):
+                            has_page_entries = True
                         issues.append(f"line {number}: unsupported entry")
                     continue
-                has_links = True
                 url = link_match.group(2).strip()
-                if not url or url.startswith("#"):
+                is_anchor = url.startswith("#")
+                if not is_anchor:
+                    has_page_entries = True
+                if not url or is_anchor:
                     issues.append(f"line {number}: link without a page URL")
                     continue
                 try:
-                    if url.startswith(("http://", "https://")):
-                        urlsplit(url)  # Detect malformed authorities on absolute links too.
-                    else:
+                    if not url.startswith(("http://", "https://")):
                         url = urljoin(base_url, url)
+                    # urlsplit validates malformed ports only when the port is read.
+                    parts = urlsplit(url)
+                    if parts.scheme in ("http", "https") and (not parts.hostname or parts.port == 0):
+                        raise ValueError("Invalid HTTP authority")
                 except ValueError:
                     issues.append(f"line {number}: invalid link URL")
                     continue
@@ -227,9 +234,8 @@ class LLMsTxtReader(Reader):
                 )
 
         overview = "\n".join(overview_lines).strip()
-        # Optional website probes can return prose or ordinary lists. A recognized
-        # index entry with an invalid URL still makes discovery incomplete.
-        return overview, entries, [] if optional_probe and not has_links else issues
+        # Optional website probes can return prose, ordinary lists or an in-page table of contents.
+        return overview, entries, [] if optional_probe and not has_page_entries else issues
 
     def fetch_url(self, url: str) -> Optional[str]:
         if not is_host_allowed(url, self.allowed_hosts):
