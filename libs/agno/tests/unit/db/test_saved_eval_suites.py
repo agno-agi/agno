@@ -83,3 +83,25 @@ async def test_revision_conflict_and_visibility(db):
     assert await _call(db.get_eval_suite, suite_id) == edited
     assert await _call(db.delete_eval_suite, suite_id, expected_revision=2, user_id="alice")
     assert await _call(db.get_eval_suite, suite_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+async def test_distinct_eval_tables_keep_their_own_suites(tmp_path, adapter):
+    path = str(tmp_path / "shared.db")
+    default = adapter(db_file=path)
+    custom = adapter(db_file=path, eval_table="agno_eval")
+    definition = {
+        "name": "Lookup",
+        "cases": [{"name": "one", "input": "Details?", "criteria": "Cites sources."}],
+        "default_timeout": 90,
+    }
+    try:
+        suite = await _call(default.create_eval_suite, definition)
+        await _call(custom.create_eval_suite, definition)
+        assert await _call(custom.get_eval_suite, suite["id"]) is None
+        assert not await _call(custom.delete_eval_suite, suite["id"], expected_revision=1)
+        assert await _call(default.get_eval_suite, suite["id"]) == suite
+    finally:
+        await _call(custom.close)
+        await _call(default.close)

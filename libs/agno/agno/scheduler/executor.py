@@ -13,6 +13,7 @@ from agno.db.schemas.scheduler import (
     EVAL_SUITE_RUN_ENDPOINT_RE,
     RESERVED_RUN_METADATA_KEYS,
     RUN_ENDPOINT_RE,
+    SAVED_EVAL_SUITE_RUN_ENDPOINT_RE,
     SCHEDULE_ID_HEADER,
     SCHEDULE_OWNER_HEADER,
     SCHEDULED_RUN_METADATA_KEY,
@@ -553,7 +554,9 @@ class ScheduleExecutor:
                 timeout_seconds,
             )
         elif method == "POST" and (
-            EVAL_SUITE_RUN_ENDPOINT_RE.match(endpoint) or EVAL_SUITE_FROM_BODY_ENDPOINT_RE.match(endpoint)
+            EVAL_SUITE_RUN_ENDPOINT_RE.match(endpoint)
+            or SAVED_EVAL_SUITE_RUN_ENDPOINT_RE.match(endpoint)
+            or EVAL_SUITE_FROM_BODY_ENDPOINT_RE.match(endpoint)
         ):
             headers["Content-Type"] = "application/json"
             return await self._eval_suite_run(client, url, headers, payload if payload else None, timeout_seconds)

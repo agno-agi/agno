@@ -47,6 +47,8 @@ RUN_ENDPOINT_RE = re.compile(r"^/(agents|teams|workflows)/([^/]+)/runs/?\Z")
 # Accepts a query string, such as the run route's db_id and table, which the executor
 # forwards to the poll so both read the same database.
 EVAL_SUITE_RUN_ENDPOINT_RE = re.compile(r"^/eval-suites/([^/?#]+)/runs/?(?:\?[^#\s]*)?\Z")
+# Saved suites take the target from the body, so they do not use registered-suite permission lookup.
+SAVED_EVAL_SUITE_RUN_ENDPOINT_RE = re.compile(r"^/saved-eval-suites/[^/?#]+/runs/?(?:\?[^#\s]*)?\Z")
 # Matches the endpoint that runs the eval suite posted in the request body, with the same query parameters.
 EVAL_SUITE_FROM_BODY_ENDPOINT_RE = re.compile(r"^/eval-suites/?(?:\?[^#\s]*)?\Z")
 
