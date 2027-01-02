@@ -3739,7 +3739,7 @@ class Knowledge(RemoteKnowledge):
         return digest if isinstance(digest, str) else None
 
     def _prepare_page_child(
-        self, content: Content, source_url: str, source_docs: List[Document]
+        self, content: Content, source_url: str, source_docs: List[Document], previous_ids: Optional[Set[str]] = None
     ) -> Tuple[Content, Optional[str], Optional[str], str, Optional[str]]:
         """Build the child Content for one page's URL group.
 
@@ -3749,6 +3749,12 @@ class Knowledge(RemoteKnowledge):
         before any header injection, so provenance decoration never forces a re-embed.
         """
         doc_hash = self._build_document_content_hash(source_docs[0], content)
+        # Keep legacy pages recorded by this site. New pages belong to the
+        # collection-scoped parent, even when another collection reads the same URL.
+        if self.contents_db is not None and content.id and previous_ids is not None:
+            original_id = generate_id(doc_hash)
+            if original_id != content.id and original_id not in previous_ids:
+                doc_hash = hashlib.sha256(json.dumps([content.id, doc_hash]).encode()).hexdigest()
         first = source_docs[0]
         meta = first.meta_data or {}
         error = meta.get("error")
@@ -3896,8 +3902,11 @@ class Knowledge(RemoteKnowledge):
         source_kind: Optional[str] = None
         site_owns_vectors = False
 
+        previous_ids = set(previous_children)
         for source_url, source_docs in docs_by_source.items():
-            child, digest, error, extractor, doc_source = self._prepare_page_child(content, source_url, source_docs)
+            child, digest, error, extractor, doc_source = self._prepare_page_child(
+                content, source_url, source_docs, previous_ids
+            )
             if child.id == content.id:
                 # A document whose URL is the insert URL itself (e.g. an llms.txt overview)
                 # hashes to the site row's own id. Its vectors stay under the site hash as
@@ -4095,8 +4104,11 @@ class Knowledge(RemoteKnowledge):
         source_kind: Optional[str] = None
         site_owns_vectors = False
 
+        previous_ids = set(previous_children)
         for source_url, source_docs in docs_by_source.items():
-            child, digest, error, extractor, doc_source = self._prepare_page_child(content, source_url, source_docs)
+            child, digest, error, extractor, doc_source = self._prepare_page_child(
+                content, source_url, source_docs, previous_ids
+            )
             if child.id == content.id:
                 # See the matching branch in _aload_url_page_groups.
                 if error is None:
@@ -4651,7 +4663,7 @@ class Knowledge(RemoteKnowledge):
         return bool(
             self.contents_db is not None
             and not content.file_type
-            and (content.path or (content.file_data and content.file_data.content is not None))
+            and (content.path or content.url or (content.file_data and content.file_data.content is not None))
         )
 
     def _owns_upload(self, row: Optional[KnowledgeRow], content: Content, parent_id: Optional[str] = None) -> bool:

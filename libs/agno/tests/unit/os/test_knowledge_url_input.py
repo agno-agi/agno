@@ -133,7 +133,8 @@ def test_scalar_identity_completion_dedup_and_owner(local):
         return response.json()["id"]
 
     first = upload()
-    expected_hash = hashlib.sha256((hashlib.sha256(b"alice").hexdigest()[:16] + ":" + A + ":" + A).encode()).hexdigest()
+    source = hashlib.sha256(b"alice").hexdigest()[:16] + ":" + A + ":" + A
+    expected_hash = hashlib.sha256(json.dumps([kb.name, source]).encode()).hexdigest()
     assert first == generate_id(expected_hash)
     assert upload() == first
     assert len(reader.calls) == vectors.writes == 1
@@ -174,3 +175,62 @@ def test_remote_array_is_forwarded_unchanged(monkeypatch):
         response = client.post("/knowledge/content", data={"url": value})
     assert response.status_code == 202
     assert remote_client.upload_knowledge_content.call_args.kwargs["url"] == value
+
+
+@pytest.mark.parametrize("legacy_owner", ["Docs", None])
+def test_same_url_in_shared_catalog_preserves_legacy_owner_and_vectors(tmp_path, legacy_owner):
+    from agno.db.schemas.knowledge import KnowledgeRow
+
+    db = SqliteDb(db_file=str(tmp_path / "shared.db"))
+    reader, vectors = LocalReader(), LocalVectors()
+    collections = [
+        Knowledge(name=name, db=db, vector_db=vectors, readers={"local": reader}) for name in ("Docs", "Manual", None)
+    ]
+    # Earlier URL uploads used the same ID in every collection.
+    legacy_id = generate_id(hashlib.sha256(f"{A}:{A}".encode()).hexdigest())
+    db.upsert_knowledge_content(KnowledgeRow(id=legacy_id, name=A, description="", linked_to=legacy_owner))
+    app = FastAPI()
+    app.include_router(routes.get_knowledge_router(collections))
+    with TestClient(app) as client:
+
+        def upload(kb):
+            response = client.post(
+                "/knowledge/content", params={"knowledge_id": kb.id}, data={"url": A, "reader_id": "local"}
+            )
+            assert response.status_code == 202
+            return response.json()["id"]
+
+        ids = [upload(kb) for kb in collections]
+        assert len(set(ids)) == 3
+        assert [upload(kb) for kb in collections] == ids
+        assert vectors.writes == 3
+        assert {docs[0].content_id for docs in vectors.rows.values()} == set(ids)
+        for kb, content_id in zip(collections, ids):
+            assert (content_id == legacy_id) == (kb.name == legacy_owner)
+            assert [row.id for row in kb.get_content()[0]] == [content_id]
+            assert kb.get_content_status(content_id)[0] == "completed"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_refresh_reuses_the_selected_url_row(local, legacy):
+    from agno.db.schemas.knowledge import KnowledgeRow
+    from agno.knowledge.content import Content
+
+    client, kb, reader, vectors = local
+    source = Content(name="Guide", url=A, user_id="alice")
+    content_id = generate_id(kb._build_content_hash(source, scoped=not legacy))
+    kb.db.upsert_knowledge_content(
+        KnowledgeRow(
+            id=content_id,
+            name=source.name,
+            description="",
+            linked_to=kb.name,
+            user_id=source.user_id,
+            metadata={"_agno": {"source_url": A, "source_type": "url", "reader_id": "local"}},
+        )
+    )
+    response = client.post(f"/knowledge/content/{content_id}/refresh")
+    assert response.status_code == 202, response.text
+    assert reader.calls == [A] and vectors.writes == 1
+    assert [row.id for row in kb.get_content(user_id="alice")[0]] == [content_id]
+    assert next(iter(vectors.rows.values()))[0].content_id == content_id

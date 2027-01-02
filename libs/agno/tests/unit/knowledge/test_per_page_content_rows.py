@@ -1216,3 +1216,22 @@ def test_skip_if_exists_records_vector_ownership_sync(tmp_path):
     assert vector_db.writes == []
     vector_db.delete_by_content_id = lambda cid, user_id=None: False
     assert kb.remove_content_by_id(row.id) is False
+
+
+async def test_same_site_in_two_collections_keeps_separate_pages_and_vectors(vector_db, tmp_path):
+    docs = _kb(tmp_path, vector_db)
+    manual = Knowledge(db=docs.db, name="Manual", vector_db=vector_db)
+    reader = FakePagesReader({PAGE_ONE: "first", PAGE_TWO: "second"})
+    docs.insert(url=SITE_URL, reader=reader)
+    original = {row.id for row in docs.get_content()[0]}
+    await manual.ainsert(url=SITE_URL, reader=reader)
+    copies = {row.id for row in manual.get_content()[0]}
+    assert len(original) == len(copies) == 3
+    assert original.isdisjoint(copies)
+    assert len({doc.content_id for doc in vector_db.inserted_documents}) == 4
+    await docs.ainsert(url=SITE_URL, reader=reader)
+    assert {row.id for row in docs.get_content()[0]} == original
+    deleted = _record_deletes(vector_db)
+    assert manual.remove_all_content()
+    assert {row.id for row in _rows(docs)} == original
+    assert original.isdisjoint(key for key, _ in deleted)

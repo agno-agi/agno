@@ -964,6 +964,11 @@ def attach_routes(
             )
             candidate.content_hash = knowledge._build_content_hash(candidate)
             candidate.id = generate_id(candidate.content_hash)
+            # The selected collection already owns this row. Older URL uploads
+            # omitted the collection from the hash.
+            if candidate.id != content_id:
+                candidate.content_hash = knowledge._build_content_hash(candidate, scoped=False)
+                candidate.id = generate_id(candidate.content_hash)
             if candidate.id == content_id:
                 content = candidate
                 break
