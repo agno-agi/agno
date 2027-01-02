@@ -64,7 +64,7 @@ def _auth(sub, scopes=None):
 class _System:
     """One AgentOS with a runner role and a viewer role, and the executor that fires its schedules."""
 
-    def __init__(self, tmp_path, **authorization):
+    def __init__(self, tmp_path, *, user_isolation=False, **authorization):
         self.db = SqliteDb(db_file=str(tmp_path / "os.db"))
         self.authz = Authorization(
             verification_keys=[SECRET],
@@ -86,6 +86,7 @@ class _System:
             agents=[research],
             evals=[EvalSuite(id="checks", name="Checks", cases=[case])],
             authorization=self.authz,
+            user_isolation=user_isolation,
             user_directory=self.directory,
             internal_service_token=INTERNAL_TOKEN,
             telemetry=False,
@@ -230,3 +231,28 @@ async def test_a_schedule_with_no_owner_is_not_asked(tmp_path):
         name="system", cron="0 9 * * *", endpoint=ENDPOINT, payload={"message": "tick"}
     )
     assert await system.fire(system.db.get_schedule(schedule.id)) == "fired"
+
+
+@pytest.mark.asyncio
+async def test_saved_suite_schedule_fires_as_its_owner_and_rechecks_target(tmp_path):
+    system = _System(tmp_path, user_isolation=True)
+    owner = "alice@example.com"
+    system.authz.assign(owner, "evaluator")
+    headers = _auth(owner)
+    definition = {"name": "Checks", "cases": [{"name": "lookup", "input": "tick", "expected_tool_calls": ["lookup"]}]}
+    saved = system.client.post("/saved-eval-suites", json=definition, headers=headers).raise_for_status().json()
+    path = "/saved-eval-suites/" + saved["id"]
+    payload = {"agent_id": "research", "revision": 1}
+    row = system.saved_through_the_api("suite", headers, endpoint=path + "/runs", payload=payload)
+    assert row["user_id"] == owner
+    # The fixture model calls no tools. A failed check proves the owner could load and run their suite.
+    assert "1 of 1 cases failed" in await system.fire(row)
+    system.authz.set_role(owner, "eval_viewer")
+    assert "Schedule owner is not authorized to run this target" in await system.fire(row)
+    system.authz.set_role(owner, "evaluator")
+    system.client.put(path + "?expected_revision=1", json=definition, headers=headers).raise_for_status()
+    assert "suite has changed" in await system.fire(row)
+    system.client.patch(
+        "/schedules/" + row["id"], json={"payload": {**payload, "revision": 2}}, headers=headers
+    ).raise_for_status()
+    assert "1 of 1 cases failed" in await system.fire(row)

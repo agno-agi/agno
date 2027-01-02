@@ -149,5 +149,11 @@ An actual timeout still counts as an error.
 
 A schedule can post the same run body to the saved suite run endpoint. The
 scheduler records the eval run ID and marks the schedule run failed if the
-checks fail. With authorization enabled, scheduling this endpoint requires
-admin access.
+checks fail. With user isolation enabled, schedule your own suite. You need
+`schedules:write`, `evals:read`, `evals:write` and run access to the target.
+
+Schedules pin the suite revision. After any edit, including a rename, firings
+return HTTP 409 until you review the changes and update the schedule. Send
+`PATCH /schedules/{schedule_id}` with the full run payload, for example
+`{"payload": {"agent_id": "assistant", "revision": 2}}`. Keep any selectors
+or target version you want to use.

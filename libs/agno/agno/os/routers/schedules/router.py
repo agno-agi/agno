@@ -298,7 +298,7 @@ def get_schedule_router(
             raise HTTPException(status_code=422, detail=f"Invalid cron expression: {body.cron_expr}")
         if not validate_timezone(body.timezone):
             raise HTTPException(status_code=422, detail=f"Invalid timezone: {body.timezone}")
-        await _require_endpoint_permission(request, body.endpoint, body.method)
+        await _require_endpoint_permission(request, body.endpoint, body.method, payload=body.payload)
 
         # A schedule aimed at an archived component can only 404 at fire time:
         # refuse the create instead of accepting an armed dead schedule.
@@ -487,6 +487,7 @@ def get_schedule_router(
                 request,
                 updates.get("endpoint", existing["endpoint"]),
                 updates.get("method", existing.get("method") or "POST"),
+                payload=updates.get("payload", existing.get("payload")),
             )
 
         # Repointing at an archived component is refused for the same reason
@@ -629,7 +630,9 @@ def get_schedule_router(
             # below would ask for the admin scope on the token, which an admin role in the store does not put there.
         else:
             # Re-arming puts the endpoint back on the poller, so it needs the same permission as creating it.
-            await _require_endpoint_permission(request, existing["endpoint"], existing.get("method") or "POST")
+            await _require_endpoint_permission(
+                request, existing["endpoint"], existing.get("method") or "POST", payload=existing.get("payload")
+            )
 
         # A schedule aimed at an archived component can only 404 at fire time;
         # refuse the re-arm until the component is restored. Identical
@@ -746,7 +749,9 @@ def get_schedule_router(
             raise HTTPException(status_code=409, detail="Schedule is disabled")
 
         # Firing runs the endpoint under the internal service token, so re-check the caller's own permission.
-        await _require_endpoint_permission(request, existing["endpoint"], existing.get("method") or "POST")
+        await _require_endpoint_permission(
+            request, existing["endpoint"], existing.get("method") or "POST", payload=existing.get("payload")
+        )
 
         from agno.company.routine_binding import stored_binding
         from agno.db.schemas.scheduler import Schedule

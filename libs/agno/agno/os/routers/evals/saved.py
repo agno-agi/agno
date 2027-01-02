@@ -96,7 +96,14 @@ def _bind_target(saved: SavedEvalSuite, target: SavedEvalSuiteRunInput) -> EvalS
         )
     if not cases:
         raise HTTPException(status_code=400, detail="No cases match the given tag or name")
-    body = EvalSuiteInput(name=saved.name, cases=cases, default_timeout=saved.default_timeout, **options)
+    body = EvalSuiteInput(
+        name=saved.name,
+        cases=cases,
+        default_timeout=saved.default_timeout,
+        tag=target.tag,
+        case_name=target.case_name,
+        **options,
+    )
     body._saved_definition = saved
     return body
 
