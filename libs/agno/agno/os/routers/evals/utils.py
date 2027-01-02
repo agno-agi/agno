@@ -19,7 +19,7 @@ from agno.eval.metrics import Metric
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, _arun_selected
-from agno.exceptions import ComponentRehydrationError, EvalError, RunCancelledException
+from agno.exceptions import ComponentRehydrationError, EvalError, InputCheckError, RunCancelledException
 from agno.models.base import Model
 from agno.models.utils import get_model
 from agno.os.routers.evals.schemas import EvalRunInput, EvalSchema, EvalSuiteInput
@@ -291,17 +291,32 @@ def _same_suite_inputs(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
         return "cases" not in left and "cases" not in right
 
     def definition(inputs: Dict[str, Any]) -> Dict[str, Any]:
-        # A saved suite assigns fresh session ids on every run. Compare the grouping of turns.
+        # Each target needs fresh history. Only the grouping of turns must match.
         sessions: Dict[str, int] = {}
         cases = []
         for case in inputs["cases"]:
             row = {k: v for k, v in case.items() if k not in ("agent_id", "team_id")}
-            if row.get("session_id") and inputs.get("suite_revision") is not None:
+            if row.get("session_id"):
                 row["session_id"] = sessions.setdefault(row["session_id"], len(sessions))
             cases.append(row)
         return {**{k: v for k, v in inputs.items() if k != "version"}, "cases": cases}
 
     return definition(left) == definition(right)
+
+
+def _target_fingerprint(db: BaseDb, row: Dict[str, Any]) -> str:
+    """Include member pins and editable child drafts, which live outside the team's config."""
+    config = row["config"]
+    if config.get("members"):
+        members = []
+        for link in db.get_links(row["component_id"], row["version"], link_kind="member"):
+            child_id, version = link["child_component_id"], link["child_version"]
+            child = db.get_config(component_id=child_id, version=version)
+            if not child:
+                raise HTTPException(status_code=422, detail="Cannot resolve the stored evaluation target")
+            members.append((child_id, version, _target_fingerprint(db, child)))
+        config = {"config": config, "members": members}
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
 def _resolve_studio_target(
@@ -338,6 +353,7 @@ def _resolve_studio_target(
         row = db.get_config(component_id=component_id, version=resolved)
         if not row or (version is None and row.get("stage") != "published"):
             raise missing
+        fingerprint = _target_fingerprint(db, row)
         target: Any
         if agent_id:
             target = get_agent_by_id(
@@ -353,16 +369,16 @@ def _resolve_studio_target(
         raise HTTPException(status_code=422, detail="Cannot resolve the stored evaluation target") from exc
     if target is None or target._version != resolved or target._stage != row.get("stage"):
         raise missing
-    if target._stage == "draft" and row != db.get_config(component_id=component_id, version=resolved):
-        raise HTTPException(status_code=409, detail="Draft changed while loading the evaluation target")
+    if target._stage == "draft":
+        latest = db.get_config(component_id=component_id, version=resolved)
+        if not latest or latest != row or _target_fingerprint(db, latest) != fingerprint:
+            raise HTTPException(status_code=409, detail="Draft changed while loading the evaluation target")
     if isinstance(target, Agent):
         apply_filesystem_user_isolation(target, user_isolation)
     elif isinstance(target, Team):
         target.store_member_responses = True
     else:
         raise HTTPException(status_code=501, detail="Eval suites require a local agent or team")
-    # A draft can be edited in place while a durable ticket waits. Pin its contents too.
-    fingerprint = hashlib.sha256(json.dumps(row["config"], sort_keys=True).encode()).hexdigest()
     return target, fingerprint
 
 
@@ -852,7 +868,6 @@ async def arun_queued_eval_suite(
 
     authority = current_authorization()
     if authority is not None and authority.context._credential_id:
-        from agno.exceptions import InputCheckError
         from agno.os.authz.run_context import _check_job_credential
 
         target = eval_suite._target
@@ -869,10 +884,13 @@ async def arun_queued_eval_suite(
     if authority is not None and stored_target is not None:
         # A managed role can change while the ticket waits. Preview is a separate
         # grant from running a published component.
-        await authority.arequire("evals", "write")
-        await authority.arequire("agents" if isinstance(stored_target, Agent) else "teams", "run", stored_target.id)
-        if payload["preview"]["privileged"] and stored_target._stage == "draft":
-            await authority.arequire("agent_os", "admin")
+        try:
+            await authority.arequire("evals", "write")
+            await authority.arequire("agents" if isinstance(stored_target, Agent) else "teams", "run", stored_target.id)
+            if payload["preview"]["privileged"] and stored_target._stage == "draft":
+                await authority.arequire("agent_os", "admin")
+        except PermissionError as exc:
+            raise InputCheckError(str(exc)) from exc
     selected = eval_suite._resolve(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
         raise EvalError("No cases match the given tag or name")

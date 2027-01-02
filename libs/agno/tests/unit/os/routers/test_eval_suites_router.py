@@ -1750,15 +1750,20 @@ def test_posted_code_target_refuses_versions(client):
         run.assert_not_called()
 
 
-@pytest.mark.parametrize("edit", [False, True])
-def test_queued_posted_suite_pins_target_and_refuses_changed_draft(studio_db, edit):
-    from agno.exceptions import EvalError
-
+@pytest.fixture
+def studio_queue(studio_db):
     agent_os = AgentOS(id=TEST_OS_ID, db=studio_db, telemetry=False)
     app = agent_os.get_app()
     store = InMemoryQueueStore()
     app.state.queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
-    client = TestClient(app)
+    return TestClient(app), store, agent_os
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_queued_posted_suite_pins_target_and_refuses_changed_draft(studio_db, studio_queue, edit):
+    from agno.exceptions import EvalError
+
+    client, store, agent_os = studio_queue
     response = client.post("/eval-suites?background=true", json=_posted_suite(version=2 if edit else None))
     assert response.status_code == 202, response.text
     run_id = response.json()["id"]
@@ -1825,20 +1830,109 @@ def test_draft_only_team_requires_explicit_version_and_correct_kind(studio_db):
         assert run.call_args.args[0].instructions == "Triage"
 
 
-def test_queued_studio_target_rechecks_run_access(studio_db):
+def test_queued_studio_target_rechecks_run_access(studio_queue):
+    from agno.exceptions import InputCheckError
     from agno.os.auth import _default_authorization_provider
     from agno.os.authz.provider import AuthorizationContext
     from agno.run.authorization import RunAuthorization, authorization_scope
 
-    agent_os = AgentOS(id=TEST_OS_ID, db=studio_db, telemetry=False)
-    app = agent_os.get_app()
-    store = InMemoryQueueStore()
-    app.state.queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
-    client = TestClient(app)
+    client, store, agent_os = studio_queue
     response = client.post("/eval-suites?background=true", json=_posted_suite(version=1))
     job = asyncio.run(store.get_job(response.json()["id"]))
     authority = RunAuthorization(_default_authorization_provider(), AuthorizationContext(scopes=["evals:write"]))
     with authorization_scope(lambda: authority), patch.object(Agent, "arun") as run:
-        with pytest.raises(PermissionError, match="agents:assistant:run"):
+        with pytest.raises(InputCheckError, match="agents:assistant:run") as denied:
             asyncio.run(arun_queued_eval_suite(agent_os.dbs, None, None, None, job, _holds_lease, agent_os=agent_os))
+        assert QueueWorker._is_permanent_failure(denied.value)
         run.assert_not_called()
+
+
+def test_posted_comparison_matches_conversations_by_group(studio_db):
+    client = TestClient(AgentOS(db=studio_db, telemetry=False).get_app())
+
+    def submit(version, first, second):
+        body = _posted_suite(version=version)
+        body["cases"][0]["session_id"] = first
+        body["cases"][1]["session_id"] = second
+        return client.post("/eval-suites", json=body).json()["id"]
+
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        baseline = submit(1, "before", "before")
+        candidate = submit(2, "after", "after")
+        split = submit(2, "one", "two")
+    params = {"baseline_run_id": baseline}
+    result = client.get(f"/eval-runs/{candidate}/comparison", params=params)
+    assert result.status_code == 200, result.text
+    assert result.json()["summary"]["comparable"] == 2
+    assert client.get(f"/eval-runs/{split}/comparison", params=params).status_code == 400
+
+
+@pytest.mark.parametrize("case_name", [None, "multiplies"])
+def test_compare_pre_versioned_posted_run(studio_db, case_name):
+    code = Agent(id="source", name="Source")
+    client = TestClient(AgentOS(agents=[code], db=studio_db, telemetry=False).get_app())
+    body = _posted_suite(case_name=case_name)
+    for case in body["cases"]:
+        case["agent_id"] = code.id
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        original = client.post("/eval-suites", json=body).json()
+        current = client.post("/eval-suites", json=_posted_suite(version=1, case_name=case_name)).json()
+    # Old posted runs only stored a manifest when sampled.
+    legacy = studio_db.get_eval_run(original["id"])
+    legacy.eval_input.pop("version")
+    legacy.eval_data.pop("manifest")
+    if case_name:
+        legacy.eval_data["manifest"] = {"sampled": True}
+    legacy.run_id = "legacy"
+    studio_db.create_eval_run(legacy)
+    result = client.get(f"/eval-runs/{current['id']}/comparison", params={"baseline_run_id": "legacy"})
+    assert result.status_code == 200, result.text
+    assert result.json()["baseline_target"] == {"agent_id": "source", "team_id": None, "version": None, "stage": None}
+    assert result.json()["summary"]["comparable"] == (1 if case_name else 2)
+    assert result.json()["summary"]["sampled"] == bool(case_name)
+
+
+def test_unpinned_retry_after_publish_returns_original_version(studio_db, studio_queue):
+    client, store, _ = studio_queue
+    headers = {"Idempotency-Key": "same-submission"}
+    path = "/eval-suites?background=true"
+    first = client.post(path, json=_posted_suite(), headers=headers)
+    assert first.status_code == 202
+    studio_db.upsert_config(component_id="assistant", config={"instructions": "Third"}, stage="published")
+    retry = client.post(path, json=_posted_suite(), headers=headers)
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["id"] == first.json()["id"]
+    assert retry.json()["eval_input"]["version"] == 1
+    for change in ({"version": 1}, {"version": 3}, {"case_name": "adds"}):
+        assert client.post(path, json=_posted_suite(**change), headers=headers).status_code == 409
+    assert len(store._jobs) == 1
+
+
+@pytest.mark.parametrize("change", ["none", "edit", "repin"])
+def test_queued_team_checks_nested_member_pins(studio_db, studio_queue, change):
+    from agno.exceptions import EvalError
+
+    client, store, agent_os = studio_queue
+    member = Agent(id="helper", instructions="First")
+    nested = Team(id="nested", members=[member])
+    team = Team(id="desk", members=[nested])
+    version = team.save(db=studio_db, stage="draft")
+    case = {"name": "lookup", "input": "10 times 5", "expected_tool_calls": ["multiply"], "team_id": "desk"}
+    response = client.post("/eval-suites?background=true", json=_posted_suite(version=version, cases=[case]))
+    assert response.status_code == 202, response.text
+    job = asyncio.run(store.get_job(response.json()["id"]))
+    if change == "edit":
+        studio_db.upsert_config(component_id="helper", version=1, config={"instructions": "Edited"})
+    elif change == "repin":
+        new_version = member.save(db=studio_db, stage="draft")
+        link = studio_db.get_links("nested", 1)[0]
+        studio_db.upsert_config(component_id="nested", version=1, links=[{**link, "child_version": new_version}])
+    with patch.object(Team, "arun", autospec=True, side_effect=_tool_run) as run:
+        execution = arun_queued_eval_suite(agent_os.dbs, None, None, None, job, _holds_lease, agent_os=agent_os)
+        if change == "none":
+            assert asyncio.run(execution) is True
+            assert run.call_args.args[0].members[0].members[0].instructions == "First"
+        else:
+            with pytest.raises(EvalError, match="changed"):
+                asyncio.run(execution)
+            run.assert_not_called()

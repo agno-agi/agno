@@ -27,6 +27,10 @@ suite against a published Studio agent and a draft. The top-level `version` on
 published version. Drafts require preview access. The comparison reads the two
 saved runs without publishing or changing the live agent.
 
+For a multi-turn comparison, use a fresh `session_id` for each target. Keep the
+same turns grouped together in both runs so the candidate starts without the
+baseline's conversation history.
+
 ## Files
 
 - `suite_basic.py` - Two cases (judge + reliability checks) run through the built-in `cli()`.

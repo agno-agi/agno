@@ -145,6 +145,28 @@ async def _require_eval_read(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Reading a baseline requires evals:read")
 
 
+def _comparison_data(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Older posted code runs have no manifest, or only a sampled flag."""
+    data = row["eval_data"]
+    inputs = row["eval_input"]
+    if "cases" not in inputs or "version" in inputs:
+        return data
+    manifest = {
+        **(data.get("manifest") or {}),
+        "suite_id": inputs["name"],
+        "target": {"agent_id": row.get("agent_id"), "team_id": row.get("team_id"), "version": None, "stage": None},
+    }
+    return {**data, "manifest": manifest}
+
+
+def _suite_submission(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A retry must match the requested pin even if the live version has moved."""
+    inputs = payload["record"]["eval_input"]
+    if "requested_version" in payload:
+        return {**inputs, "version": payload["requested_version"]}
+    return inputs
+
+
 async def _baseline(
     request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, inputs: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -442,9 +464,9 @@ def attach_routes(
         try:
             return compare_runs(
                 candidate_run_id,
-                candidate["eval_data"],
+                _comparison_data(candidate),
                 baseline_id,
-                baseline["eval_data"],
+                _comparison_data(baseline),
                 suite_id=inputs.get("suite_id") or inputs["name"],
             )
         except ValueError as e:
@@ -1101,10 +1123,8 @@ def attach_routes(
                     existing_payload = existing.get("payload") or {}
                     if (
                         existing.get("user_id") != creator_user_id
-                        or existing_payload["record"].get("eval_input") != eval_input
-                        or any(
-                            existing_payload.get(k) != queued_payload.get(k) for k in ("db_id", "table", "fingerprint")
-                        )
+                        or _suite_submission(existing_payload) != _suite_submission(queued_payload)
+                        or any(existing_payload.get(k) != queued_payload.get(k) for k in ("db_id", "table"))
                     ):
                         raise HTTPException(status_code=409, detail="Idempotency key belongs to another request")
                     existing_run = None
@@ -1476,8 +1496,8 @@ def attach_routes(
             stored_target, fingerprint = await asyncio.to_thread(
                 _resolve_studio_target, agent_os, agent_id, team_id, eval_suite_input.version, **preview
             )
+            pin = {"preview": preview, "fingerprint": fingerprint, "requested_version": eval_suite_input.version}
             eval_suite_input = eval_suite_input.model_copy(update={"version": stored_target._version})
-            pin = {"preview": preview, "fingerprint": fingerprint}
         eval_suite = build_posted_suite(eval_suite_input, agent_id, team_id, agents, teams, stored_target)
         eval_run = await _run_eval_suite(
             request,
