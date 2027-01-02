@@ -1,9 +1,11 @@
 """Save, run and compare reusable AgentOS eval suites in conversation."""
 
 import asyncio
+import hashlib
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
+from uuid import uuid4
 from weakref import ref
 
 from fastapi import HTTPException, Request, Response
@@ -13,9 +15,16 @@ from agno.db.schemas.evals import EvalType
 from agno.eval.comparison import _evidence, compare_runs
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.evals.saved import _call, _suite
-from agno.os.routers.evals.schemas import SavedEvalCase, SavedEvalSuiteDefinition, SavedEvalSuiteRunInput
+from agno.os.routers.evals.schemas import (
+    SavedEvalCase,
+    SavedEvalSuite,
+    SavedEvalSuiteDefinition,
+    SavedEvalSuiteRunInput,
+)
 from agno.run import RunContext
 from agno.run.authorization import requires_permission
+from agno.tools.function import UserInputField
+from agno.tools.input_required import ToolInputRequired, tool_resume
 from agno.tools.toolkit import Toolkit
 from agno.utils.log import log_error
 
@@ -126,10 +135,78 @@ def _compare(row: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _protected_changes(current: SavedEvalSuite, proposed: SavedEvalSuiteDefinition) -> List[Dict[str, Any]]:
+    """Independent additions preserve existing checks, order and conversation boundaries."""
+    before = {c.name: c for c in current.cases}
+    after = {c.name: c for c in proposed.cases}
+    labels = {c.conversation for c in current.cases if c.conversation}
+    changes: List[Dict[str, Any]] = []
+    old_order = [k for k in before if k in after]
+    new_order = [k for k in after if k in before]
+    if old_order != new_order:
+        changes.append({"order_before": old_order, "order_after": new_order})
+    for name, case in before.items():
+        if name not in after:
+            changes.append({"removed": case.model_dump(exclude_none=True)})
+        elif case != after[name]:
+            old, new = case.model_dump(), after[name].model_dump()
+            changes.append(
+                {"case": name, "changes": {k: {"before": old[k], "after": new[k]} for k in old if old[k] != new[k]}}
+            )
+    added = [c for c in proposed.cases if c.name not in before]
+    if changes or any(c.conversation in labels for c in added):
+        for position, item in enumerate(proposed.cases, 1):
+            if item.name not in before:
+                changes.append({"added_at": position, "case": item.model_dump(exclude_none=True)})
+    return changes
+
+
+def _require_edit_approval(
+    current: SavedEvalSuite, proposed: SavedEvalSuiteDefinition, ctx: Optional[RunContext], user: Optional[str]
+) -> None:
+    changes = _protected_changes(current, proposed)
+    resume = tool_resume.get()
+    if not changes and resume is None:
+        return
+    if ctx is None:
+        raise ValueError("Changing existing checks requires an interactive approval.")
+    # Resume state comes from the stored requirement, never a model argument.
+    binding = {
+        "suite_id": current.id,
+        "revision": current.revision,
+        "user_id": user,
+        "session_id": ctx.session_id,
+        "run_id": ctx.run_id,
+        "proposal": hashlib.sha256(proposed.model_dump_json().encode()).hexdigest(),
+    }
+    if resume is not None:
+        if resume.declined or resume.answers.get("approve_eval_edit") is not True or resume.state != binding:
+            raise ValueError(
+                "Eval update not approved. The suite was not changed. Stop here. "
+                "If the user later requests a new review, read the current suite and call save_eval_suite again "
+                "to open a new approval."
+            )
+        return
+    summary = {"suite": current.name, "proposed_name": proposed.name, "revision": current.revision, "changes": changes}
+    raise ToolInputRequired(
+        source="eval_suite_edit",
+        pause_id=uuid4().hex,
+        resume_state=binding,
+        user_input_schema=[
+            UserInputField(
+                name="approve_eval_edit",
+                field_type=bool,
+                description="Approve all changes to this saved eval?\n"
+                + json.dumps(summary, ensure_ascii=True, indent=2),
+            )
+        ],
+    )
+
+
 async def _answer(action: Awaitable[Dict[str, Any]]) -> str:
     try:
         return json.dumps({"ok": True, **await action}, default=str)
-    except PermissionError:
+    except (PermissionError, ToolInputRequired):
         raise
     except HTTPException as exc:
         if exc.status_code == 403:
@@ -291,8 +368,13 @@ class EvalTools(Toolkit):
         expected_revision: Optional[int] = None,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Create a saved suite or replace all cases using suite_id and expected_revision. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Set allow_additional_tool_calls=false to fail if other tools are called. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
-        return asyncio.run(self.asave_eval_suite(name, cases, suite_id, expected_revision, _agno_run_context))
+        """Create a saved suite or replace all cases using suite_id and expected_revision. Keep existing cases intact for additions. Editing or removing a case, reordering turns or extending an existing conversation pauses for one maintainer approval. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Set allow_additional_tool_calls=false to fail if other tools are called. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
+        try:
+            return asyncio.run(self.asave_eval_suite(name, cases, suite_id, expected_revision, _agno_run_context))
+        except ToolInputRequired:
+            return json.dumps(
+                {"ok": False, "error": "Existing checks require approval in an async chat. Nothing changed."}
+            )
 
     @requires_permission()
     async def asave_eval_suite(
@@ -319,7 +401,10 @@ class EvalTools(Toolkit):
         if suite_id:
             access = await self._access(ctx, "PUT", f"/saved-eval-suites/{suite_id}", "read", "write")
             current = _suite(await access.call(access.db.get_eval_suite, suite_id))
+            if expected_revision != current.revision:
+                raise ValueError("The suite has changed. Read the current revision and try again.")
             definition.default_timeout = current.default_timeout
+            _require_edit_approval(current, definition, ctx, getattr(access.request.state, "user_id", None))
             row = await access.call(
                 access.db.update_eval_suite, suite_id, definition.model_dump(), expected_revision=expected_revision
             )

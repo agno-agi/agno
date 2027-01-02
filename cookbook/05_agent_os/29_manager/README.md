@@ -127,6 +127,12 @@ delegates eval work to it. To give the same tools to another agent, use
 - “Save an eval for preferences across sessions. Include a same-session control.”
   The builder can find an existing suite with `get_evals` and create or replace
   its cases with `save_eval_suite`. An edit requires the revision it read.
+  Add independent checks or a new conversation directly. Changing, removing or
+  reordering existing cases, or adding to an existing conversation, pauses the
+  run once for the whole edit. Render the `eval_suite_edit` field description
+  as plain text and set `approve_eval_edit` to a boolean in the paused tool's
+  input schema before continuing the run. Only an explicit yes applies that
+  proposal at that revision. Synchronous calls refuse protected edits.
 - “Run that suite against Docs Agent.” `run_eval_suite` runs the selected
   revision in the foreground and returns a summary and run ID. A conversation
   label links turns inside one execution. Give each reader turn its own case.
