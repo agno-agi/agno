@@ -31,6 +31,7 @@ from agno.os.interfaces.slack.security import (
     authorize_unmapped,
     post_refusal,
 )
+from agno.session.sharing import ajoin_shared_session
 from agno.team import Team
 from agno.utils.log import log_debug, log_warning
 
@@ -255,6 +256,9 @@ async def handle_message(
         await resolve_context(event_context, payload, client, ctx)
         authorized = await _authorize_event(event_context, client, ctx)
         if authorized:
+            # A thread is one session for everyone in it. Joined after authorization, under the
+            # run's final user_id (a mapped principal), so a refused sender never becomes a member.
+            await ajoin_shared_session(ctx.entity, event_context.session_id, event_context.user_id)
             await resolve_proactive_thread(event_context, ctx)
             # Asked only for a sender allowed to run the agent, and before a run or a queue ticket exists
             skipped = await _skips_followup(event_context, ctx)
