@@ -3191,6 +3191,55 @@ async def test_preview_discovery_without_publication(docs_site, monkeypatch):
     assert docs.inspect_page_source() == before and await docs._apublished_page_count() == 3
 
 
+def test_redirected_docs_index_preserves_published_section(engine, monkeypatch):
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os.services.knowledge import _validate_discovery
+
+    db = PostgresDb(db_engine=engine, db_schema="docs_" + uuid4().hex[:10])
+    docs = DocsKnowledge(db=db, url="https://docs.example.org", embedder=RecordingEmbedder())
+    index = "- [Home](/home.md)\n- [Pricing](/pricing.md)\n- [SDK](_llms/sdk.md)"
+    section = "- [Setup](/setup.md)\n- [Usage](/usage.md)"
+    site = {"/llms.txt": index, "/_llms/sdk.md": section}
+    seen = []
+
+    def handle(request):
+        path = request.url.path
+        seen.append(path)
+        if path == "/llms.txt" and path not in site:
+            return httpx.Response(307, headers={"location": "/docs/llms.txt"})
+        if path in site:
+            return httpx.Response(200, text=site[path])
+        if path in ("/home.md", "/pricing.md", "/setup.md", "/usage.md"):
+            return httpx.Response(200, text="# Guide\n\nDetails for " + path)
+        return httpx.Response(404)
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    monkeypatch.setattr(PageSource, "_request_url", lambda self, url, parts: url)
+    assert docs.refresh().updated == 4
+    before = docs.inspect_page_source()
+    site = {"/docs/llms.txt": index, "/docs/_llms/sdk.md": section}
+    seen.clear()
+
+    preview = docs.preview_refresh()
+    assert seen == ["/llms.txt", "/docs/llms.txt", "/docs/_llms/sdk.md"]
+    assert preview.complete and preview.needs_inspection == 4
+    assert preview.new == preview.potentially_removed == 0
+    report = docs.refresh(validate_discovery=_validate_discovery)
+    assert report.status == "unchanged" and report.deleted == 0
+    assert docs.inspect_page_source() == before
+
+    # Even at the count guard's cutoff, a missing section must prevent pruning.
+    del site["/docs/_llms/sdk.md"]
+    partial = docs.preview_refresh()
+    assert not partial.complete and partial.potentially_removed is None
+    report = docs.refresh(validate_discovery=_validate_discovery)
+    assert report.status == "partial" and report.deleted == 0
+    assert docs.inspect_page_source() == before
+
+
 @pytest.mark.asyncio
 async def test_preview_does_not_take_refresh_capacity(docs_site, monkeypatch):
     import asyncio

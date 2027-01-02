@@ -212,6 +212,7 @@ class PageSource:
         self.issue_codes: set[str] = set()
         self.reader = LLMsTxtReader(skip_optional=False)
         self._index_redirects: Dict[str, str] = {}
+        self._index_prefixes: tuple[str, ...] = (self.base + "/_llms/",)
 
     def _incomplete(self, issue: str, code: str = "invalid_index_entry") -> None:
         """Mark discovery incomplete and keep a bounded sample of reasons for the warning."""
@@ -229,7 +230,7 @@ class PageSource:
         return urlunsplit(parts._replace(netloc=self.origin))
 
     def _is_index(self, target: str) -> bool:
-        return target.endswith("/llms.txt") or target.startswith(self.base + "/_llms/")
+        return target.endswith("/llms.txt") or target.startswith(self._index_prefixes)
 
     def _request_url(self, url: str, parts: SplitResult) -> str:
         if self.local_origin is not None:
@@ -379,6 +380,9 @@ class PageSource:
             # exposes flat indexes without dropping their links as overview text.
             # Resolve relative links at the final index URL without changing the collection binding.
             base_url = self._index_redirects.pop(index, index)
+            # A nested or redirected llms.txt can have its own sibling _llms/ directory.
+            if base_url != self.url and base_url.startswith(self.base + "/") and base_url.endswith("/llms.txt"):
+                self._index_prefixes += (base_url.removesuffix("llms.txt") + "_llms/",)
             _, entries, issues = self.reader._parse_index("## Pages\n" + content, base_url, line_offset=-1)
             for issue in issues:
                 self._incomplete(f"{index} {issue}")
