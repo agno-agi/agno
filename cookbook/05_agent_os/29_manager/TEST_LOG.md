@@ -20,6 +20,16 @@
 
 ---
 
+### manager_evals.py with offline models (2027-01-02)
+
+**Status** PASS
+
+**Description** Ran the SQLite walkthrough with scripted models, then repeated it with history review and versioned targets in a temporary integration tree.
+
+**Result** Super Agent saved the suite and found it after restart. The original passed the setup and control and failed the follow-up as expected. The integrated walkthrough reproduced that result on draft v1 and passed all three cases on v2. The comparison identified only the follow-up as improved. Both versions remained drafts.
+
+---
+
 ### manager_evals.py with GPT-6 Terra
 
 **Status** PASS

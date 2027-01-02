@@ -755,6 +755,7 @@ def test_delegated_edit_requires_maintainer_decision(tmp_path, approve):
     db = SqliteDb(db_file=str(tmp_path / "approval.db"))
     service = AgentOS(
         id="test",
+        agents=[Agent(id="docs", model=LocalModel(id="offline", provider="local"), tools=[lookup], telemetry=False)],
         db=db,
         user_isolation=True,
         goals=False,
