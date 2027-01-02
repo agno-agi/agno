@@ -1322,3 +1322,152 @@ async def test_real_sdk_stream_retry_coverage(use_async, scenario):
     else:
         assert metrics.input_tokens == 16000 * metrics.priced_calls
         assert metrics.cost == pytest.approx(0.004 * metrics.priced_calls)
+
+
+def _failing_step():
+    from agno.workflow import Step
+    from agno.workflow.types import HumanReview, OnError
+
+    def fail(step_input):
+        raise RuntimeError("step failed")
+
+    return Step(name="publish", executor=fail, max_retries=0, human_review=HumanReview(on_error=OnError.fail))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sqlite", [True, False])
+@pytest.mark.parametrize("store_outputs", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.parametrize("stream", [True, False])
+async def test_workflow_termination_keeps_completed_step_cost(tmp_path, sqlite, store_outputs, use_async, stream):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.run.base import RunStatus
+    from agno.workflow import Step, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "failed.db")) if sqlite else InMemoryDb()
+    workflow = Workflow(
+        id="job",
+        db=db,
+        telemetry=False,
+        store_executor_outputs=store_outputs,
+        steps=[
+            Step(name="read", agent=Agent(model=model(answer(0.05)), telemetry=False)),
+            _failing_step(),
+        ],
+    )
+    opts = dict(session_id="s", run_id="r", stream=stream)
+    with pytest.raises(RuntimeError, match="step failed"):
+        if use_async:
+            if stream:
+                async for _ in workflow.arun("hi", **opts):
+                    pass
+            else:
+                await workflow.arun("hi", **opts)
+        elif stream:
+            list(workflow.run("hi", **opts))
+        else:
+            workflow.run("hi", **opts)
+
+    run = workflow.get_run("r", session_id="s")
+    assert run.status == RunStatus.error and run.step_results[0].metrics.cost == 0.05
+    assert run.metrics.cost == 0.05 and run.metrics.totals.priced_calls == 1
+    assert workflow.get_session_metrics("s").cost == 0.05
+    daily = db.calculate_metrics()[0]["token_metrics"]
+    assert daily["cost"] == 0.05 and daily["priced_calls"] == 1 and daily["total_tokens"] == 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.parametrize("decision", ["reject", "confirm", "confirm_then_fail"])
+async def test_workflow_termination_after_confirmation(use_async, decision):
+    from agno.db.in_memory import InMemoryDb
+    from agno.run.base import RunStatus
+    from agno.workflow import Step, Workflow
+    from agno.workflow.types import HumanReview, OnReject
+
+    db = InMemoryDb()
+    steps = [
+        Step(name="read", agent=Agent(model=model(answer(0.05)), telemetry=False)),
+        Step(
+            name="check",
+            agent=Agent(model=model(answer(0.02)), telemetry=False),
+            human_review=HumanReview(requires_confirmation=True, on_reject=OnReject.cancel),
+        ),
+    ]
+    if decision == "confirm_then_fail":
+        steps.append(_failing_step())
+    workflow = Workflow(id="job", steps=steps, db=db, store_executor_outputs=False, telemetry=False)
+    if use_async:
+        paused = await workflow.arun("hi", session_id="s")
+    else:
+        paused = workflow.run("hi", session_id="s")
+    assert paused.status == RunStatus.paused
+    saved = workflow.get_run(paused.run_id, session_id="s")
+    requirement = saved.steps_requiring_confirmation[0]
+    if decision == "reject":
+        requirement.reject()
+    else:
+        requirement.confirm()
+
+    async def resume():
+        return await workflow.acontinue_run(saved) if use_async else workflow.continue_run(saved)
+
+    if decision == "confirm_then_fail":
+        with pytest.raises(RuntimeError, match="step failed"):
+            await resume()
+        run = workflow.get_run(paused.run_id, session_id="s")
+        assert run.status == RunStatus.error
+    else:
+        run = await resume()
+        assert run.status == (RunStatus.cancelled if decision == "reject" else RunStatus.completed)
+    expected = 0.05 if decision == "reject" else 0.07
+    assert run.metrics.cost == pytest.approx(expected)
+    assert workflow.get_session_metrics("s").cost == pytest.approx(expected)
+    daily = db.calculate_metrics()[0]["token_metrics"]
+    assert daily["cost"] == pytest.approx(expected)
+    assert daily["priced_calls"] == (1 if decision == "reject" else 2)
+
+
+@pytest.mark.parametrize("sqlite", [True, False])
+@pytest.mark.parametrize("store_outputs", [True, False])
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("store_reader", [True, False])
+def test_mixed_function_steps_bill_each_model_once(tmp_path, sqlite, store_outputs, nested, store_reader):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow import Step, StepOutput, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "mixed.db")) if sqlite else InMemoryDb()
+    reader = Agent(model=model(answer(0.05)), db=db if store_reader else None, telemetry=False)
+
+    def read(step_input):
+        result = reader.run("read")
+        return StepOutput(
+            content=result.content, metrics=result.metrics, step_run_id=result.run_id if store_reader else None
+        )
+
+    workflow = Workflow(
+        name="Review",
+        db=db,
+        telemetry=False,
+        store_executor_outputs=store_outputs,
+        steps=[
+            Step(name="read", executor=read),
+            Step(name="check", agent=Agent(model=model(answer(0.02)), telemetry=False)),
+        ],
+    )
+    if nested:
+        workflow = Workflow(
+            name="Outer",
+            db=db,
+            steps=[Step(name="review", workflow=workflow)],
+            store_executor_outputs=store_outputs,
+            telemetry=False,
+        )
+    run = workflow.run("hi")
+    assert run.metrics.cost == pytest.approx(0.07)
+    daily = db.calculate_metrics()[0]
+    assert daily["token_metrics"]["cost"] == pytest.approx(0.07)
+    assert daily["token_metrics"]["priced_calls"] == 2 and daily["token_metrics"]["total_tokens"] == 24
+    assert sum(m["cost"] for m in daily["model_metrics"]) == pytest.approx(0.07)

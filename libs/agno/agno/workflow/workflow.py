@@ -6846,11 +6846,11 @@ class Workflow:
                         f"Max retries ({rejected_step.max_retries}) reached for step '{rejected_step.step_name}'"
                     )
                     session_id = run_response.session_id or self.session_id
-                    if session_id:
-                        _session = self.get_session(session_id=session_id)
-                        if _session:
-                            _session.upsert_run(run=run_response)
-                            self._persist_session_and_run(session=_session, run=run_response)
+                    _session = self.get_session(session_id=session_id) if session_id else None
+                    self._update_session_metrics(session=_session, workflow_run_response=run_response)
+                    if _session:
+                        _session.upsert_run(run=run_response)
+                        self._persist_session_and_run(session=_session, run=run_response)
                     if stream:
 
                         def max_retry_generator() -> Iterator[WorkflowRunOutputEvent]:
@@ -6900,11 +6900,11 @@ class Workflow:
 
                 # Save and return
                 session_id = run_response.session_id or self.session_id
-                if session_id:
-                    session = self.get_session(session_id=session_id)
-                    if session:
-                        session.upsert_run(run=run_response)
-                        self._persist_session_and_run(session=session, run=run_response)
+                session = self.get_session(session_id=session_id) if session_id else None
+                self._update_session_metrics(session=session, workflow_run_response=run_response)
+                if session:
+                    session.upsert_run(run=run_response)
+                    self._persist_session_and_run(session=session, run=run_response)
 
                 if stream:
 
@@ -8906,11 +8906,11 @@ class Workflow:
                         f"Max retries ({rejected_step.max_retries}) reached for step '{rejected_step.step_name}'"
                     )
                     session_id = run_response.session_id or self.session_id
-                    if session_id:
-                        _session = await self.aget_session(session_id=session_id)
-                        if _session:
-                            _session.upsert_run(run=run_response)
-                            await self._apersist_session_and_run(session=_session, run=run_response)
+                    _session = await self.aget_session(session_id=session_id) if session_id else None
+                    self._update_session_metrics(session=_session, workflow_run_response=run_response)
+                    if _session:
+                        _session.upsert_run(run=run_response)
+                        await self._apersist_session_and_run(session=_session, run=run_response)
                     if stream:
 
                         async def max_retry_generator() -> AsyncIterator[WorkflowRunOutputEvent]:
@@ -8958,11 +8958,11 @@ class Workflow:
 
                 # Save and return
                 session_id = run_response.session_id or self.session_id
-                if session_id:
-                    session = await self.aget_session(session_id=session_id)
-                    if session:
-                        session.upsert_run(run=run_response)
-                        await self._apersist_session_and_run(session=session, run=run_response)
+                session = await self.aget_session(session_id=session_id) if session_id else None
+                self._update_session_metrics(session=session, workflow_run_response=run_response)
+                if session:
+                    session.upsert_run(run=run_response)
+                    await self._apersist_session_and_run(session=session, run=run_response)
 
                 if stream:
 
@@ -11530,8 +11530,20 @@ class Workflow:
             message = f"Workflow {outcome}: {self.id or self.name} run={run.run_id}{elapsed}"
             log_debug(message)
 
-    def _update_session_metrics(self, session: WorkflowSession, workflow_run_response: WorkflowRunOutput):
-        """Calculate and update session metrics - convert run Metrics to SessionMetrics."""
+    def _update_session_metrics(self, session: Optional[WorkflowSession], workflow_run_response: WorkflowRunOutput):
+        """Finalize run metrics and add them to the session when available."""
+        # Errors and rejected pauses bypass normal completion. Rebuild from the
+        # saved outputs so steps completed before a pause are included once.
+        if workflow_run_response.step_results and (
+            workflow_run_response.status == RunStatus.error
+            or workflow_run_response.cancellation_stage == CancellationStage.paused
+        ):
+            workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                workflow_run_response.step_results, workflow_run_response.metrics
+            )
+        if session is None:
+            return
+
         # Pauses are reported by save_paused_session; the enclosing non-stream
         # finalizer may aggregate the same paused run again.
         if workflow_run_response.status != RunStatus.paused:

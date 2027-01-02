@@ -2934,6 +2934,10 @@ class Step:
                 response.step_type = StepType.STEP
             response.executor_type = self._executor_type
             response.executor_name = self.executor_name
+            # The inner and outer workflows both save this usage. Give each
+            # function invocation one identity, preserving any supplied run ID.
+            if self._executor_type == "function" and response.metrics and not response.step_run_id:
+                response.step_run_id = str(uuid4())
             return response
 
         # Extract media from response

@@ -1469,20 +1469,24 @@ def _metrics_nested_runs(run_data: Dict[str, Any]) -> List[Dict[str, Any]]:
             nested_runs.append(value)
         elif value:
             nested_runs.extend(value)
-    # Metrics queries read the flattened leaf steps even when a workflow
-    # disables storage of its executor outputs. Use exactly one representation.
+    # Function steps can return usage alongside saved agent or team runs.
+    # Walk executors first so the existing run-ID check prefers their full records.
     steps = (run_data.get("metrics") or {}).get("steps")
-    if not run_data.get("step_executor_runs") and isinstance(steps, dict):
+    if isinstance(steps, dict):
         for step in steps.values():
-            usage = step.get("metrics") if isinstance(step, dict) else None
-            if isinstance(usage, dict):
-                # Without member outputs the team's inclusive metrics own their usage.
-                nested_runs.append(
-                    {
-                        "run_id": step.get("step_run_id"),
-                        "metrics": {**usage, "member_run_ids": None},
-                    }
-                )
+            if not isinstance(step, dict) or not isinstance(step.get("metrics"), dict):
+                continue
+            step_run_id = step.get("step_run_id")
+            # Older agent/team steps have no run ID. Their stored executors
+            # already carry the usage. Functions have no executor record.
+            if not step_run_id and run_data.get("step_executor_runs") and step.get("executor_type") != "function":
+                continue
+            nested_runs.append(
+                {
+                    "run_id": step_run_id,
+                    "metrics": {**step["metrics"], "member_run_ids": None},
+                }
+            )
     return nested_runs
 
 
