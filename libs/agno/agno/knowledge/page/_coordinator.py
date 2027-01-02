@@ -124,6 +124,24 @@ def _is_openai_embedder(embedder: Any) -> TypeGuard[OpenAIEmbedder]:
     return isinstance(embedder, OpenAIEmbedder)
 
 
+def _index_fingerprint(vector: PgVector, version: str) -> str:
+    embedder = vector.embedder
+    return _digest(
+        json.dumps(
+            {
+                "model": getattr(embedder, "id", type(embedder).__name__),
+                "provider": type(embedder).__module__,
+                "dimensions": vector.dimensions,
+                "chunk_size": 2000,
+                "split_level": 2,
+                "normalization": "lf-v1",
+                "index_version": version,
+            },
+            sort_keys=True,
+        )
+    )
+
+
 class PageCoordinator:
     def __init__(self, knowledge: Any):
         self.knowledge = knowledge
@@ -738,23 +756,6 @@ class PageCoordinator:
 
     def _page_id(self, path: str) -> str:
         return _digest(self.backend.table.fullname + ":" + self.namespace + ":" + path)
-
-    def _fingerprint(self, version: str) -> str:
-        embedder = self.vector.embedder
-        return _digest(
-            json.dumps(
-                {
-                    "model": getattr(embedder, "id", type(embedder).__name__),
-                    "provider": type(embedder).__module__,
-                    "dimensions": self.vector.dimensions,
-                    "chunk_size": 2000,
-                    "split_level": 2,
-                    "normalization": "lf-v1",
-                    "index_version": version,
-                },
-                sort_keys=True,
-            )
-        )
 
     def _embeddings(self, contents: List[str], budget: WorkBudget) -> List[List[float]]:
         embedder = self.vector.embedder
@@ -1751,7 +1752,7 @@ class PageCoordinator:
                             outcome.close()
                         raise ValueError("validate_discovery must return None or raise ValueError")
                     budget.remaining()
-                fingerprint = self._fingerprint(index_version)
+                fingerprint = _index_fingerprint(self.vector, index_version)
                 with closing(
                     self._embedding_pages(conn, source, pages, transform, fingerprint, budget, reindex)
                 ) as prepared_pages:

@@ -63,8 +63,12 @@ class _Job(BaseModel):
     submitted: float
 
 
-def _inventory(os: Any) -> Dict[str, _PageKnowledge]:
-    return {key: kb for key, kb in _knowledge_by_id(os.knowledge_instances).items() if isinstance(kb, _PageKnowledge)}
+def _inventory(os: Any, key: Optional[str] = None) -> Dict[str, _PageKnowledge]:
+    return {
+        ident: kb
+        for ident, kb in _knowledge_by_id(os.knowledge_instances, key).items()
+        if isinstance(kb, _PageKnowledge)
+    }
 
 
 def _history_db(os: Any) -> Any:
@@ -117,7 +121,7 @@ async def _actions(os: Any, key: str) -> List[str]:
 
 
 async def _resolve(os: Any, key: Optional[str], options: RefreshRequest) -> _PageKnowledge:
-    inventory = _inventory(os)
+    inventory = _inventory(os, key)
     eligible = {k: kb for k, kb in inventory.items() if (key is None or k == key) and await _allowed(os, k, "refresh")}
     if not inventory or (key is not None and key not in inventory):
         raise HTTPException(404, "No matching DocsKnowledge or WebsiteKnowledge collection.")
@@ -324,6 +328,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
     if not isinstance(kb, _PageKnowledge):
         return None
     key = kb.id
+    assert key is not None
     db = _history_db(os)
     if db is None or not await _allowed(os, key, "read"):
         return None
@@ -342,7 +347,7 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
         raise HTTPException(404, "Refresh run not found.")
     job = _job(row)
     key = job.knowledge_id
-    if key not in _inventory(os):
+    if key not in _inventory(os, key):
         raise HTTPException(404, "Refresh collection not found.")
     can_refresh = await _allowed(os, key, "refresh")
     if cancel and not can_refresh:
@@ -364,7 +369,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
     async def get_knowledge_status(request: Request, knowledge_id: Optional[str] = None) -> List[CollectionStatus]:
         """Return managed collections visible to the caller without contacting their sources."""
         check_query(request)
-        inventory = _inventory(os)
+        inventory = _inventory(os, knowledge_id)
         if knowledge_id is not None and knowledge_id not in inventory:
             raise HTTPException(404, "No matching DocsKnowledge or WebsiteKnowledge collection.")
         results = []
@@ -416,6 +421,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         options = body or RefreshRequest()
         kb = await _resolve(os, knowledge_id, options)
         key = kb.id
+        assert key is not None
         try:
             preview = await kb.apreview_refresh(force=options.force, reindex=options.reindex)
         except Exception as exc:
@@ -451,6 +457,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         async def resolve_submission(selected: Optional[str]) -> _PageKnowledge:
             kb = await _resolve(os, selected, options)
             # Resolving first preserves the usual ambiguity check for multi-collection deployments.
+            assert kb.id is not None
             if require_read and not await _allowed(os, kb.id, "read"):
                 raise HTTPException(403, "Verification requires read access to this collection.")
             return kb
@@ -494,6 +501,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                     return previous
             kb = await resolve_submission(knowledge_id)
             key = kb.id
+            assert key is not None
             work = _Job(
                 knowledge_id=key,
                 target=_target(kb),

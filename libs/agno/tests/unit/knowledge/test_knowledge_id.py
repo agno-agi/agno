@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import event
 
 from agno.db.postgres import PostgresDb
@@ -45,8 +46,7 @@ def test_generated_ids_use_names_and_preserve_unnamed_catalog_ids(db):
 
 
 def test_generated_id_uses_current_name_and_explicit_id_is_stable(db):
-    with pytest.raises(ValueError, match="db="):
-        _ = Knowledge().id
+    assert getattr(Knowledge(), "id", None) is None
     generated = Knowledge(name="Agno Docs")
     explicit = Knowledge(id="pinned")
     assert generated.id == "agno-docs"
@@ -65,11 +65,41 @@ def test_generated_id_uses_current_name_and_explicit_id_is_stable(db):
         KnowledgeManagementTools(knowledge=Knowledge(id="without-db"))
 
 
-@pytest.mark.parametrize("name", ["*", "a:b", "a/b", "..", "a" * 129])
-def test_unsafe_generated_ids_require_an_explicit_id(name):
-    with pytest.raises(ValueError, match="id explicitly"):
-        _ = Knowledge(name=name).id
+@pytest.mark.parametrize(
+    "name", ["*", "Docs: API", "docs/api", "..", "a" * 129, "Docs (v2)", "Q&A", "Café docs", "_internal"]
+)
+def test_unsafe_names_keep_their_catalog_id(db, name):
+    from agno.agent import Agent
+    from agno.knowledge.utils import _generate_knowledge_id
+
+    assert Knowledge(name=name).id is None
     assert Knowledge(name=name, id="safe").id == "safe"
+    kb = Knowledge(name=name, db=db)
+    assert kb.id == _generate_knowledge_id(name, db.id, db.knowledge_table_name)
+    agent = Agent(name="Reader", knowledge=kb, telemetry=False)
+    server = AgentOS(agents=[agent], telemetry=False)
+    assert server._get_knowledge_config().knowledge_instances[0].id == kb.id
+
+
+@pytest.mark.parametrize("cls", [DocsKnowledge, WebsiteKnowledge])
+@pytest.mark.parametrize("seed", ["agno docs", "docs:api", "*"])
+def test_legacy_site_id_keeps_storage_without_exposing_unsafe_scopes(db, cls, seed):
+    import hashlib
+
+    site = cls(id=seed, name="Agno Docs", db=db, url="https://docs.agno.com")
+    key = hashlib.sha256(seed.encode()).hexdigest()[:32]
+    assert site.id == "agno-docs"
+    assert site.page_store.namespace == f"{site._prefix}-{key}"
+    assert site.vector_db.table_name == f"{site._prefix}_{key}"
+
+
+def test_source_listing_handles_names_matching_fixed_routes(db):
+    entries = [Knowledge(name=name, db=db) for name in ("Content", "Refresh", "Manual")]
+    client = TestClient(AgentOS(knowledge=entries, telemetry=False).get_app())
+    for kb in entries:
+        response = client.get(f"/knowledge/{kb.id}/sources")
+        assert response.status_code == 200
+        assert response.json() == []
 
 
 def test_normalized_names_collide_across_catalogs(db):
@@ -77,19 +107,31 @@ def test_normalized_names_collide_across_catalogs(db):
     other = PostgresDb(id="other", db_engine=db.db_engine)
     notes = Knowledge(name="AGNO_Docs", db=other)
     assert docs.id == notes.id == "agno-docs"
-    with pytest.raises(ValueError, match="Duplicate knowledge ID 'agno-docs'.*explicit"):
-        AgentOS(knowledge=[docs, notes], telemetry=False)
+    server = AgentOS(knowledge=[docs, notes], telemetry=False)
+    app = server.get_app()
+    client = TestClient(app)
+    assert client.get("/config").json()["knowledge"]["knowledge_instances"] == []
+    for response in (client.get("/knowledge/config"), client.post("/knowledge/refresh")):
+        assert response.status_code == 409
+        detail = response.json()["detail"]
+        assert "Agno Docs" not in detail and "AGNO_Docs" not in detail and "server logs" in detail
     with pytest.raises(ValueError, match="Duplicate knowledge ID 'agno-docs'.*explicit"):
         KnowledgeManagementTools(knowledge=[docs, notes])
     notes = replace(notes, id="notes")
-    assert get_knowledge_instance([docs, notes], knowledge_id=notes.id) is notes
+    server.knowledge = [docs, notes]
+    server.resync(app)
+    assert get_knowledge_instance(server.knowledge_instances, knowledge_id=notes.id) is notes
+    assert {item["id"] for item in client.get("/config").json()["knowledge"]["knowledge_instances"]} == {
+        "notes",
+        "agno-docs",
+    }
 
 
 def test_managed_collections_with_distinct_ids_still_need_distinct_namespaces(db):
     first = DocsKnowledge(name="Docs", id="first", db=db, url="https://docs.agno.com", namespace="shared")
     other = WebsiteKnowledge(name="Site", id="second", db=db, url="https://agno.com", namespace="shared")
     with pytest.raises(ValueError, match="Duplicate knowledge namespace"):
-        AgentOS(knowledge=[first, other], telemetry=False)
+        KnowledgeManagementTools(knowledge=[first, other])
 
 
 @pytest.mark.parametrize("bad_id", ["", " ", "*", "a:b", "a/b", "..", "a\n", "a" * 129, 123])
@@ -125,12 +167,14 @@ def test_duplicate_ids_cannot_shadow_another_collection(db):
     first = Knowledge(db=db, name="Notes")
     other = PostgresDb(id="other", db_engine=db.db_engine)
     shadow = Knowledge(id=first.id, db=other, name="Other")
-    with pytest.raises(ValueError, match="Duplicate knowledge ID"):
-        AgentOS(knowledge=[first, shadow], telemetry=False)
+    server = AgentOS(knowledge=[first, shadow], telemetry=False)
+    with pytest.raises(HTTPException) as error:
+        get_knowledge_instance(server.knowledge_instances, knowledge_id=first.id)
+    assert error.value.status_code == 409
     with pytest.raises(ValueError, match="Duplicate knowledge ID"):
         KnowledgeManagementTools(knowledge=[first, shadow])
-    with pytest.raises(ValueError, match="Duplicate knowledge instances"):
-        AgentOS(knowledge=[first, Knowledge(id="second", name=first.name, db=db)], telemetry=False)
+    with pytest.raises(ValueError, match="distinct names"):
+        KnowledgeManagementTools(knowledge=[first, Knowledge(id="second", name=first.name, db=db)])
 
 
 def test_remote_collection_keeps_local_catalog_id():
@@ -182,8 +226,6 @@ def test_legacy_database_selector_rechecks_ids_across_databases(db):
 
 
 def test_empty_id_never_selects_the_default_collection(db):
-    from fastapi.testclient import TestClient
-
     kb = Knowledge(name="Manual", db=db)
     kb.aremove_all_content = AsyncMock()
     client = TestClient(AgentOS(knowledge=[kb], telemetry=False).get_app())
@@ -212,11 +254,16 @@ def test_distinct_ids_cannot_share_catalog_identity(db):
 def test_config_cannot_shadow_a_registered_collection(db):
     kb = Knowledge(id="docs", name="Current", db=db)
     stale = KnowledgeInstanceConfig(id="docs", name="Old", table="old_table", db_id="retired")
-    config = AgentOSConfig(knowledge=KnowledgeConfig(knowledge_instances=[stale]))
+    obsolete = KnowledgeInstanceConfig(id="old-catalog-hash", name=kb.name, table="catalog", db_id=db.id)
+    config = AgentOSConfig(knowledge=KnowledgeConfig(knowledge_instances=[stale, obsolete]))
     server = AgentOS(knowledge=[kb], config=config, telemetry=False)
     (entry,) = server._get_knowledge_config().knowledge_instances
     assert (entry.id, entry.name, entry.db_id, entry.table) == ("docs", "Current", "main", "catalog")
     assert stale.db_id == "retired"
+    client = TestClient(server.get_app())
+    entries = client.get("/config").json()["knowledge"]["knowledge_instances"]
+    assert [item["id"] for item in entries] == ["docs"]
+    assert client.get("/knowledge/config", params={"knowledge_id": obsolete.id}).status_code == 404
 
 
 def test_management_jobs_stay_bound_to_their_catalog(db):
@@ -230,3 +277,62 @@ def test_management_jobs_stay_bound_to_their_catalog(db):
     assert generated.id == moved.id == before.id
     assert _target(generated) == _target(before)
     assert _target(generated) != _target(moved)
+
+
+@pytest.mark.parametrize("unnamed_first", [False, True])
+def test_unnamed_collection_can_share_catalog(db, unnamed_first):
+    entries = [
+        Knowledge(db=db, id="other"),
+        Knowledge(db=db, name="Manual"),
+        DocsKnowledge(name="Docs", db=db, url="https://docs.agno.com"),
+    ]
+    if not unnamed_first:
+        entries.reverse()
+    server = AgentOS(knowledge=entries, telemetry=False)
+    assert {item.id for item in server._get_knowledge_config().knowledge_instances} == {"other", "manual", "docs"}
+    tools = KnowledgeManagementTools(knowledge=entries)
+    assert tools._resolve("other", "list_content").name is None
+
+
+def test_lifespan_resync_with_existing_conflict_preserves_other_collections(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from agno.db.sqlite import SqliteDb
+
+    db = SqliteDb(db_file=str(tmp_path / "docs.db"))
+    docs = Knowledge(name="Docs", db=db)
+    first, second = Knowledge(name="Payroll Notes", db=db), Knowledge(name="payroll_notes", db=db)
+    errors = []
+    monkeypatch.setattr("agno.os.app.log_error", errors.append)
+
+    @asynccontextmanager
+    async def lifespan(app, agent_os):
+        agent_os.resync(app=app)
+        yield
+
+    server = AgentOS(knowledge=[first, docs, second], lifespan=lifespan, telemetry=False)
+    with TestClient(server.get_app()) as client:
+        entries = client.get("/config").json()["knowledge"]["knowledge_instances"]
+        assert [item["id"] for item in entries] == ["docs"]
+        assert client.get("/knowledge/content", params={"knowledge_id": "docs"}).status_code == 200
+        response = client.get("/knowledge/content", params={"knowledge_id": first.id})
+        assert response.status_code == 409
+        assert "Payroll" not in response.text and "payroll" not in response.text
+    assert sum("Duplicate knowledge ID" in message for message in errors) == 1
+
+
+@pytest.mark.parametrize("ordinary_first", [True, False])
+def test_catalog_conflicts_exclude_all_affected_sites_in_either_order(db, ordinary_first):
+    entries = [
+        Knowledge(id="ordinary", name="Docs", db=db),
+        DocsKnowledge(id="public", name="Docs", db=db, url="https://docs.agno.com"),
+        DocsKnowledge(id="internal", name="Docs", db=db, url="https://internal.agno.com"),
+    ]
+    if not ordinary_first:
+        entries.reverse()
+    server = AgentOS(knowledge=[*entries, Knowledge(name="Manual", db=db)], telemetry=False)
+    assert [item.id for item in server._get_knowledge_config().knowledge_instances] == ["manual"]
+    for kb in entries:
+        with pytest.raises(HTTPException) as error:
+            get_knowledge_instance(server.knowledge_instances, knowledge_id=kb.id)
+        assert error.value.status_code == 409 and "catalog" not in error.value.detail

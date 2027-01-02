@@ -86,11 +86,12 @@ def get_knowledge_router(
             503: {"description": "No knowledge base is configured on this AgentOS"},
         },
     )
+    attach_routes(router=router, knowledge_instances=knowledge_instances, agent_os=agent_os)
     if agent_os is not None:
         from agno.os.routers.knowledge.refresh import _attach_refresh
 
         _attach_refresh(router, agent_os)
-    return attach_routes(router=router, knowledge_instances=knowledge_instances, agent_os=agent_os)
+    return router
 
 
 def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], content: Optional[Content] = None) -> None:
@@ -104,6 +105,62 @@ def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], conte
 def attach_routes(
     router: APIRouter, knowledge_instances: List[Union[Knowledge, RemoteKnowledge]], agent_os: Any = None
 ) -> APIRouter:
+    # Register the literal sources suffix before content/{content_id} and
+    # refresh/{run_id}. Both "content" and "refresh" are valid collection IDs.
+    @router.get(
+        "/knowledge/{knowledge_id}/sources",
+        response_model=List[RemoteContentSourceSchema],
+        status_code=200,
+        operation_id="list_content_sources",
+        summary="List Content Sources",
+        description="List all registered content sources (S3, GCS, SharePoint, GitHub) for the knowledge base.",
+        responses={
+            200: {
+                "description": "Content sources retrieved successfully",
+                "content": {
+                    "application/json": {
+                        "example": [
+                            {
+                                "id": "company-s3",
+                                "name": "Company Documents",
+                                "type": "s3",
+                                "prefix": "documents/",
+                            }
+                        ]
+                    }
+                },
+            },
+            404: {"description": "Knowledge base not found", "model": NotFoundResponse},
+        },
+    )
+    async def list_sources(
+        request: Request,
+        knowledge_id: str = Path(..., description="ID of the knowledge base"),
+        db_id: Optional[str] = Query(default=None, description="The ID of the database to use"),
+    ) -> List[RemoteContentSourceSchema]:
+        knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+
+        if isinstance(knowledge, RemoteKnowledge):
+            raise HTTPException(status_code=501, detail="Source listing not yet supported for RemoteKnowledge")
+
+        if not hasattr(knowledge, "_get_remote_configs") or not callable(knowledge._get_remote_configs):
+            return []
+
+        remote_configs = knowledge._get_remote_configs()
+        if not remote_configs:
+            return []
+
+        return [
+            RemoteContentSourceSchema(
+                id=config.id,
+                name=config.name,
+                type=config.__class__.__name__.replace("Config", "").lower(),
+                metadata=config.metadata,
+                prefix=getattr(config, "prefix", None),
+            )
+            for config in remote_configs
+        ]
+
     @router.post(
         "/knowledge/content",
         response_model=ContentResponseSchema,
@@ -1604,60 +1661,6 @@ def attach_routes(
             unavailable_readers=unavailable_readers or None,
             unavailable_chunkers=unavailable_chunkers or None,
         )
-
-    @router.get(
-        "/knowledge/{knowledge_id}/sources",
-        response_model=List[RemoteContentSourceSchema],
-        status_code=200,
-        operation_id="list_content_sources",
-        summary="List Content Sources",
-        description="List all registered content sources (S3, GCS, SharePoint, GitHub) for the knowledge base.",
-        responses={
-            200: {
-                "description": "Content sources retrieved successfully",
-                "content": {
-                    "application/json": {
-                        "example": [
-                            {
-                                "id": "company-s3",
-                                "name": "Company Documents",
-                                "type": "s3",
-                                "prefix": "documents/",
-                            }
-                        ]
-                    }
-                },
-            },
-            404: {"description": "Knowledge base not found", "model": NotFoundResponse},
-        },
-    )
-    async def list_sources(
-        request: Request,
-        knowledge_id: str = Path(..., description="ID of the knowledge base"),
-        db_id: Optional[str] = Query(default=None, description="The ID of the database to use"),
-    ) -> List[RemoteContentSourceSchema]:
-        knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
-
-        if isinstance(knowledge, RemoteKnowledge):
-            raise HTTPException(status_code=501, detail="Source listing not yet supported for RemoteKnowledge")
-
-        if not hasattr(knowledge, "_get_remote_configs") or not callable(knowledge._get_remote_configs):
-            return []
-
-        remote_configs = knowledge._get_remote_configs()
-        if not remote_configs:
-            return []
-
-        return [
-            RemoteContentSourceSchema(
-                id=config.id,
-                name=config.name,
-                type=config.__class__.__name__.replace("Config", "").lower(),
-                metadata=config.metadata,
-                prefix=getattr(config, "prefix", None),
-            )
-            for config in remote_configs
-        ]
 
     @router.get(
         "/knowledge/{knowledge_id}/sources/{source_id}/files",

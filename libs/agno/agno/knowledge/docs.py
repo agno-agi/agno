@@ -17,7 +17,8 @@ class DocsKnowledge(_PageKnowledge):
     Use .id for AgentOS routes and permissions. An explicit id also seeds
     the default namespace and vector table. Without one, storage follows
     the site URL and the collection ID follows the name. If you omit the
-    name too, the URL supplies a stable default name.
+    name too, the URL supplies a stable default name. A legacy id that is
+    unsafe in scopes still seeds storage and the public ID is generated.
     Set namespace, files_table and vectors_table to reuse existing storage.
     For custom adapters configure the corresponding names on page_store or
     vector_db instead. An explicit transform replaces format. Custom callables

@@ -234,7 +234,10 @@ def test_declared_deployment_credential(db, monkeypatch, revoked, collection_id)
     )
     queue = QueueConfig(durable=True, db=InMemoryQueueStore())
     monkeypatch.setattr(QueueWorker, "start", AsyncMock())
-    server = AgentOS(id="docs", db=db, knowledge=[kb, site], authorization=auth, queue=queue, telemetry=False)
+    conflicts = [Knowledge(name="Payroll Notes", db=db), Knowledge(name="payroll_notes", db=db)]
+    server = AgentOS(
+        id="docs", db=db, knowledge=[kb, site, *conflicts], authorization=auth, queue=queue, telemetry=False
+    )
     app = server.get_app()
 
     def signed(scopes):
@@ -248,6 +251,9 @@ def test_declared_deployment_credential(db, monkeypatch, revoked, collection_id)
         assert issued.status_code == 201, issued.text
         headers = {"Authorization": "Bearer " + issued.json()["token"]}
         url = "/knowledge/refresh"
+        blocked = api.post(url, headers=headers, params={"knowledge_id": conflicts[0].id})
+        assert blocked.status_code == 409
+        assert "payroll" not in blocked.text.lower() and db.knowledge_table_name not in blocked.text
         assert api.post(url, headers=headers, params={"knowledge_id": site.id}).status_code == 403
         assert api.post(url, headers=headers, json={"reindex": True}).status_code == 403
         assert api.post("/knowledge/content", headers=headers).status_code == 403
@@ -510,7 +516,7 @@ async def test_retry_after_adding_another_eligible_collection(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["database", "catalog", "files", "vectors"])
+@pytest.mark.parametrize("change", ["database", "same_db_id", "catalog", "files", "vectors", "index_version"])
 @pytest.mark.parametrize("collection_id", [None, "manual"])
 async def test_same_id_cannot_redirect_queued_work(db, monkeypatch, change, collection_id):
     original = collection(id=collection_id)
@@ -524,6 +530,8 @@ async def test_same_id_cannot_redirect_queued_work(db, monkeypatch, change, coll
         assert receipt.status_code == 202
         options = {
             "database": {"db": PostgresDb(db_url="postgresql+psycopg://localhost/other")},
+            "same_db_id": {"db": PostgresDb(db_url="postgresql+psycopg://localhost/other", id=original.db.id)},
+            "index_version": {"index_version": "updated"},
             "catalog": {"db": PostgresDb(db_engine=original.db.db_engine, id=original.db.id, knowledge_table="other")},
             "files": {"files_table": "other_files"},
             "vectors": {"vectors_table": "other_vectors"},
@@ -707,3 +715,20 @@ async def test_status_isolates_unavailable_collection(db):
         assert response.status_code == 200 and "private" not in response.text
         info = response.json()[0]
         assert info["page_count"] == 2 and not info["history_available"] and info["error"]
+
+
+@pytest.mark.asyncio
+async def test_index_change_invalidates_success_and_idempotency_key(db):
+    before = collection(index_version="1")
+    headers = {"Idempotency-Key": "release"}
+    async with client(AgentOS(db=db, knowledge=[before], telemetry=False).get_app()) as api:
+        receipt = await api.post("/knowledge/refresh", headers=headers)
+        assert (await wait(api, "/knowledge/refresh/" + receipt.json()["run_id"]))["status"] == "COMPLETED"
+
+    after = collection(index_version="2")
+    async with client(AgentOS(db=db, knowledge=[after], telemetry=False).get_app()) as api:
+        assert (await api.get("/knowledge/config")).json()["refresh"]["last_success"] is None
+        assert (await api.post("/knowledge/refresh", headers=headers)).status_code == 409
+        next_run = await api.post("/knowledge/refresh", headers={"Idempotency-Key": "updated-release"})
+        assert (await wait(api, "/knowledge/refresh/" + next_run.json()["run_id"]))["status"] == "COMPLETED"
+        after.arefresh.assert_awaited_once()

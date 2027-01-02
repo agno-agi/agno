@@ -3408,6 +3408,16 @@ async def test_docs_knowledge_shared_catalog_mutations(docs_site):
     rows, count = docs.get_content()
     assert count == 3
     ordinary = Knowledge(content_db=docs.content_db)
+    assert ordinary.get_content() == ([], 0)
+    assert await ordinary.aget_content() == ([], 0)
+    shared = FastAPI()
+    shared.include_router(get_knowledge_router([ordinary, docs]))
+    with TestClient(shared) as client:
+        for collection, expected in [(ordinary, 0), (docs, 3)]:
+            response = client.get("/knowledge/content", params={"knowledge_id": collection.id})
+            assert response.status_code == 200
+            assert len(response.json()["data"]) == expected
+
     app = FastAPI()
     app.include_router(get_knowledge_router([ordinary]))
 
@@ -3424,6 +3434,7 @@ async def test_docs_knowledge_shared_catalog_mutations(docs_site):
 
         plain = KnowledgeRow(name="Ordinary", description="Uploaded file", type="text")
         docs.content_db.upsert_knowledge_content(plain)
+        assert [row.id for row in ordinary.get_content()[0]] == [plain.id]
         assert client.delete("/knowledge/content").status_code == 200
         assert ordinary.get_content_by_id(plain.id) is None
         docs.content_db.upsert_knowledge_content(plain)

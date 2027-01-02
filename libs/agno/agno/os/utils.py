@@ -24,7 +24,7 @@ from agno.factory import (
     RequestContext,
 )
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _index_knowledge
+from agno.knowledge.utils import _knowledge_inventory
 from agno.media import Audio, Image, Video
 from agno.media import File as FileMedia
 from agno.models.message import Message
@@ -1129,15 +1129,20 @@ def stop_metrics_refresh_on_read(db: Union[BaseDb, AsyncBaseDb, RemoteDb]) -> No
 
 def _knowledge_by_id(
     instances: Sequence[Union[Knowledge, RemoteKnowledge]],
+    knowledge_id: Optional[str] = None,
+    db_id: Optional[str] = None,
 ) -> Dict[str, Union[Knowledge, RemoteKnowledge]]:
-    # Recheck mutable names and storage bindings after registration so an
-    # ambiguous grant can never be resolved by list order.
-    try:
-        return _index_knowledge(instances)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=409, detail="Conflicting knowledge collections. Check the configuration."
-        ) from exc
+    # Recheck mutable names after startup. Only logs may disclose the
+    # conflicting names and storage settings to an operator.
+    live, conflicts = _knowledge_inventory(instances)
+    if conflicts:
+        blocked = knowledge_id in conflicts if knowledge_id is not None else not live
+        if knowledge_id is None and db_id is not None:
+            available = {id(kb) for kb in live.values()}
+            blocked = any(kb.contents_db and kb.contents_db.id == db_id and id(kb) not in available for kb in instances)
+        if blocked:
+            raise HTTPException(status_code=409, detail="Conflicting knowledge collections. Check the server logs.")
+    return live
 
 
 def get_knowledge_instance(
@@ -1160,7 +1165,7 @@ def get_knowledge_instance(
     """
     # Validate the full inventory before narrowing by database. A rename can
     # otherwise leave an ambiguous collection ID reachable via the legacy selector.
-    by_id = _knowledge_by_id(knowledge_instances)
+    by_id = _knowledge_by_id(knowledge_instances, knowledge_id, db_id)
     if knowledge_id is not None:
         collection = by_id.get(knowledge_id)
         if collection is not None:

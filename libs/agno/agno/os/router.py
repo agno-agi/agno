@@ -377,8 +377,10 @@ async def _knowledge_with_actions(os: "AgentOS") -> KnowledgeReport:
 
     # Per-caller permissions belong only on this response, never on shared config.
     report = _knowledge_report(os)
+    if not report.knowledge_instances:
+        return report
     managed = _inventory(os)
-    for collection in report.knowledge_instances or []:
+    for collection in report.knowledge_instances:
         if collection.id in managed:
             collection.refresh_actions = await _actions(os, collection.id)
     return report

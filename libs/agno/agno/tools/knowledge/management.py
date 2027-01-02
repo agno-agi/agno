@@ -33,11 +33,6 @@ Use read_knowledge_page for managed pages and refresh_content for exact IDs or p
 Only remove content at the operator's explicit request. Check failures and verify coverage after completion."""
 
 
-def _knowledge_id(kb: Knowledge) -> str:
-    """Compatibility wrapper for callers that predate Knowledge.id."""
-    return kb.id
-
-
 def _status_message(row: Content) -> Optional[str]:
     # Generic readers and database drivers can store their raw exceptions.
     if row.status in ("failed", "partial"):
@@ -113,7 +108,7 @@ async def _can_remove(kb: Knowledge, root: KnowledgeRow, owner: Optional[str]) -
         return (
             row.user_id == owner
             and (row.linked_to or "") == (kb.name or "")
-            and not kb._other_website_collection(row)
+            and not kb._other_collection(row)
             and not _is_managed_page(row.type, row.metadata)
         )
 
@@ -280,6 +275,7 @@ class KnowledgeManagementTools(Toolkit):
     def _adjust_ingestion_budget(self, ctx: RunContext, kb: Knowledge, delta: int) -> None:
         budgets = _budgets(ctx)
         key = kb.id
+        assert key is not None
         total = budgets.get(key, 0) + delta
         if total > self.max_pages:
             remaining = self.max_pages - budgets.get(key, 0)
@@ -463,11 +459,12 @@ class KnowledgeManagementTools(Toolkit):
                         return _error("Provide public page URLs on allowed hosts without credentials or query strings")
                     # Wait for the previous selection to return unused slots before
                     # deciding whether another call in this run fits.
-                    key = kb.id
+                    collection_id = kb.id
+                    assert collection_id is not None
                     locks = vars(ctx).setdefault("_knowledge_ingestion_locks", {})
-                    async with locks.setdefault(key, asyncio.Lock()):
+                    async with locks.setdefault(collection_id, asyncio.Lock()):
                         if operation == "ingest_url":
-                            remaining = self.max_pages - _budgets(ctx).get(key, 0)
+                            remaining = self.max_pages - _budgets(ctx).get(collection_id, 0)
                             if remaining <= 0:
                                 return _error("Ingestion budget for this run exhausted")
                             args.update(max_pages=min(remaining, args.get("max_pages") or remaining), model=self.model)
