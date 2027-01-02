@@ -35,6 +35,15 @@ from agno.vectordb.search import SearchType
 RESERVED_HASH_FIELDS = {"id", "name", "content", "embedding", "content_hash", "content_id", "user_id"}
 
 
+def _to_hash_fields(metadata: Mapping[str, Any]) -> Dict[str, Any]:
+    """Drop None and stringify types Redis HASH fields reject (bool, list, dict, ...)."""
+    return {
+        k: v if isinstance(v, (str, bytes, int, float)) and not isinstance(v, bool) else str(v)
+        for k, v in metadata.items()
+        if v is not None
+    }
+
+
 # Characters RediSearch treats as special inside a TAG query: redisvl's TokenEscaper set,
 # plus the '|' union character it omits. Escaping anything else breaks the match.
 _TAG_SPECIAL_CHARS = re.compile(r"[,.<>{}\[\]\\\"\':;!@#$%^&*()\-+=~\/ \?|]")
@@ -452,7 +461,7 @@ class RedisDb(VectorDb):
             reserved = {k: v for k, v in meta_data.items() if k in RESERVED_HASH_FIELDS}
             if reserved:
                 log_warning(f"Ignoring reserved meta_data keys that cannot be overwritten: {sorted(reserved)}")
-            for md, mv in meta_data.items():
+            for md, mv in _to_hash_fields(meta_data).items():
                 if md in RESERVED_HASH_FIELDS:
                     continue
                 self.meta_data_fields.add(md)
@@ -945,7 +954,7 @@ class RedisDb(VectorDb):
             reserved = {k: v for k, v in metadata.items() if k in RESERVED_HASH_FIELDS}
             if reserved:
                 log_warning(f"Ignoring reserved meta_data keys that cannot be overwritten: {sorted(reserved)}")
-            metadata = {k: v for k, v in metadata.items() if k not in RESERVED_HASH_FIELDS}
+            metadata = _to_hash_fields({k: v for k, v in metadata.items() if k not in RESERVED_HASH_FIELDS})
 
             # Find documents with the given content_id
             content_id_filter = Tag("content_id") == content_id
