@@ -1859,11 +1859,13 @@ def test_posted_comparison_matches_conversations_by_group(studio_db):
     with patch.object(Agent, "arun", side_effect=_tool_run):
         baseline = submit(1, "before", "before")
         candidate = submit(2, "after", "after")
+        reused = submit(2, "before", "before")
         split = submit(2, "one", "two")
     params = {"baseline_run_id": baseline}
     result = client.get(f"/eval-runs/{candidate}/comparison", params=params)
     assert result.status_code == 200, result.text
     assert result.json()["summary"]["comparable"] == 2
+    assert client.get(f"/eval-runs/{reused}/comparison", params=params).status_code == 400
     assert client.get(f"/eval-runs/{split}/comparison", params=params).status_code == 400
 
 
@@ -1908,6 +1910,91 @@ def test_unpinned_retry_after_publish_returns_original_version(studio_db, studio
     assert len(store._jobs) == 1
 
 
+@pytest.mark.parametrize("linked, publish_again", [(False, False), (False, True), (True, True)])
+def test_queued_team_member_with_late_publish(studio_db, studio_queue, linked, publish_again):
+    """Studio leaves a draft-only member unlinked until the team is edited."""
+    from agno.exceptions import EvalError
+
+    client, store, agent_os = studio_queue
+    member = Agent(id="helper", instructions="First")
+    member.save(db=studio_db, stage="published" if linked else "draft")
+    response = client.post(
+        "/components",
+        json={
+            "name": "Desk",
+            "component_id": "desk",
+            "component_type": "team",
+            "config": {"members": [{"type": "agent", "agent_id": "helper"}]},
+            "stage": "published",
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert bool(studio_db.get_links("desk", 1)) == linked
+    if not linked:
+        member.save(db=studio_db, stage="published")
+    case = {"name": "lookup", "input": "10 times 5", "expected_tool_calls": ["multiply"], "team_id": "desk"}
+    response = client.post("/eval-suites?background=true", json=_posted_suite(version=1, cases=[case]))
+    assert response.status_code == 202, response.text
+    job = asyncio.run(store.get_job(response.json()["id"]))
+    if publish_again:
+        # Even publishing identical instructions moves the version a floating member resolves to.
+        member.save(db=studio_db, stage="published")
+    with patch.object(Team, "arun", autospec=True, side_effect=_tool_run) as run:
+        execution = arun_queued_eval_suite(agent_os.dbs, None, None, None, job, _holds_lease, agent_os=agent_os)
+        if not linked and publish_again:
+            with pytest.raises(EvalError, match="changed"):
+                asyncio.run(execution)
+            run.assert_not_called()
+        else:
+            assert asyncio.run(execution) is True
+            assert run.call_args.args[0].members[0]._version == (1 if linked else 2)
+
+
+def test_posted_comparison_checks_effective_sessions(studio_db):
+    app = AgentOS(db=studio_db, telemetry=False).get_app()
+
+    @app.middleware("http")
+    async def override_session(request, call_next):
+        if "session" in request.headers:
+            request.state.session_id = request.headers["session"]
+        return await call_next(request)
+
+    client = TestClient(app)
+
+    def submit(version, override=None):
+        headers = {"session": override} if override else {}
+        result = client.post("/eval-suites", json=_posted_suite(version=version), headers=headers)
+        assert result.status_code == 200, result.text
+        return result.json()["id"]
+
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        baseline = submit(1, "conversation")
+        reused = submit(2, "conversation")
+        split = submit(2)
+        fresh = submit(2, "another")
+    params = {"baseline_run_id": baseline}
+    assert client.get(f"/eval-runs/{fresh}/comparison", params=params).status_code == 200
+    assert client.get(f"/eval-runs/{reused}/comparison", params=params).status_code == 400
+    assert client.get(f"/eval-runs/{split}/comparison", params=params).status_code == 400
+    assert client.get(f"/eval-runs/{baseline}/comparison", params={"baseline_run_id": split}).status_code == 400
+
+
+def test_legacy_code_retry_with_no_version(queued):
+    path = "/eval-suites?background=true"
+    headers = {"Idempotency-Key": "legacy-code"}
+    first = queued.client.post(path, json=_posted_suite(), headers=headers)
+    assert first.status_code == 202
+    run_id = first.json()["id"]
+    # A ticket from before version support has neither version field.
+    payload = queued.store._jobs[run_id]["payload"]
+    payload["record"]["eval_input"].pop("version")
+    payload["suite"].pop("version")
+    retry = queued.client.post(path, json=_posted_suite(), headers=headers)
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["id"] == run_id
+    assert queued.client.post(path, json=_posted_suite(case_name="adds"), headers=headers).status_code == 409
+
+
 @pytest.mark.parametrize("change", ["none", "edit", "repin"])
 def test_queued_team_checks_nested_member_pins(studio_db, studio_queue, change):
     from agno.exceptions import EvalError
@@ -1943,7 +2030,12 @@ def test_saved_comparison_across_rename_keeps_the_pre_versioned_suite_id(db):
     # A saved run from before versioned targets has cases but no version key.
     # Its manifest already identifies the suite by ID, independently of its display name.
     for revision, name in [(1, "Orders"), (2, "Renamed")]:
-        inputs = {"suite_id": "stable", "suite_revision": revision, "name": name, "cases": [{"name": "lookup"}]}
+        inputs = {
+            "suite_id": "stable",
+            "suite_revision": revision,
+            "name": name,
+            "cases": [{"name": "lookup"}, {"name": "next"}],
+        }
         if revision == 2:
             inputs["version"] = 3
         db.create_eval_run(
@@ -1952,12 +2044,25 @@ def test_saved_comparison_across_rename_keeps_the_pre_versioned_suite_id(db):
                 eval_type=EvalType.SUITE,
                 eval_input=inputs,
                 eval_data={
-                    "manifest": {"suite_id": "stable", "cases": ["lookup"], "suite_revision": revision},
-                    "summary": {"status": "PASS", "total": 1},
-                    "cases": [{"name": "lookup", "passed": True}],
+                    "manifest": {
+                        "suite_id": "stable",
+                        "cases": ["lookup", "next"],
+                        "suite_revision": revision,
+                        "case_fingerprints": {"lookup": "same", "next": str(revision)},
+                    },
+                    "summary": {"status": "PASS", "total": 2},
+                    "cases": [
+                        {"name": "lookup", "passed": True, "session_id": str(revision)},
+                        {
+                            "name": "next",
+                            "question": name,
+                            "passed": True,
+                            "session_id": "1" if revision == 1 else "separate",
+                        },
+                    ],
                 },
             )
         )
     comparison = client.get("/eval-runs/2/comparison", params={"baseline_run_id": "1"}).raise_for_status().json()
     assert comparison["suite_id"] == "stable"
-    assert comparison["summary"]["counts"] == {"unchanged": 1}
+    assert comparison["summary"]["counts"] == {"unchanged": 1, "changed": 1}

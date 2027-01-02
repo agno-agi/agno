@@ -27,9 +27,9 @@ suite against a published Studio agent and a draft. The top-level `version` on
 published version. Drafts require preview access. The comparison reads the two
 saved runs without publishing or changing the live agent.
 
-For a multi-turn comparison, use a fresh `session_id` for each target. Keep the
-same turns grouped together in both runs so the candidate starts without the
-baseline's conversation history.
+For a multi-turn comparison, use a fresh `session_id` for each target. The
+comparison endpoint rejects posted runs that reuse a session across targets
+or group turns differently, including when middleware sets the session.
 
 ## Files
 
