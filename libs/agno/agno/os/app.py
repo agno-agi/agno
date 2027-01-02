@@ -23,6 +23,7 @@ from agno.agent import Agent, AgentFactory, RemoteAgent
 from agno.agent.protocol import AgentProtocol
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.migrations.manager import _can_migrate_knowledge_catalog
 from agno.db.utils import database_error_message
 from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
@@ -287,20 +288,11 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
                     continue
                 try:
                     await knowledge.asetup()
-                except MigrationRequiredError as exc:
-                    from packaging.version import Version
-
-                    from agno.db.migrations.manager import MigrationManager
-
-                    # Keep the migration endpoint reachable on upgrade. A current but broken catalog must still fail.
-                    db = knowledge.db
-                    if not isinstance(db, BaseDb):
-                        raise
-                    version = db.get_latest_schema_version(db.knowledge_table_name)
-                    if not version or Version(version) >= MigrationManager(db).latest_schema_version:
-                        raise
-                    log_warning(f"Deferring knowledge setup for {knowledge.name!r} until migration: {exc}")
-                except Exception:
+                except Exception as exc:
+                    # Keep the migration endpoint reachable when it can repair the catalog.
+                    if isinstance(exc, MigrationRequiredError) and _can_migrate_knowledge_catalog(knowledge.db):
+                        log_warning(f"Deferring knowledge setup for {knowledge.name!r} until migration: {exc}")
+                        continue
                     log_error(f"Failed to prepare knowledge storage for {knowledge.name!r}")
                     raise
 

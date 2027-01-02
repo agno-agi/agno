@@ -109,7 +109,7 @@ Construction validates configuration without opening a connection. Run `refresh(
 
 In [03_agent_os.py](03_agent_os.py), `AgentOS(knowledge=[docs], ...)` prepares storage at startup without fetching or indexing the site. AgentOS also discovers `docs` on an agent. Sharing the collection runs setup only once. Set `auto_provision_dbs=False` to skip both database provisioning and Knowledge setup at startup.
 
-If an older knowledge catalog needs a migration, AgentOS logs a warning and starts. Run `POST /databases/all/migrate` for registered databases. The next read retries setup. Other setup errors, including a source mismatch or an invalid current schema, stop startup.
+If a pending migration can repair an older catalog, AgentOS logs a warning and starts. Run `POST /databases/all/migrate` even when only the Docs agent uses the database. The next read retries setup. Other setup errors, including an unreachable database, a source mismatch or an incompatible schema, stop startup.
 
 Standalone `DocsKnowledge` prepares storage on the first read or refresh. Call `setup()` or `await asetup()` to validate it earlier. Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry.
 

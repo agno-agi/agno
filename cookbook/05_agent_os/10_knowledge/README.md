@@ -71,12 +71,18 @@ storage tables and indexes, even if the collection has no pages yet. Each
 replica runs setup once per collection instance, including when several agents
 share it. PostgreSQL locks coordinate first setup across replicas.
 
-If an older knowledge catalog needs a migration, AgentOS logs a warning and
-starts so you can run `POST /databases/all/migrate` for registered databases.
-The next Docs or Website read retries setup. Other setup errors stop startup.
+Startup also prepares `WebsiteKnowledge` and `Knowledge(page_store=...)`.
+AgentOS discovers these collections on agents and teams, even when you omit
+`AgentOS(knowledge=...)`. Ordinary and remote collections skip this step.
 
-This also applies to `WebsiteKnowledge` and `Knowledge(page_store=...)`.
-Ordinary and remote collections skip this step. If a custom lifespan already
+If a pending migration can repair an older catalog, AgentOS logs a warning
+and starts. Run `POST /databases/all/migrate` to include separate Knowledge
+catalogs. After migration, `DocsKnowledge` and `WebsiteKnowledge` retry setup
+on the next read. For plain `Knowledge(page_store=...)`, call `setup()` or
+`await asetup()` again, or restart AgentOS.
+
+Other setup errors, including an unreachable database, stop startup. This
+also applies to collections discovered on agents. If a custom lifespan already
 prepared the collection, AgentOS reuses that setup for this startup. You can
 remove a hook that only calls `asetup()`. To manage all database provisioning yourself,
 pass `auto_provision_dbs=False`.

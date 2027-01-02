@@ -3490,12 +3490,14 @@ def test_agentos_page_setup_loses_create_to_service_without_pages(docs_site, tar
         )
 
 
-def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site):
+@pytest.mark.parametrize("registration", ["shared", "agent", "explicit", "separate", "registry"])
+def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site, registration):
     from fastapi.testclient import TestClient
 
     from agno.agent import Agent
     from agno.exceptions import MigrationRequiredError
     from agno.os import AgentOS
+    from agno.registry import Registry
 
     docs, _ = docs_site
     db = docs.db
@@ -3504,7 +3506,18 @@ def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site):
         conn.execute(text(f"ALTER TABLE {db.db_schema}.{db.knowledge_table_name} DROP COLUMN user_id"))
     db.upsert_schema_version(db.knowledge_table_name, "2.5.6")
 
-    app = AgentOS(db=db, agents=[Agent(knowledge=docs)], telemetry=False).get_app()
+    if registration == "shared":
+        server = AgentOS(db=db, agents=[Agent(knowledge=docs)], telemetry=False)
+    elif registration == "agent":
+        server = AgentOS(agents=[Agent(knowledge=docs)], telemetry=False)
+    elif registration == "separate":
+        app_db = PostgresDb(db_engine=db.db_engine, db_schema="app_" + uuid4().hex[:10])
+        server = AgentOS(db=app_db, knowledge=[docs], telemetry=False)
+    elif registration == "registry":
+        server = AgentOS(agents=[Agent(id="reader")], registry=Registry(knowledge=[docs]), telemetry=False)
+    else:
+        server = AgentOS(knowledge=[docs], telemetry=False)
+    app = server.get_app()
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
         with pytest.raises(MigrationRequiredError):
@@ -3512,6 +3525,25 @@ def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site):
         assert client.post("/databases/all/migrate").status_code == 200
         assert not docs.list_pages().pages
         assert not docs.vector_db.embedder.calls
+
+
+@pytest.mark.parametrize("version,column", [("3.3.0", "user_id"), ("2.5.6", "description")])
+def test_agentos_rejects_catalog_that_pending_migrations_cannot_repair(docs_site, version, column):
+    from fastapi.testclient import TestClient
+
+    from agno.exceptions import MigrationRequiredError
+    from agno.os import AgentOS
+
+    docs, _ = docs_site
+    db = docs.db
+    db._create_all_tables()
+    with db.db_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {db.db_schema}.{db.knowledge_table_name} DROP COLUMN {column}"))
+    db.upsert_schema_version(db.knowledge_table_name, version)
+
+    app = AgentOS(knowledge=[docs], telemetry=False).get_app()
+    with pytest.raises(MigrationRequiredError, match=db.knowledge_table_name), TestClient(app):
+        pytest.fail("started with a catalog that cannot be migrated")
 
 
 def test_agentos_reuses_custom_setup_but_revalidates_on_restart(docs_site, monkeypatch):
