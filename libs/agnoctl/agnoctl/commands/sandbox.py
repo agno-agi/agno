@@ -149,6 +149,12 @@ def _show(result: Dict[str, Any]) -> None:
         console.print(actions)
         print_info("No changes made. Apply creates billable AWS resources.")
         return
+    if all(state == "NOT_CREATED" for state in result["stacks"].values()):
+        print_warning(
+            f"No deployment named {result['deployment']} exists in account {result['account']} ({result['region']}). "
+            "Run from the project root or pass --name."
+        )
+        return
     if result["ready"]:
         print_success("Runtime and DEFAULT endpoint are ready.")
     elif result["runtime"] == result["endpoint"] == "READY":

@@ -125,8 +125,10 @@ You can also run `uvx --from 'agnoctl[aws]' agno sandbox aws plan`.
 
 Use an AWS profile or the default AWS credential chain. For SSO, sign in
 with `aws sso login --profile <profile>` first. The provisioning identity
-needs access to STS, CloudFormation, ECR, S3, IAM and AgentCore. For
-`apply`, start Docker with Linux ARM64 build support. The project root is
+needs access to STS, CloudFormation, ECR, S3, IAM and AgentCore. Before
+creating a runtime, `plan` and `apply` use `cloudformation:DescribeType`
+to check that the region supports the AgentCore runtime resource.
+For `apply`, start Docker with Linux ARM64 build support. The project root is
 the build context. Exclude `.env` and other secrets in `.dockerignore`.
 
 ### Configure the deployment
@@ -139,8 +141,9 @@ AWS_REGION=us-east-1
 ```
 
 CLI flags take precedence over exported variables, then `.env`, then defaults.
-Flags apply to one command. Use the same flags for each command or save the
-settings in `.env`. End the checkpoint prefix with a single slash.
+Exported AWS credentials take precedence over a profile in `.env`. To use
+a particular profile instead, pass `--profile`. Flags apply to one command.
+Check the account and region in the plan and use the same flags for `apply`.
 
 | Option | Environment variable | Default |
 | --- | --- | --- |
@@ -154,6 +157,10 @@ The project name comes from `[project].name` in `pyproject.toml`, or the
 directory name if absent. For a new deployment, use 2–32 lowercase letters,
 digits or single hyphens, starting with a letter and ending with a letter or digit.
 Set a distinct deployment name for each environment in the same account and region.
+
+For a new deployment, `apply` creates the checkpoint bucket. Leave `BUCKET_NAME`
+unset or choose an unused bucket name. End the checkpoint prefix with a single
+slash.
 
 If you previously used `scripts/aws.py`, keep the original account, region,
 deployment name, bucket and prefix. The CLI recognizes both legacy ownership
@@ -195,10 +202,28 @@ AGENTCORE_CHECKPOINT_BUCKET=<checkpoint-bucket>
 AGENTCORE_CHECKPOINT_PREFIX=agentos/checkpoints/
 ```
 
-Configure your API's AWS credentials separately with the permissions of the
-displayed application user. The CLI never creates access keys or prints
-credentials. Keep the provisioning credentials off the API host.
+Give the API host the permissions of the displayed application user. Use
+an IAM role if the host supports one. If the host needs access keys, create
+an access key for that user in IAM. Set `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` in the API host's secret settings. The CLI never
+creates access keys or prints credentials. Keep provisioning credentials
+off the API host.
 
 All three commands accept `--json` for automation. For example,
 `agno sandbox aws status --json` returns the stack and runtime states and
 the application's `environment` in one JSON document.
+
+### Retry a failed first deployment
+
+If a stack reaches `ROLLBACK_COMPLETE`, check its CloudFormation events and
+fix the cause. Delete only the failed stack, wait for deletion to finish,
+then run `agno sandbox aws apply` again. If an earlier setup left a bucket
+or repository behind, check its contents before reusing the name.
+
+### Remove a deployment
+
+Stop the API from using the sandbox and delete any access keys you created
+for the application user. In CloudFormation, delete `<deployment>-runtime`
+first, then `<deployment>-foundation`. AWS retains the S3 bucket and ECR
+repository. When you no longer need the checkpoints or images, empty and
+delete the bucket and remove the repository manually.

@@ -20,6 +20,9 @@ def project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for key in (
         "AWS_PROFILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
         "DEPLOYMENT_NAME",

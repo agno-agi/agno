@@ -33,7 +33,7 @@ class ClientError(Exception):
 
 
 class WaiterError(Exception):
-    pass
+    last_response = {}
 
 
 def invoke(command, *args, fails=False):
@@ -76,6 +76,9 @@ def cloud(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     for key in (
         "AWS_PROFILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
         "DEPLOYMENT_NAME",
@@ -137,7 +140,7 @@ def seed(cloud, name="agentos-sandbox", owner="agno-template-sandbox"):
 
 
 def assert_read_only(cloud):
-    assert all(call[0] in {"get_template", "describe_stacks"} for call in cloud.cf.method_calls)
+    assert all(call[0] in {"get_template", "describe_stacks", "describe_type"} for call in cloud.cf.method_calls)
     assert all(call[0] in {"get_agent_runtime", "get_agent_runtime_endpoint"} for call in cloud.control.method_calls)
     assert not cloud.ecr.method_calls
     cloud.docker.assert_not_called()
@@ -148,7 +151,10 @@ def test_new_plan_and_status(cloud):
     assert plan["bucket"] == "agentos-sandbox-123456789012-us-east-1"
     assert plan["runtime_name"] == "agentos_sandbox"
     assert plan["actions"]["foundation_stack"] == plan["actions"]["runtime_stack"] == "create"
-    assert invoke("status")["environment"] == {}
+    status = invoke("status")
+    assert status["environment"] == {}
+    assert status["runtime_version"] is status["endpoint_version"] is None
+    cloud.cf.describe_type.assert_called_once_with(Type="RESOURCE", TypeName="AWS::BedrockAgentCore::Runtime")
     assert_read_only(cloud)
 
 
@@ -175,10 +181,16 @@ def test_overrides(cloud):
 def test_legacy_plan_status_and_apply(cloud, project, name, owner):
     Path("pyproject.toml").write_text(f'[project]\nname="{project}"')
     seed(cloud, name, owner)
+    # The original runtime template had no RuntimeVersion output.
+    cloud.cf.get_template.side_effect = lambda StackName, TemplateStage: {
+        "TemplateBody": aws._template("foundation") if StackName.endswith("-foundation") else "legacy runtime"
+    }
     plan = invoke("plan")
     assert plan["deployment"] == name
     assert plan["actions"]["foundation_stack"] == "reuse"
     assert plan["actions"]["runtime_stack"] == "update"
+    assert plan["actions"]["application_user"] == "reuse"
+    cloud.cf.describe_type.assert_not_called()
     status = invoke("status")
     assert status["ready"] is True
     assert status["application_user"] == "caller"
@@ -196,6 +208,7 @@ def test_legacy_plan_status_and_apply(cloud, project, name, owner):
     cloud.cf.get_waiter.assert_called_once_with("stack_update_complete")
     assert cloud.cf.update_stack.call_count == 2
     for call, existing in zip(cloud.cf.update_stack.call_args_list, previous):
+        assert "RetainExceptOnCreate" not in call.kwargs
         assert call.kwargs["StackName"] == existing["StackId"]
         assert call.kwargs["Tags"] == existing["Tags"]
         assert all(p in call.kwargs["Parameters"] for p in existing["Parameters"] if p["ParameterKey"] != "ImageUri")
@@ -206,6 +219,7 @@ def test_new_apply(cloud):
     assert result["runtime"] == result["endpoint"] == "READY"
     foundation, runtime = [c.kwargs for c in cloud.cf.create_stack.call_args_list]
     assert foundation["StackName"] == "agentos-sandbox-foundation"
+    assert foundation["RetainExceptOnCreate"] is True
     assert runtime["StackName"] == "agentos-sandbox-runtime"
     for request in (foundation, runtime):
         assert request["Tags"] == [{"Key": "ManagedBy", "Value": "agnoctl-sandbox"}]
@@ -501,3 +515,72 @@ def test_legacy_custom_storage_and_name(cloud, project, name, owner):
     for call in cloud.cf.update_stack.call_args_list:
         assert call.kwargs["Tags"][0]["Value"] == owner
         assert {"ParameterKey": "BucketName", "ParameterValue": "existing-bucket"} in call.kwargs["Parameters"]
+
+
+@pytest.mark.parametrize("command", ["plan", "apply", "status"])
+def test_exported_credentials_take_precedence_over_project_profile(cloud, monkeypatch, command):
+    Path(".env").write_text("AWS_PROFILE=personal\n")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "work")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET)
+    monkeypatch.setenv("AWS_SESSION_TOKEN", SECRET)
+    result = invoke(command)
+    cloud.sdk.Session.assert_called_once_with(profile_name=None, region_name=None)
+    assert result["profile"] == "default credential chain"
+    assert invoke("plan", "--profile", "personal")["profile"] == "personal"
+    cloud.sdk.Session.assert_called_with(profile_name="personal", region_name=None)
+
+
+def test_web_identity_uses_sdk_chain(cloud, monkeypatch):
+    Path(".env").write_text("AWS_PROFILE=personal\n")
+    monkeypatch.setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/token")
+    monkeypatch.setenv("AWS_ROLE_ARN", "role")
+    invoke("plan")
+    cloud.sdk.Session.assert_called_once_with(profile_name=None, region_name=None)
+
+
+@pytest.mark.parametrize("command", ["plan", "apply"])
+def test_region_missing_runtime_type_stops_before_writes(cloud, command):
+    cloud.session.region_name = "eu-central-2"
+    cloud.cf.describe_type.side_effect = ClientError("TypeNotFound")
+    failure = invoke(command, "--region", "eu-central-2", fails=True)
+    assert "eu-central-2" in failure["error"] and "AgentCore" in failure["error"]
+    assert_read_only(cloud)
+
+
+def test_region_permission_error_is_not_misreported_as_unsupported(cloud):
+    cloud.cf.describe_type.side_effect = ClientError("AccessDenied")
+    assert "AccessDenied" in invoke("apply", fails=True)["error"]
+    assert_read_only(cloud)
+
+
+@pytest.mark.parametrize("kind", ["foundation", "runtime"])
+def test_rolled_back_creation_explains_manual_recovery(cloud, kind):
+    seed(cloud)
+    name = "agentos-sandbox-" + kind
+    cloud.stacks[name]["StackStatus"] = "ROLLBACK_COMPLETE"
+    for command in ("plan", "apply"):
+        result = invoke(command, fails=True)
+        assert name in result["error"] and "Delete" in result["hint"] and "apply" in result["hint"]
+    assert_read_only(cloud)
+
+
+def test_first_apply_explains_rollback_immediately(cloud):
+    failure = WaiterError(SECRET)
+    failure.last_response = {"Stacks": [{"StackStatus": "ROLLBACK_COMPLETE"}]}
+    cloud.cf.get_waiter.return_value.wait.side_effect = failure
+    result = invoke("apply", fails=True)
+    assert "ROLLBACK_COMPLETE" in result["error"] and "Delete" in result["hint"]
+    cloud.cf.delete_stack.assert_not_called()
+
+
+def test_status_outside_project_identifies_missing_deployment(cloud, monkeypatch):
+    Path("scripts").mkdir()
+    monkeypatch.chdir("scripts")
+    cloud.session.profile_name = "default"
+    result = CliRunner().invoke(app, ["sandbox", "aws", "status"], env={"COLUMNS": "160"})
+    assert result.exit_code == 0
+    assert "No deployment" in result.output and "scripts-sandbox" in result.output
+    assert ACCOUNT in result.output and REGION in result.output
+    assert "default credential chain" in result.output
+    cloud.cf.describe_type.assert_not_called()
+    assert_read_only(cloud)

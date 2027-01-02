@@ -24,7 +24,7 @@ Resources:
         NetworkMode: PUBLIC
       ProtocolConfiguration: HTTP
       # A sandbox session ends after 15 idle minutes or four hours in all.
-      # MaxLifetime must not be shorter than AGENTCORE_LIFETIME_SECONDS in app/sandbox.py.
+      # MaxLifetime must cover the sandbox lifetime configured by the application.
       # The next turn restores it from its last checkpoint.
       LifecycleConfiguration:
         IdleRuntimeSessionTimeout: 900

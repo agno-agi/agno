@@ -98,14 +98,16 @@ class SandboxConfig:
                     return value
             return None
 
-        profile = setting(profile, "AWS_PROFILE")
+        # Passing profile_name explicitly disables boto3's environment credential provider.
+        if profile is not None or not (os.getenv("AWS_ACCESS_KEY_ID") or os.getenv("AWS_WEB_IDENTITY_TOKEN_FILE")):
+            profile = setting(profile, "AWS_PROFILE", "AWS_DEFAULT_PROFILE")
         region = setting(region, "AWS_REGION", "AWS_DEFAULT_REGION")
         name = setting(name, "DEPLOYMENT_NAME") or _project_name(root)
         bucket = setting(bucket, "BUCKET_NAME")
         prefix = setting(checkpoint_prefix, "CHECKPOINT_PREFIX") or DEFAULT_PREFIX
         if region and not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region):
             raise CLIError("Invalid AWS region.", hint="Set AWS_REGION or pass --region.")
-        # The original Agent Platform script also allowed single letters and trailing hyphens.
+        # Existing deployments may have a single-letter name or a trailing hyphen.
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
             raise CLIError(
                 "Invalid deployment name.",
@@ -144,6 +146,13 @@ def _owner(stack: Stack) -> Optional[str]:
     return next((tag["Value"] for tag in stack.get("Tags", []) if tag["Key"] == "ManagedBy"), None)
 
 
+def _rollback_error(name: str) -> CLIError:
+    return CLIError(
+        f"{name} is ROLLBACK_COMPLETE.",
+        hint="Check the failed creation in CloudFormation events. Delete the failed stack, fix the cause, then run apply again.",
+    )
+
+
 def _docker(*args: str, password: Optional[str] = None) -> None:
     # Never relay subprocess output. Login diagnostics and build logs can contain secrets.
     try:
@@ -173,7 +182,7 @@ class SandboxDeployment:
         self.config = config
         self.progress = progress
         self.region = session.region_name or "us-east-1"
-        self.profile = session.profile_name or "default credential chain"
+        self.profile = config.profile or "default credential chain"
         self.account = session.client("sts", region_name=self.region).get_caller_identity()["Account"]
         self.bucket = config.bucket or f"{config.name}-{self.account}-{self.region}"
         self.runtime_name = config.name.replace("-", "_")
@@ -207,6 +216,23 @@ class SandboxDeployment:
         return stacks
 
     def _preflight(self) -> Dict[str, Stack]:
+        from botocore.exceptions import ClientError
+
+        stacks = self._check_stacks()
+        if not stacks["runtime"]:
+            # Check the regional registry before creating storage or pushing an image.
+            try:
+                self.cf.describe_type(Type="RESOURCE", TypeName="AWS::BedrockAgentCore::Runtime")
+            except ClientError as error:
+                if error.response["Error"]["Code"] not in {"TypeNotFound", "TypeNotFoundException"}:
+                    raise
+                raise CLIError(
+                    f"CloudFormation cannot provision AgentCore runtimes in {self.region}.",
+                    hint="Choose a supported AWS region with --region.",
+                ) from None
+        return stacks
+
+    def _check_stacks(self) -> Dict[str, Stack]:
         if not self.config.bucket:
             _validate_bucket(self.bucket)
         stacks = self._inspect()
@@ -218,6 +244,8 @@ class SandboxDeployment:
             if not stack:
                 continue
             state = stack["StackStatus"]
+            if state == "ROLLBACK_COMPLETE":
+                raise _rollback_error(stack["StackName"])
             if state not in {"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"}:
                 raise CLIError(
                     f"{stack['StackName']} is {state}.", hint="Inspect CloudFormation events before retrying."
@@ -241,16 +269,16 @@ class SandboxDeployment:
 
     def plan(self) -> Dict[str, Any]:
         stacks = self._preflight()
-        actions = {}
-        for kind, stack in stacks.items():
-            if stack:
-                deployed = self.cf.get_template(StackName=stack["StackId"], TemplateStage="Original")["TemplateBody"]
-                actions[kind] = (
-                    "reuse" if isinstance(deployed, str) and deployed.strip() == _template(kind).strip() else "update"
-                )
-            else:
-                actions[kind] = "create"
-        storage = actions["foundation"]
+        storage = "create"
+        if stacks["foundation"]:
+            deployed = self.cf.get_template(StackName=stacks["foundation"]["StackId"], TemplateStage="Original")[
+                "TemplateBody"
+            ]
+            storage = (
+                "reuse"
+                if isinstance(deployed, str) and deployed.strip() == _template("foundation").strip()
+                else "update"
+            )
         # Each apply publishes a fresh image, even when the runtime template matches.
         runtime = "update" if stacks["runtime"] else "create"
         return {
@@ -267,7 +295,7 @@ class SandboxDeployment:
                 "sandbox_image": "build and push linux/arm64",
                 "runtime_stack": runtime,
                 "agentcore_runtime": runtime,
-                "application_user": actions["runtime"],
+                "application_user": "reuse" if stacks["runtime"] else "create",
             },
         }
 
@@ -294,11 +322,15 @@ class SandboxDeployment:
                 raise
             waiter = self.cf.get_waiter("stack_update_complete")
         else:
-            self.cf.create_stack(**request)
+            # A failed initial create should release the bucket and repository names.
+            self.cf.create_stack(**request, RetainExceptOnCreate=True)
             waiter = self.cf.get_waiter("stack_create_complete")
         try:
             waiter.wait(StackName=request["StackName"], WaiterConfig={"Delay": 5, "MaxAttempts": 240})
-        except WaiterError:
+        except WaiterError as error:
+            failed = error.last_response.get("Stacks", [])
+            if failed and failed[0]["StackStatus"] == "ROLLBACK_COMPLETE":
+                raise _rollback_error(name) from None
             raise CLIError(
                 f"{name} did not complete.", hint="Inspect its CloudFormation events before retrying."
             ) from None
@@ -382,7 +414,7 @@ class SandboxDeployment:
         image = self._publish(foundation["RepositoryUri"])
         self.progress("3. Create or update the AgentCore runtime")
         # A build can take minutes. Recheck ownership and parameters before updating the runtime.
-        latest = self._preflight()
+        latest = self._check_stacks()
         if any(latest[k].get("StackId") != stacks[k].get("StackId") for k in stacks):
             raise CLIError("Stacks changed during the build.", hint="Run agno sandbox aws plan again.")
         stacks["runtime"] = self._deploy(
@@ -416,7 +448,13 @@ class SandboxDeployment:
         elif runtime_id:
             states = self._states(runtime_id, target_version)
         else:
-            states = {"runtime": "NOT_CREATED", "endpoint": "NOT_CREATED", "ready": False}
+            states = {
+                "runtime": "NOT_CREATED",
+                "endpoint": "NOT_CREATED",
+                "runtime_version": None,
+                "endpoint_version": None,
+                "ready": False,
+            }
         return {
             **self._summary(stacks),
             **states,
