@@ -48,3 +48,12 @@ async def test_read_text_and_binary_streams(tmp_path, use_async, stream_type):
         assert documents[0].content == content
         assert documents[0].name == "guide"
         assert not stream.closed
+
+
+def test_markdown_reader_stream_preserves_multi_dot_name():
+    """Regression test for #12151: stream names must preserve dots before the extension."""
+    stream = io.BytesIO(b"# hi\n\ntext\n")
+    stream.name = "prices.us.md"
+    documents = MarkdownReader(chunk=False).read(stream)
+    assert len(documents) == 1
+    assert documents[0].name == "prices.us"

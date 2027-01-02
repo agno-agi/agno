@@ -389,3 +389,22 @@ def test_text_reader_default_chunk_size():
     assert reader.chunk_size == 5000
     assert reader.chunking_strategy.chunk_size == 5000
     assert isinstance(reader.chunking_strategy, FixedSizeChunking)
+
+
+def test_text_reader_stream_preserves_multi_dot_name():
+    """Regression test for #12151: stream names must preserve dots before the extension."""
+    import io
+
+    from agno.knowledge.reader.text_reader import TextReader
+
+    stream = io.BytesIO(b"hello\n")
+    stream.name = "prices.us.txt"
+    documents = TextReader(chunk=False).read(stream)
+    assert len(documents) == 1
+    assert documents[0].name == "prices.us"
+
+    dotfile_stream = io.BytesIO(b"KEY=val\n")
+    dotfile_stream.name = ".env"
+    dotfile_docs = TextReader(chunk=False).read(dotfile_stream)
+    assert len(dotfile_docs) == 1
+    assert dotfile_docs[0].name == ".env"

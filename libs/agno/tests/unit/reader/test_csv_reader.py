@@ -481,7 +481,7 @@ def temporary_csv_stream(request):
 
 
 def _expected_stream_name(stream):
-    return stream.name.split(".")[0] if isinstance(stream.name, str) else "csv_file"
+    return Path(stream.name).stem if isinstance(stream.name, str) else "csv_file"
 
 
 @pytest.mark.parametrize("use_default_chunking", [False, True], ids=["unchunked", "default-chunked"])
@@ -585,3 +585,12 @@ async def test_async_read_text_stream_unchunked_matches_binary():
     assert len(binary_docs) == 1
     assert text_docs[0].content == binary_docs[0].content
     assert "John" in text_docs[0].content
+
+
+def test_csv_reader_stream_preserves_multi_dot_name():
+    """Regression test for #12151: stream names must preserve dots before the extension."""
+    stream = io.BytesIO(SAMPLE_CSV.encode("utf-8"))
+    stream.name = "prices.us.csv"
+    documents = CSVReader(chunk=False).read(stream)
+    assert len(documents) == 1
+    assert documents[0].name == "prices.us"

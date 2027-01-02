@@ -76,7 +76,7 @@ class MarkdownReader(Reader):
                 log_debug(f"Reading uploaded file: {getattr(file, 'name', 'BytesIO')}")
                 # Streams opened from file descriptors can have an integer name.
                 stream_name = getattr(file, "name", None)
-                file_name = name or (stream_name.split(".")[0] if isinstance(stream_name, str) else "file")
+                file_name = name or (Path(stream_name).stem if isinstance(stream_name, str) else "file")
                 file.seek(0)
                 file_contents = file.read()
                 if isinstance(file_contents, bytes):
@@ -113,7 +113,7 @@ class MarkdownReader(Reader):
             else:
                 log_debug(f"Reading uploaded file asynchronously: {getattr(file, 'name', 'BytesIO')}")
                 stream_name = getattr(file, "name", None)
-                file_name = name or (stream_name.split(".")[0] if isinstance(stream_name, str) else "file")
+                file_name = name or (Path(stream_name).stem if isinstance(stream_name, str) else "file")
                 file.seek(0)
                 file_contents = file.read()
                 if isinstance(file_contents, bytes):
