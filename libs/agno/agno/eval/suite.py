@@ -16,7 +16,8 @@ import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
-from inspect import isawaitable, iscoroutine, iscoroutinefunction
+from functools import partial
+from inspect import isawaitable, iscoroutine, iscoroutinefunction, signature
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -32,6 +33,7 @@ from typing import (
     Tuple,
     Union,
     cast,
+    overload,
 )
 from uuid import uuid4
 
@@ -52,7 +54,7 @@ from agno.eval.metrics import (
     ToolCalls,
 )
 from agno.eval.reliability import ReliabilityEval
-from agno.eval.search import SearchCase, _tags
+from agno.eval.search import SearchCase, _positive, _tags
 from agno.filters import FilterExpr
 from agno.knowledge import Knowledge
 from agno.knowledge.page import SearchUnavailable
@@ -78,6 +80,7 @@ if TYPE_CHECKING:
     from rich.console import Console
     from rich.status import Status
 
+    from agno.eval.repeat import RepeatedResult
     from agno.eval.search import SearchEval
 
 __all__ = [
@@ -136,8 +139,9 @@ class Case:
     # value ("context") is passed to teardown. teardown always runs once setup has
     # completed (pass, fail, error, timeout) and receives (context, result) so it can
     # inspect result.error / result.timed_out. Sync callables run via
-    # asyncio.to_thread; async callables are awaited.
-    setup: Optional[Callable[[], Any]] = None
+    # asyncio.to_thread; async callables are awaited. A required session_id
+    # parameter lets setup seed earlier turns in this case's actual session.
+    setup: Optional[Callable[..., Any]] = None
     teardown: Optional[Callable[[Any, "CaseResult"], Any]] = None
 
     scorer: Optional[Scorer] = None
@@ -323,9 +327,10 @@ class EvalSuite:
         team: Optional[Team] = None,
         name: Optional[str] = None,
         tag: Optional[str] = None,
-    ) -> "SuiteResult":
+        repeat: int = 1,
+    ) -> "Union[SuiteResult, RepeatedResult]":
         """Run this suite or a subset with an optional one-run replacement target."""
-        return asyncio.run(self.arun(agent=agent, team=team, name=name, tag=tag))
+        return asyncio.run(self.arun(agent=agent, team=team, name=name, tag=tag, repeat=repeat))
 
     async def arun(
         self,
@@ -334,8 +339,16 @@ class EvalSuite:
         team: Optional[Team] = None,
         name: Optional[str] = None,
         tag: Optional[str] = None,
-    ) -> "SuiteResult":
+        repeat: int = 1,
+    ) -> "Union[SuiteResult, RepeatedResult]":
         """Run selected cases asynchronously. Overrides apply only to this run."""
+        if _positive(repeat, "repeat") > 1:
+            suite = self
+            if agent is not None or team is not None:
+                suite = replace(
+                    self, agent=agent, team=team, cases=tuple(replace(c, agent=None, team=None) for c in self.cases)
+                )
+            return await arun_cases(suite, repeat=repeat, name=name, tag=tag)
         selected = self._resolve(tag=tag, name=name, agent=agent, team=team)
         if not selected:
             raise ValueError("no cases selected")
@@ -1061,7 +1074,19 @@ async def _arun_case(
     setup_completed = True
     if case.setup is not None:
         try:
-            context = await _call_hook(case.setup)
+            # A hook can seed earlier turns in the generated session without capturing a fixed id.
+            try:
+                session = signature(case.setup).parameters.get("session_id")
+            except (TypeError, ValueError):
+                session = None
+            if (
+                session
+                and session.default is session.empty
+                and session.kind in (session.POSITIONAL_OR_KEYWORD, session.KEYWORD_ONLY)
+            ):
+                context = await _call_hook(partial(case.setup, session_id=result.session_id))
+            else:
+                context = await _call_hook(case.setup)
         except Exception as exc:
             _append_error(result, f"setup: {type(exc).__name__}: {exc}")
             setup_completed = False
@@ -1108,6 +1133,7 @@ async def _arun_case(
     return result
 
 
+@overload
 async def arun_cases(
     cases: Union[EvalSuite, Sequence[Case]],
     *,
@@ -1119,11 +1145,44 @@ async def arun_cases(
     on_case_start: Optional[Callable[[Case], None]] = None,
     on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
     on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
-) -> SuiteResult:
-    """Run the selected cases sequentially and return a SuiteResult.
+    repeat: Literal[1] = 1,
+) -> SuiteResult: ...
+
+
+@overload
+async def arun_cases(
+    cases: Union[EvalSuite, Sequence[Case]],
+    *,
+    tag: Optional[str] = None,
+    name: Optional[str] = None,
+    default_timeout: int = 120,
+    judge_model: Optional[Model] = None,
+    db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
+    on_case_start: Optional[Callable[[Case], None]] = None,
+    on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
+    on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
+    repeat: int,
+) -> "Union[SuiteResult, RepeatedResult]": ...
+
+
+async def arun_cases(
+    cases: Union[EvalSuite, Sequence[Case]],
+    *,
+    tag: Optional[str] = None,
+    name: Optional[str] = None,
+    default_timeout: int = 120,
+    judge_model: Optional[Model] = None,
+    db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
+    on_case_start: Optional[Callable[[Case], None]] = None,
+    on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
+    on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
+    repeat: int = 1,
+) -> "Union[SuiteResult, RepeatedResult]":
+    """Run the selected cases sequentially and retain every repetition.
 
     Args:
         cases: The cases to select from, or an EvalSuite.
+        repeat: Return a RepeatedResult when greater than one. Requires unique case names.
         tag: Keep only cases with this tag.
         name: Keep only the case with this name.
         default_timeout: Per-case timeout in seconds, when Case.timeout_seconds is None.
@@ -1145,6 +1204,26 @@ async def arun_cases(
     fires on a cancelled RunOutput - a server-side cancel_run, or a KeyboardInterrupt
     agno converts into one.
     """
+    if _positive(repeat, "repeat") > 1:
+        from agno.eval.repeat import RepeatedResult
+        from agno.eval.runner import arun_evals
+
+        suite = cases if isinstance(cases, EvalSuite) else EvalSuite("cases", cases)
+        group = await arun_evals(
+            [suite],
+            repeat=repeat,
+            tag=tag,
+            name=name,
+            default_timeout=default_timeout,
+            judge_model=judge_model,
+            db=db,
+            on_case_start=on_case_start,
+            on_case_end=on_case_end,
+            on_run_event=on_run_event,
+        )
+        report = group.results[suite.id]
+        assert isinstance(report, RepeatedResult)
+        return report
     pool = cases.cases if isinstance(cases, EvalSuite) else tuple(cases)
     selected = (
         cases._resolve(tag=tag, name=name)
@@ -1234,11 +1313,13 @@ def run_cases(
     on_case_start: Optional[Callable[[Case], None]] = None,
     on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
     on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
-) -> SuiteResult:
+    repeat: int = 1,
+) -> "Union[SuiteResult, RepeatedResult]":
     """Sync wrapper over arun_cases. The whole suite runs on a single event loop."""
     return asyncio.run(
         arun_cases(
             cases,
+            repeat=repeat,
             tag=tag,
             name=name,
             default_timeout=default_timeout,
@@ -1407,8 +1488,10 @@ async def acli(
     elif not isinstance(cases, EvalSuite) and any(not isinstance(c, Case) for c in cases):
         group = list(cast(Sequence[Evaluation], cases))
     parser = argparse.ArgumentParser(description="Run the eval suite, or a subset with --name/--tag.")
-    if group:
+    parser.add_argument("--repeat", type=int, default=1, help="Run the same selection this many times")
+    if group or isinstance(cases, EvalSuite):
         parser.add_argument("--suite")
+    if group:
         parser.add_argument("--limit", type=int)
         parser.add_argument("--workers", type=int)
     parser.add_argument(
@@ -1438,6 +1521,9 @@ async def acli(
         return exc.code if isinstance(exc.code, int) else 2
 
     console = Console()
+    if args.repeat < 1:
+        console.print("--repeat must be a positive integer", style="red")
+        return 2
     if args.compare:
         try:
             if args.name or args.tag or args.list_cases or getattr(args, "limit", None):
@@ -1453,6 +1539,14 @@ async def acli(
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             console.print(str(exc), markup=False, style="red")
             return 2
+    if not group and (args.repeat > 1 or getattr(args, "suite", None)):
+        try:
+            group = [cases if isinstance(cases, EvalSuite) else EvalSuite("cases", cast(Sequence[Case], cases))]
+        except ValueError as exc:
+            console.print(str(exc), markup=False, style="red")
+            return 2
+        args.limit = args.workers = None
+        args.suite = getattr(args, "suite", None)
     selected: List[Case] = []
     registered = cases if isinstance(cases, EvalSuite) else None
     if group:
@@ -1541,7 +1635,7 @@ async def acli(
             console.print(escape(str(exc)))
             return 2
 
-    if setup is not None:
+    if setup is not None and args.repeat == 1:
         try:
             await _call_hook(setup)
         except Exception as exc:
@@ -1655,7 +1749,9 @@ async def acli(
                 db=db,
                 judge_model=judge_model,
                 metadata=metadata,
-                on_case_end=renderer.on_case_end,
+                on_case_end=renderer.on_case_end if args.repeat == 1 else None,
+                repeat=args.repeat,
+                setup=setup if args.repeat > 1 else None,
             )
             for report in aggregate.results.values():
                 _report(console, report, verbose=args.verbose and not (total > 1 and isinstance(report, SuiteResult)))

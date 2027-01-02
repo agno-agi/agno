@@ -131,3 +131,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** Both reports ranked the returns content first with zero errors. The page report recorded a corpus revision.
 
 ---
+
+### repeated_runs.py
+
+**Status:** PASS
+
+**Description:** Ran the offline answer and retrieval suites with `--repeat 3 --json-output` before and after setting `STABLE=1`. Compared the saved reports offline with `--compare` for both `history-search` and `history-answers`.
+
+**Result:** The first run exited 1 as intended. The answer passed twice. The guide ranked second once, so the second round failed its HitRate@1 limit despite a pooled value of 2/3. The stable version exited 0, and the comparisons showed the pass rate increasing from 2/3 to 3/3 and reciprocal rank increasing from 0.833 to 1.
+
+---

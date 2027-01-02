@@ -549,3 +549,12 @@ async def test_targeted_outage_isolation_and_cleanup(end):
         assert row.passed == (end == "success")
     assert contexts[0].run(docs.search_pages, "q") == SearchResult()
     assert await docs.asearch_pages("q") == SearchResult()
+
+
+def test_repeated_runs_keep_tool_mocks_isolated(target):
+    agent, real = target
+    report = run_cases([case(agent, mock_tools={"write": "mock"}, allow_unmocked_tools=False)], repeat=3)
+    assert report.status == "PASS" and not real
+    assert [run.results[0].mocked_tools for run in report.runs] == [("write",)] * 3
+    assert report.aggregate["tools"] == {"write": 3}
+    assert active_mocks.get() is None
