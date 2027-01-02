@@ -98,8 +98,8 @@ def _case_checks(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 def _check_baseline(row: Dict[str, Any], suite_id: str, revision: int) -> None:
     info = _summary(row)
-    if not revision or (info["suite_id"], info["revision"]) != (suite_id, revision):
-        raise ValueError("Compare runs of the same saved suite and revision.")
+    if not revision or not info["revision"] or info["suite_id"] != suite_id:
+        raise ValueError("Compare runs of the same saved suite.")
     if info["summary"]["status"] not in ("PASS", "FAIL"):
         raise ValueError("Choose a completed baseline.")
 
@@ -348,10 +348,23 @@ class EvalTools(Toolkit):
         compare_with: Optional[str] = None,
         team_id: Optional[str] = None,
         _agno_run_context: Optional[RunContext] = None,
+        *,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
     ) -> str:
-        """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Each case reports expected tools, whether extras were allowed and tools_called from that turn's run, including direct team members. The target's tools really execute."""
+        """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. Use tag or case_name to select cases, including their earlier conversation turns. compare_with accepts a completed baseline run ID from any revision of this suite. Each case reports expected tools, whether extras were allowed and tools_called from that turn's run, including direct team members. The target's tools really execute."""
         return asyncio.run(
-            self.arun_eval_suite(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
+            self.arun_eval_suite(
+                suite_id,
+                revision,
+                agent_id,
+                version,
+                compare_with,
+                team_id,
+                _agno_run_context,
+                tag=tag,
+                case_name=case_name,
+            )
         )
 
     @requires_permission()
@@ -364,8 +377,13 @@ class EvalTools(Toolkit):
         compare_with: Optional[str] = None,
         team_id: Optional[str] = None,
         _agno_run_context: Optional[RunContext] = None,
+        *,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
     ) -> str:
-        return await _answer(self._run(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context))
+        return await _answer(
+            self._run(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context, tag, case_name)
+        )
 
     async def _run(
         self,
@@ -376,18 +394,24 @@ class EvalTools(Toolkit):
         compare_with: Optional[str],
         team_id: Optional[str],
         ctx: Optional[RunContext],
+        tag: Optional[str],
+        case_name: Optional[str],
     ) -> Dict[str, Any]:
         from agno.os.utils import flatten_routes
         from agno.registry._reserved import RESERVED_MANAGER_IDS
 
         access = await self._access(ctx, "POST", f"/saved-eval-suites/{suite_id}/runs", "read", "write")
         _apply_claims(access.request)
-        target = SavedEvalSuiteRunInput(agent_id=agent_id, team_id=team_id, revision=revision, version=version)
+        target = SavedEvalSuiteRunInput(
+            agent_id=agent_id, team_id=team_id, revision=revision, version=version, tag=tag, case_name=case_name
+        )
         if (agent_id or team_id) in RESERVED_MANAGER_IDS:
             raise ValueError("Choose a user agent or team.")
         suite = _suite(await access.call(access.db.get_eval_suite, suite_id))
-        if len(suite.cases) > self.max_cases:
-            raise ValueError(f"This chat can run up to {self.max_cases} cases at once.")
+        if len(target._select(suite)) > self.max_cases:
+            raise ValueError(
+                f"This chat can run up to {self.max_cases} cases at once, including earlier turns. Select a smaller set with tag or case_name."
+            )
         baseline = await access.run(compare_with) if compare_with else None
         if baseline:
             _check_baseline(baseline, suite_id, revision)

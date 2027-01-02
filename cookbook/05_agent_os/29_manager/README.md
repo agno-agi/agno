@@ -136,12 +136,16 @@ delegates eval work to it. To give the same tools to another agent, use
   to reject calls to other tools. The default allows extra tools. Both live and saved
   results show the rule used for each case. Adding `criteria` runs a model judge.
 - “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
-  `compare_with` when running. Both runs must use the same suite revision.
+  `compare_with` when running. Both runs must belong to the same suite.
+  After an edit, the comparison reports changed checks separately and compares
+  the cases that still match.
 
 Give maintainers `evals:read`, `evals:write` and run permission for each target.
 Use synthetic cases and test-safe targets. Test sessions are fresh, but real
 tools can still write to external services and model calls can incur charges.
-Each chat execution runs at most 20 cases by default.
+Each chat execution runs at most 20 cases by default. For a larger suite,
+pass `tag` or `case_name` to `run_eval_suite`. Earlier turns in a selected
+conversation run in order and count toward that limit.
 
 Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
 models drive real manager chat requests and database operations. With private

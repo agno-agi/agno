@@ -100,6 +100,8 @@ def test_tool_surface_and_parity(server):
         other.process_entrypoint()
         assert fn.parameters == other.parameters
         assert "_agno_run_context" not in str(fn.parameters)
+        if name == "run_eval_suite":
+            assert {"tag", "case_name"} <= fn.parameters["properties"].keys()
 
 
 def test_opt_in_only(tmp_path):
@@ -155,9 +157,36 @@ async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
     assert not json.loads(await tools.aget_evals(run_id=candidate["run_id"], _agno_run_context=actor("bob")))["ok"]
     assert json.loads(await tools.aget_evals(agent_id="docs", _agno_run_context=ctx))["total"] == 2
     assert not (await run(version=42))["ok"]
-    assert json.loads(await tools.asave_eval_suite("Updated", CASES, sid, 1, ctx))["ok"]
-    assert not (await run(2, compare_with=baseline["run_id"]))["ok"]
-    assert json.loads(await tools.aget_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 2
+    other = json.loads(await tools.asave_eval_suite("Other", CASES, _agno_run_context=ctx))
+    other_run = json.loads(await tools.arun_eval_suite(other["suite_id"], 1, "docs", _agno_run_context=ctx))
+    assert not (await run(compare_with=other_run["run_id"]))["ok"]
+    expanded = [*CASES, {**CASES[0], "name": "new"}]
+    assert json.loads(await tools.asave_eval_suite("Updated", expanded, sid, 1, ctx))["ok"]
+    assert not (await run(1, compare_with=baseline["run_id"]))["ok"]
+    edited = await run(2, compare_with=baseline["run_id"])
+    assert edited["comparison"]["summary"]["counts"] == {"unchanged": 1, "added": 1}
+    reopened = json.loads(
+        await tools.aget_evals(run_id=edited["run_id"], compare_with=baseline["run_id"], _agno_run_context=ctx)
+    )
+    assert reopened["comparison"] == edited["comparison"]
+    assert json.loads(await tools.aget_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 3
+
+
+def test_large_suite_selection_counts_setup_turns(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    cases = [{**CASES[0], "name": str(i)} for i in range(21)]
+    cases[0].update(conversation="orders")
+    cases[20].update(conversation="orders", tags=["smoke"])
+    sid = json.loads(tools.save_eval_suite("Large suite", cases, _agno_run_context=ctx))["suite_id"]
+    assert not json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
+    limited = EvalTools(server, max_cases=1)
+    assert not json.loads(limited.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx, case_name="20"))["ok"]
+    assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0
+    sample = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx, tag="smoke"))
+    assert [c["name"] for c in sample["cases"]] == ["0", "20"]
+    single = json.loads(limited.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx, case_name="5"))
+    assert [c["name"] for c in single["cases"]] == ["5"]
 
 
 def test_run_filters_and_routing_policy_come_from_the_run_snapshot(server):
