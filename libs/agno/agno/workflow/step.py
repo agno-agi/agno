@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import json
 import threading
 from contextlib import contextmanager
 from copy import copy, deepcopy
@@ -26,7 +27,7 @@ from typing import (
 )
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 from typing_extensions import TypeGuard
 
 from agno.agent import Agent
@@ -2812,7 +2813,7 @@ class Step:
 
     def _get_deepest_content_from_step_output(
         self, step_output: "StepOutput"
-    ) -> Optional[Union[str, Dict[str, Any], List[Any], BaseModel]]:
+    ) -> Optional[Union[str, bool, int, float, Dict[str, Any], List[Any], BaseModel]]:
         """
         Extract the deepest content from a step output, handling nested structures like Steps, Router, Loop, etc.
 
@@ -2843,13 +2844,22 @@ class Step:
         self,
         message: Optional[Union[str, Dict[str, Any], List[Any], BaseModel]],
         previous_step_outputs: Optional[Dict[str, StepOutput]] = None,
-    ) -> Optional[Union[str, List[Any], Dict[str, Any], BaseModel]]:
+    ) -> Any:
         """Prepare the primary input by combining message and previous step outputs"""
 
         if previous_step_outputs and self._executor_type in ["agent", "team", "workflow"]:
             last_output = list(previous_step_outputs.values())[-1] if previous_step_outputs else None
             if last_output:
                 deepest_content = self._get_deepest_content_from_step_output(last_output)
+                # Preserve zero and False before the fallback to the original prompt.
+                if isinstance(deepest_content, (bool, int, float)) and self._executor_type in ("agent", "team"):
+                    schema = getattr(self.active_executor, "input_schema", None)
+                    if schema is None:
+                        return json.dumps(deepest_content)
+                    if isinstance(schema, type) and issubclass(schema, RootModel):
+                        return schema.model_validate(deepest_content)
+                    # Let the executor validate other schemas against the original value.
+                    return deepest_content
                 # An empty dict is still the previous step's result, not a missing one
                 if deepest_content or isinstance(deepest_content, dict):
                     return self._serialize_dict_for_executor(deepest_content)
