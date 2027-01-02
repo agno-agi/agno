@@ -8,7 +8,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from time import perf_counter
 from typing import Any, Callable, Optional, Sequence, Union
-from uuid import uuid4
 
 from agno.eval._report import Metadata, resolve_metadata, safe_data
 from agno.eval.comparison import suite_manifest
@@ -22,6 +21,7 @@ from agno.eval.suite import (
     _arun_selected,
     _call_hook,
     _copy_dependencies,
+    _new_session_id,
     _session_setup,
 )
 
@@ -110,7 +110,7 @@ def _fresh_cases(selected: Sequence[Case]) -> tuple[Case, ...]:
     sessions: dict[tuple[int, Optional[str], str], str] = {}
     cases = []
     for case in selected:
-        session_id = f"eval-{uuid4()}"
+        session_id = _new_session_id(case)
         if case.session_id:
             session_id = sessions.setdefault(_conversation(case), session_id)
         cases.append(
@@ -149,7 +149,7 @@ async def arun_evals(
     selected = _select(evaluations, suite, name, tag, limit, workers)
     start = perf_counter()
     timestamp = datetime.now(timezone.utc).isoformat()
-    extra = await resolve_metadata(metadata) if repeat == 1 else {}
+    extra: Optional[dict[str, Any]] = None
     reports: dict[str, Union[SearchEvalResult, SuiteResult, RepeatedResult]] = {}
     config: dict[str, Any] = {}
     history: dict[str, list[Union[SearchEvalResult, SuiteResult]]] = {ev.id: [] for ev in selected}
@@ -174,7 +174,7 @@ async def arun_evals(
                 config[ev.id]["default_timeout"] = default_timeout
 
     cancelled = False
-    for index in range(repeat):
+    for _ in range(repeat):
         catalogs: dict[int, Any] = {}
         setup_error = None
         if setup is not None:
@@ -182,15 +182,18 @@ async def arun_evals(
                 await _call_hook(setup)
             except Exception as exc:
                 setup_error = safe_data(f"setup: {type(exc).__name__}: {exc}")
-        if repeat > 1 and not setup_error:
+        if not setup_error:
             try:
                 # Setup may publish a new snapshot. Resolve live metadata after it, once per round.
                 current = await resolve_metadata(metadata)
-                if index == 0:
+                if extra is None:
                     extra = current
-                for ev in selected:
-                    config[ev.id]["corpus_revisions"].append(current.get("corpus_revision"))
+                if repeat > 1:
+                    for ev in selected:
+                        config[ev.id]["corpus_revisions"].append(current.get("corpus_revision"))
             except Exception as exc:
+                if repeat == 1:
+                    raise
                 setup_error = safe_data(f"metadata: {type(exc).__name__}: {exc}")
         for ev in selected:
             if isinstance(ev, SearchEval):
@@ -252,7 +255,7 @@ async def arun_evals(
         else:
             rows = queries[ev.id] if isinstance(ev, SearchEval) else cases[ev.id]
             reports[ev.id] = _aggregate(ev, rows, runs, config[ev.id], records[ev.id])
-    return EvaluationResults(reports, timestamp, perf_counter() - start, extra, config)
+    return EvaluationResults(reports, timestamp, perf_counter() - start, extra or {}, config)
 
 
 def run_evals(evaluations: Sequence[Evaluation], *, repeat: int = 1, **kwargs: Any) -> EvaluationResults:

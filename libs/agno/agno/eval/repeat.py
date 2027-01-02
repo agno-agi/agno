@@ -105,6 +105,15 @@ def _definition(case: Case, judge_model: Any) -> Optional[str]:
         message = None
         if not isinstance(case.input, str):
             message = case.input.model_dump(include={"role", "name", "content", "images", "audio", "videos", "files"})
+            for kind in ("images", "audio", "videos", "files"):
+                for media in message.get(kind) or ():
+                    # A remote file may be identified only by id. Other sources get a random tracking id.
+                    if any(media.get(key) is not None for key in ("url", "filepath", "content", "media_reference")):
+                        media.pop("id", None)
+                    if media.get("filepath") is not None:
+                        media["filepath"] = str(media["filepath"])
+                    if isinstance(media.get("content"), bytes):
+                        media["content"] = {"sha256": hashlib.sha256(media["content"]).hexdigest()}
         definition = [
             message,
             _conversation(case)[1],
@@ -150,6 +159,8 @@ def _case_records(selection: Sequence[Union[Case, SearchCase]], *, judge_model: 
             question = case.query
             definition = {"expected": list(case.expected), "expect_empty": case.expect_empty}
         cases[name] = dict(name=name, question=question, definition=definition, outcomes=[], reasons=[], scorers={})
+        if isinstance(case, Case) and case.session_id:
+            cases[name]["session_remapped"] = True
     return cases
 
 
@@ -285,7 +296,7 @@ def _aggregate(
     if pages:
         config["page_revisions"] = pages
     status = "FAIL" if "FAIL" in run_statuses else "PASS"
-    if mixed or "ERROR" in run_statuses or "CANCELLED" in run_statuses:
+    if totals["SKIPPED"] or mixed or "ERROR" in run_statuses or "CANCELLED" in run_statuses:
         status = "ERROR"
     summary: dict[str, Any] = {
         "suite_id": ev.id,

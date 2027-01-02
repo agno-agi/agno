@@ -551,3 +551,115 @@ def test_opaque_checks_exclude_followups_from_comparable_cases():
     baseline = ev.run(repeat=2)
     assert baseline.status == "PASS"
     assert ev.run(repeat=2).compare(baseline).summary.counts == {"changed": 2}
+
+
+def test_later_cancellation_marks_earlier_reports_incomplete():
+    first = suite(Reader(["yes"]))
+    search = SearchEval(id="search", search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1)])
+    last = replace(suite(StubAgent(output=RunOutput(status=RunStatus.cancelled))), id="last")
+    group = run_evals([first, search, last], repeat=3)
+    for key in ("docs", "search"):
+        result = group.results[key]
+        assert result.aggregate["cases"][0]["outcomes"] == ["PASS", "SKIPPED", "SKIPPED"]
+        assert len(result.runs) == 1
+        assert result.status == group.to_dict()["evaluations"][key]["status"] == "ERROR"
+
+
+def test_incomplete_conversation_excludes_only_dependent_turns_from_comparison():
+    def run(answers, setup=None):
+        ev = suite(
+            Reader(answers),
+            Case("start", "hello", session_id="thread", setup=setup),
+            Case("control", "other", session_id="thread", user_id="other"),
+            Case("next", "more", session_id="thread"),
+        )
+        return json.loads(json.dumps(ev.run(repeat=2).to_dict()))
+
+    base = run(["yes"] * 6)
+    missing = run(["yes", "no", "yes", "yes", "yes"], AsyncMock(side_effect=[RuntimeError("seed failed"), None]))
+    assert missing["aggregate"]["cases"][2]["pass_rate"] == 0.5
+    for candidate, baseline in ((missing, base), (base, missing)):
+        comparison = compare_saved(candidate, baseline)
+        assert comparison.summary.completed == 3
+        assert comparison.summary.comparable == 1 and comparison.summary.pass_rate_delta == 0
+        assert {c.name: c.outcome for c in comparison.cases} == {
+            "start": "error",
+            "control": "unchanged",
+            "next": "skipped",
+        }
+    # A completed turn with a bad answer still supplies real history.
+    failed = run(["no", "yes", "no", "yes", "yes", "yes"])
+    assert compare_saved(failed, base).summary.counts == {"regressed": 2, "unchanged": 1}
+
+
+def test_repeated_search_compares_matching_rules():
+    def run(match):
+        search = SearchEval(
+            search=lambda q: [{"id": "a", "content_id": "b"}], cases=[SearchCase("q", "b")], match_on=match
+        )
+        return json.loads(json.dumps(search.run(repeat=2).to_dict()))
+
+    base = run("id")
+    assert compare_saved(run(None), base).summary.comparable == 1
+    assert compare_saved(run(lambda hit: hit["id"]), run(lambda hit: hit["content_id"])).summary.comparable == 0
+    diff = compare_saved(run("content_id"), base)
+    assert diff.summary.counts == {"changed": 1} and diff.summary.pass_rate_delta is None
+
+
+def test_media_identity_ignores_generated_ids_and_keeps_content_and_remote_file_ids():
+    from agno.media import File, Image
+    from agno.models.message import Message
+
+    def run(**media):
+        question = Message(role="user", content="Describe this", **media)
+        return suite(Reader(["yes", "yes"]), Case("image", question)).run(repeat=2)
+
+    url = "https://example.com/1.png"
+    base = run(images=[Image(url=url)])
+    assert run(images=[Image(url=url)]).compare(base).summary.comparable == 1
+    assert run(images=[Image(url=url + "2")]).compare(base).summary.counts == {"changed": 1}
+    inline = run(images=[Image(content=b"\xff\x01")])
+    assert run(images=[Image(content=b"\xff\x01")]).compare(inline).summary.comparable == 1
+    assert run(images=[Image(content=b"\xff\x02")]).compare(inline).summary.comparable == 0
+    assert run(files=[File(id="file2")]).compare(run(files=[File(id="file1")])).summary.comparable == 0
+
+
+@pytest.mark.parametrize("repeat", [1, 3])
+def test_metadata_uses_first_successful_setup(repeat):
+    published = []
+
+    def setup():
+        published.append(len(published) + 1)
+        if repeat > 1 and len(published) == 1:
+            raise RuntimeError("publish failed")
+
+    report = run_evals(
+        [suite(Reader(["yes", "yes"]))],
+        repeat=repeat,
+        setup=setup,
+        metadata=lambda: {"corpus_revision": "current" if published else "old", "round": len(published)},
+    )
+    assert report.metadata == {"corpus_revision": "current", "round": 1 if repeat == 1 else 2}
+    if repeat > 1:
+        assert report.status == "ERROR" and report.results["docs"].aggregate["skipped"] == 1
+
+
+def test_repeated_cli_announces_progress_and_fresh_sessions_before_setup(tmp_path, capsys):
+    reader = Reader(["yes", "yes"])
+    ev = suite(reader, Case("book/tour", "q", session_id="booking-1"))
+    path = tmp_path / "repeated.json"
+    messages = []
+    assert (
+        cli(
+            ev,
+            argv=["--repeat", "2", "--json-output", str(path)],
+            setup=lambda: messages.append(capsys.readouterr().out),
+        )
+        == 0
+    )
+    assert "Round 1/2" in messages[0] and "Round 2/2" in messages[1]
+    assert "book/tour" in messages[0] and "session_id" in messages[0]
+    assert all(sid.startswith("eval-book-tour-") for _, sid in reader.calls)
+    report = json.loads(path.read_text())["evaluations"]["docs"]
+    assert report["aggregate"]["cases"][0]["session_remapped"]
+    assert "booking-1" not in json.dumps(report)

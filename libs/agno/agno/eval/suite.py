@@ -1097,6 +1097,11 @@ async def _score_checks(
         )
 
 
+def _new_session_id(case: Case) -> str:
+    # Fit a 128-character column and keep the id usable in the session route.
+    return f"eval-{case.name[:100].replace('/', '-')}-{uuid4().hex[:8]}"
+
+
 def _session_setup(hook: Callable[..., Any], session_id: str, *, repeated: bool = False) -> Callable[..., Any]:
     """Keep single-run hook defaults, but override pinned defaults when a round remaps the session."""
     try:
@@ -1127,10 +1132,7 @@ async def _arun_case(
         agent_id=_component_id(case) if case.agent is not None else None,
         team_id=_component_id(case) if case.team is not None else None,
         question=_input_text(case),
-        # Dedicated session per case so eval traffic doesn't pollute the agent or team's history,
-        # unless the case names the session to run in. The name is cut to fit a 128-char column and a
-        # "/" is replaced so the session route can fetch the id.
-        session_id=case.session_id or f"eval-{case.name[:100].replace('/', '-')}-{uuid4().hex[:8]}",
+        session_id=case.session_id or _new_session_id(case),
     )
     timeout = case.timeout_seconds if case.timeout_seconds is not None else default_timeout
     judge_model = cast(Optional[Model], case.judge_model or judge_model)
@@ -1788,7 +1790,28 @@ async def acli(
         raise
 
     if group:
-        total = sum(len(ev.select(tag=args.tag, name=args.name)) for ev in group if isinstance(ev, EvalSuite))
+        selected_cases = [
+            c for ev in group if isinstance(ev, EvalSuite) for c in ev.select(tag=args.tag, name=args.name)
+        ]
+        total = len(selected_cases)
+        round_number = 0
+
+        async def start_round() -> None:
+            nonlocal round_number
+            round_number += 1
+            if round_number == 1:
+                remapped = [c.name for c in selected_cases if c.session_id]
+                if remapped:
+                    console.print(
+                        f"Using fresh sessions for {', '.join(remapped)}. Stored history is not loaded. "
+                        "Seed each conversation with a case setup(session_id) hook.",
+                        markup=False,
+                        style="yellow",
+                    )
+            console.print(f"Round {round_number}/{args.repeat}", style="bold")
+            if setup is not None:
+                await _call_hook(setup)
+
         renderer = _CliRenderer(console=console, total=total, verbose=args.verbose)
         try:
             aggregate = await arun_evals(
@@ -1803,7 +1826,7 @@ async def acli(
                 metadata=metadata,
                 on_case_end=renderer.on_case_end if args.repeat == 1 else None,
                 repeat=args.repeat,
-                setup=setup if args.repeat > 1 else None,
+                setup=start_round if args.repeat > 1 else None,
             )
             for report in aggregate.results.values():
                 _report(console, report, verbose=args.verbose and not (total > 1 and isinstance(report, SuiteResult)))

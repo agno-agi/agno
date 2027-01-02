@@ -389,6 +389,7 @@ def _comparison(console: Console, report: SuiteComparison, verbose: bool = False
     console.rule(escape(f"{report.suite_id}   Comparison" + ("   sampled" if s.sampled else "")), align="left")
     if "pass_rate" in s.paired:
         console.print("Pass counts require all repetitions. Rates use comparable cases.")
+        console.print("Improved and regressed describe observed rates. Small samples can vary.", style="dim")
     console.print(
         f"  {s.comparable} comparable   ·   {s.passed_both} passed both   ·   {s.baseline_passed} → {s.candidate_passed} passes"
     )
