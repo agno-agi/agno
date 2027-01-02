@@ -965,14 +965,16 @@ class InMemoryDb(BaseDb):
             raise e
 
     def upsert_user_memory(
-        self, memory: UserMemory, deserialize: Optional[bool] = True
+        self, memory: UserMemory, deserialize: Optional[bool] = True, preserve_updated_at: bool = False
     ) -> Optional[Union[UserMemory, Dict[str, Any]]]:
         try:
             if memory.memory_id is None:
                 memory.memory_id = str(uuid4())
 
             memory_dict = memory.to_dict() if hasattr(memory, "to_dict") else memory.__dict__
-            memory_dict["updated_at"] = int(time.time())
+            memory_dict["updated_at"] = (
+                memory.updated_at if preserve_updated_at and memory.updated_at is not None else int(time.time())
+            )
 
             # `to_dict()` passes nested values (e.g. `topics`) through by reference, so
             # store a detached copy: mutating the caller's `UserMemory` afterwards would
@@ -1023,10 +1025,12 @@ class InMemoryDb(BaseDb):
             log_info(f"In-memory database: processing {len(memories)} memories with individual upsert operations")
             # For in-memory database, individual upserts are actually efficient
             # since we're just manipulating Python lists and dictionaries
+            # Forward the flag only when set, so overrides without the parameter keep working
+            extra_kwargs = {"preserve_updated_at": True} if preserve_updated_at else {}
             results = []
             for memory in memories:
                 if memory is not None:
-                    result = self.upsert_user_memory(memory, deserialize=deserialize)
+                    result = self.upsert_user_memory(memory, deserialize=deserialize, **extra_kwargs)
                     if result is not None:
                         results.append(result)
             return results

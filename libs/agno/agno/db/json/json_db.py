@@ -1199,7 +1199,7 @@ class JsonDb(BaseDb):
             raise e
 
     def upsert_user_memory(
-        self, memory: UserMemory, deserialize: Optional[bool] = True
+        self, memory: UserMemory, deserialize: Optional[bool] = True, preserve_updated_at: bool = False
     ) -> Optional[Union[UserMemory, Dict[str, Any]]]:
         """Upsert a user memory in the JSON file."""
         try:
@@ -1209,7 +1209,9 @@ class JsonDb(BaseDb):
                 memory.memory_id = str(uuid4())
 
             memory_dict = memory.to_dict() if hasattr(memory, "to_dict") else memory.__dict__
-            memory_dict["updated_at"] = int(time.time())
+            memory_dict["updated_at"] = (
+                memory.updated_at if preserve_updated_at and memory.updated_at is not None else int(time.time())
+            )
 
             # Find existing memory to update
             memory_updated = False
@@ -1256,10 +1258,12 @@ class JsonDb(BaseDb):
                 f"JsonDb doesn't support efficient bulk operations, falling back to individual upserts for {len(memories)} memories"
             )
             # Fall back to individual upserts
+            # Forward the flag only when set, so overrides without the parameter keep working
+            extra_kwargs = {"preserve_updated_at": True} if preserve_updated_at else {}
             results = []
             for memory in memories:
                 if memory is not None:
-                    result = self.upsert_user_memory(memory, deserialize=deserialize)
+                    result = self.upsert_user_memory(memory, deserialize=deserialize, **extra_kwargs)
                     if result is not None:
                         results.append(result)
             return results
