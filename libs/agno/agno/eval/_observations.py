@@ -18,7 +18,7 @@ from agno.eval.metrics import (
 )
 from agno.eval.search import Identifier, SearchCaseResult, _first_rank, _identifier
 from agno.knowledge.page.context import _PageObservation
-from agno.metrics import RunMetrics
+from agno.metrics import BaseMetrics, RunMetrics
 
 if TYPE_CHECKING:
     from agno.eval.suite import CaseResult
@@ -160,18 +160,31 @@ class _Stream:
         result.usage["tool_calls"] = len(result.tools_called) if result.response is not None else None
 
 
+def _coverage(usage: dict[str, Any], role: str, metrics: BaseMetrics) -> None:
+    if not (metrics.priced_calls or metrics.unpriced_calls):
+        return
+    coverage = usage.setdefault("cost_coverage", {})
+    combined = RunMetrics.from_dict(coverage.get(role, {}))
+    combined._merge_cost(metrics)
+    coverage[role] = combined.to_dict()
+
+
 def _usage(metrics: Optional[RunMetrics]) -> dict[str, Any]:
-    # The top-level run cost already includes every role. Capture it before scoring.
-    usage: dict[str, Any] = {
-        "reader_cost": metrics.cost if metrics else None,
-        "judge_cost": 0.0,
-    }
-    for role, entries in (metrics.details or {}).items() if metrics else ():
-        unpriced = any(m.cost is None for m in entries)
-        if unpriced:
-            usage["reader_cost"] = None
-        if role == "followup_model":
-            usage["followup_cost"] = None if unpriced else sum(m.cost or 0.0 for m in entries)
+    # Reader includes follow-ups. The latter are a breakdown, never a second charge.
+    usage: dict[str, Any] = {"reader_cost": metrics.cost if metrics else None, "judge_cost": 0.0}
+    if metrics is not None:
+        _coverage(usage, "reader", metrics)
+        _coverage(usage, "total", metrics)
+        followups = RunMetrics()
+        for role, entries in (metrics.details or {}).items():
+            if any(m.cost is None for m in entries):
+                usage["reader_cost"] = None
+            if role.endswith("followup_model"):
+                for entry in entries:
+                    followups._merge_cost(entry)
+                usage["followup_cost"] = followups.cost
+        if "followup_cost" in usage:
+            _coverage(usage, "followup", followups)
     usage["total_cost"] = usage["reader_cost"]
     return usage
 
@@ -180,6 +193,8 @@ def _judge_usage(usage: dict[str, Any], metrics: Optional[RunMetrics]) -> None:
     reader, judge, cost = usage.get("reader_cost"), usage.get("judge_cost"), metrics.cost if metrics else None
     judge = usage["judge_cost"] = judge + cost if judge is not None and cost is not None else None
     usage["total_cost"] = reader + judge if reader is not None and judge is not None else None
+    for role in ("judge", "total"):
+        _coverage(usage, role, metrics or RunMetrics(unpriced_calls=1))
 
 
 def _measure(metric: Metric, rows: Sequence[CaseResult], *, gate: bool) -> MetricResult:

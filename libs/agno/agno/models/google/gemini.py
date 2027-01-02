@@ -20,6 +20,7 @@ from agno.models.base import Model, RetryableModelProviderError
 from agno.models.google.utils import MALFORMED_FUNCTION_CALL_GUIDANCE, GeminiFinishReason, get_mime_type
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
@@ -1649,7 +1650,8 @@ class Gemini(Model):
         if response_usage.traffic_type is not None:
             metrics.provider_metrics = {"traffic_type": response_usage.traffic_type}
 
-        return metrics
+        metrics.cost = getattr(response_usage, "cost", None)
+        return _price_model_usage(self, metrics)
 
     def create_file_search_store(
         self, display_name: Optional[str] = None, embedding_model: Optional[str] = None

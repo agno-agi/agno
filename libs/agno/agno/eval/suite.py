@@ -469,9 +469,24 @@ class SuiteResult:
     def spend(self) -> Dict[str, Dict[str, Any]]:
         """Known spending, with coverage so an unpriced call never looks free."""
         totals = {}
-        for key in ("reader_cost", "judge_cost", "total_cost"):
+        for key in ("reader_cost", "followup_cost", "judge_cost", "total_cost"):
+            if key == "followup_cost" and not any(key in row.usage for row in self.results):
+                continue
             costs = [row.usage[key] for row in self.results if row.usage.get(key) is not None]
             totals[key] = {"subtotal": sum(costs) if costs else None, "count": len(costs), "total": self.total}
+            role = key.removesuffix("_cost")
+            coverage = RunMetrics()
+            for row in self.results:
+                observed = row.usage.get("cost_coverage", {}).get(role)
+                if observed:
+                    coverage._merge_cost(RunMetrics.from_dict(observed))
+            if coverage.priced_calls or coverage.unpriced_calls:
+                totals[key].update(
+                    priced_calls=coverage.priced_calls,
+                    unpriced_calls=coverage.unpriced_calls,
+                    call_subtotal=coverage.cost_subtotal,
+                    cost_source=coverage.cost_source,
+                )
         return totals
 
     @property
@@ -517,6 +532,9 @@ class SuiteResult:
         # The sum keeps the fastest case's time to first token, which says nothing for cases run one after
         # another, so it is dropped, as a workflow run's session metrics drop it.
         total.time_to_first_token = None
+        # A failed or missing case can lack metrics altogether. Keep the known subtotal.
+        if any(row.usage.get("total_cost") is None for row in self.results):
+            total.cost = None
         return total
 
     @property
@@ -910,6 +928,12 @@ async def _run_case_body(
                     check.detail = {"raw_score": result.judge_score}
 
 
+def _unpriced_judge(result: CaseResult) -> None:
+    _judge_usage(result.usage, None)
+    result.metrics = result.metrics or RunMetrics()
+    result.metrics._merge_cost(RunMetrics(unpriced_calls=1))
+
+
 async def _judge(
     case: Case, result: CaseResult, judge_model: Optional[Model], db: Optional[Union[BaseDb, AsyncBaseDb]]
 ) -> None:
@@ -921,7 +945,7 @@ async def _judge(
             log_debug(f"Judging without a question, the input has no text: {case.name}")
         try:
             result.metrics = result.metrics or RunMetrics()
-            old_cost, old_tokens = result.metrics.cost, result.metrics.total_tokens
+            judge_metrics = RunMetrics()
             judge = await AgentAsJudgeEval(
                 name=case.name,
                 criteria=case.criteria,
@@ -939,19 +963,15 @@ async def _judge(
             ).arun(
                 input=input_text,
                 output=result.output or "",
-                # The judge's tokens and time are added to the case's run metrics, as AccuracyEval does.
-                run_metrics=result.metrics,
+                run_metrics=judge_metrics,
             )
-            judge_cost = result.metrics.cost
-            _judge_usage(
-                result.usage,
-                RunMetrics(
-                    cost=judge_cost - (old_cost or 0) if judge_cost is not None and judge_cost != old_cost else None,
-                    total_tokens=result.metrics.total_tokens - old_tokens,
-                ),
-            )
+            # Isolate the judge so an unknown reader or an explicitly free judge needs no subtraction.
+            if judge_metrics.cost is None and not judge_metrics.unpriced_calls and not judge_metrics.total_tokens:
+                judge_metrics.unpriced_calls = 1
+            _judge_usage(result.usage, judge_metrics)
+            result.metrics += judge_metrics
         except Exception as exc:
-            _judge_usage(result.usage, None)
+            _unpriced_judge(result)
             _append_error(result, f"judge: {type(exc).__name__}: {exc}")
         else:
             if judge is not None and judge.results:
@@ -982,6 +1002,7 @@ async def _score_checks(
                 item.model_id = resource_id(check.model)
                 score, metrics = await check._ascore_case(response, case.expected, case)
                 if (score.detail or {}).get("stage") != "evidence":
+                    metrics = metrics or RunMetrics(unpriced_calls=1)
                     _judge_usage(result.usage, metrics)
                 if metrics is not None:
                     result.metrics = result.metrics or RunMetrics()
@@ -1000,14 +1021,14 @@ async def _score_checks(
         except asyncio.CancelledError:
             item.status = "ERROR"
             if isinstance(check, JudgeScorer):
-                _judge_usage(result.usage, None)
+                _unpriced_judge(result)
             item.reason = "scoring cancelled"
             raise
         except Exception as exc:
             failed = True
             item.status = "ERROR"
             if isinstance(check, JudgeScorer) and not isinstance(exc, _EvidenceError):
-                _judge_usage(result.usage, None)
+                _unpriced_judge(result)
             item.detail = (
                 {"stage": "evidence", "error": type(exc.__cause__).__name__}
                 if isinstance(exc, _EvidenceError)

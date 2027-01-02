@@ -197,6 +197,14 @@ def _detail(console: Console, row: Any, *, verbose: bool) -> None:
             "Evaluation",
             "Judge " + _number(u.get("judge_cost"), "USD") + "  ·  total " + _number(u.get("total_cost"), "USD"),
         )
+        coverage = u.get("cost_coverage", {}).get("total", {})
+        if coverage.get("unpriced_calls"):
+            known = coverage.get("priced_calls", 0)
+            line(
+                "Priced calls",
+                f"{known}/{known + coverage['unpriced_calls']} · subtotal "
+                + _number(coverage.get("cost_subtotal"), "USD"),
+            )
 
 
 def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
@@ -254,6 +262,11 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
             for key, item in report.spend.items():
                 label = key.removesuffix("_cost").capitalize()
                 coverage = f" ({item['count']}/{item['total']} priced)" if item["count"] < item["total"] else ""
+                if item.get("unpriced_calls"):
+                    priced = item["priced_calls"]
+                    coverage += f" · {priced}/{priced + item['unpriced_calls']} calls priced"
+                if item["count"] < item["total"]:
+                    label += " subtotal"
                 costs.append(label + " " + _number(item["subtotal"], "USD") + coverage)
             console.print("  " + "   ·   ".join(costs))
         if report.failed:

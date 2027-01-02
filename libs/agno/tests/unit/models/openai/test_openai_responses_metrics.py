@@ -78,9 +78,9 @@ def test_openai_responses_get_metrics_parses_cost():
     assert metrics.cost == 3.6e-06
 
 
-def test_openai_responses_get_metrics_cost_defaults_to_none_when_unavailable():
-    """Test that OpenAIResponses._get_metrics leaves cost as None when usage has no cost attribute."""
-    model = OpenAIResponses(id="gpt-4o-mini")
+def test_openai_responses_get_metrics_cost_unknown_for_unlisted_model():
+    """Test that OpenAIResponses._get_metrics leaves cost as None without a known rate or reported amount."""
+    model = OpenAIResponses(id="private-model")
     usage = MockResponseUsageWithoutCost()
 
     metrics = model._get_metrics(usage)  # type: ignore[arg-type]

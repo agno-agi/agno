@@ -2926,26 +2926,44 @@ class Workflow:
     ) -> WorkflowMetrics:
         """Aggregate metrics from all step responses into structured workflow metrics"""
         steps_dict = {}
+        seen = set()
 
         def process_step_output(step_output: StepOutput):
             """Process a single step output for metrics"""
 
+            if isinstance(step_output, list):
+                for item in step_output:
+                    process_step_output(item)
+                return
             # If this step has nested steps, process them recursively
             if hasattr(step_output, "steps") and step_output.steps:
                 for nested_step in step_output.steps:
                     process_step_output(nested_step)
+                return
 
-            # Only collect metrics from steps that actually have metrics (actual agents/teams)
+            # Only leaf executors own usage.
             if (
-                step_output.step_name and step_output.metrics and step_output.executor_type in ["agent", "team"]
-            ):  # Only include actual executors
+                step_output.step_name
+                and step_output.metrics
+                and step_output.executor_type in ["agent", "team", "workflow", "function"]
+            ):
+                if step_output.step_run_id:
+                    if step_output.step_run_id in seen:
+                        return
+                    seen.add(step_output.step_run_id)
+                # Loop iterations and parallel branches may share a display name.
+                key = step_output.step_name
+                index = 1
+                while key in steps_dict:
+                    index += 1
+                    key = f"{step_output.step_name} ({index})"
                 step_metrics = StepMetrics(
                     step_name=step_output.step_name,
                     executor_type=step_output.executor_type or "unknown",
                     executor_name=step_output.executor_name or "unknown",
                     metrics=step_output.metrics,
                 )
-                steps_dict[step_output.step_name] = step_metrics
+                steps_dict[key] = step_metrics
 
         # Process all step results
         for step_result in step_results:
@@ -11480,13 +11498,7 @@ class Workflow:
 
     def _calculate_session_metrics_from_workflow_metrics(self, workflow_metrics: WorkflowMetrics) -> RunMetrics:
         """Calculate session metrics by aggregating all step metrics from workflow metrics"""
-        session_metrics = RunMetrics()
-
-        # Aggregate metrics from all steps
-        for step_name, step_metrics in workflow_metrics.steps.items():
-            if step_metrics.metrics:
-                session_metrics += step_metrics.metrics
-
+        session_metrics = workflow_metrics.totals
         session_metrics.time_to_first_token = None
 
         return session_metrics
@@ -11502,17 +11514,7 @@ class Workflow:
                     return session_metrics_from_db
                 elif isinstance(session_metrics_from_db, RunMetrics):
                     # Convert legacy RunMetrics to SessionMetrics
-                    return SessionMetrics(
-                        input_tokens=session_metrics_from_db.input_tokens,
-                        output_tokens=session_metrics_from_db.output_tokens,
-                        total_tokens=session_metrics_from_db.total_tokens,
-                        audio_input_tokens=session_metrics_from_db.audio_input_tokens,
-                        audio_output_tokens=session_metrics_from_db.audio_output_tokens,
-                        audio_total_tokens=session_metrics_from_db.audio_total_tokens,
-                        cache_read_tokens=session_metrics_from_db.cache_read_tokens,
-                        cache_write_tokens=session_metrics_from_db.cache_write_tokens,
-                        reasoning_tokens=session_metrics_from_db.reasoning_tokens,
-                    )
+                    return SessionMetrics.from_dict(session_metrics_from_db.to_dict())
         return SessionMetrics()
 
     def _log_run_outcome(self, run: WorkflowRunOutput) -> None:

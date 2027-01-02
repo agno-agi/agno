@@ -14,6 +14,7 @@ from agno.models.base import Model
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.openai.types import ReasoningEffort, ReasoningSummary, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
@@ -1704,10 +1705,12 @@ class OpenAIResponses(Model):
         if input_tokens_details := response_usage.input_tokens_details:
             metrics.cache_read_tokens = input_tokens_details.cached_tokens
             metrics.cache_write_tokens = getattr(input_tokens_details, "cache_write_tokens", 0) or 0
+            if details := getattr(input_tokens_details, "cache_write_tokens_details", None):
+                metrics.provider_metrics = {"long_cache_write_tokens": getattr(details, "ttl_12h_tokens", 0) or 0}
 
         if output_tokens_details := response_usage.output_tokens_details:
             metrics.reasoning_tokens = output_tokens_details.reasoning_tokens
 
         metrics.cost = getattr(response_usage, "cost", None)
 
-        return metrics
+        return _price_model_usage(self, metrics)

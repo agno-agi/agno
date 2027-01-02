@@ -14,6 +14,7 @@ from agno.models.base import Model
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.openai.types import ReasoningEffort, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
 from agno.tools.function import Function
@@ -1044,6 +1045,8 @@ class OpenAIChat(Model):
             metrics.audio_input_tokens = prompt_token_details.audio_tokens or 0
             metrics.cache_read_tokens = prompt_token_details.cached_tokens or 0
             metrics.cache_write_tokens = getattr(prompt_token_details, "cache_write_tokens", 0) or 0
+            if details := getattr(prompt_token_details, "cache_write_tokens_details", None):
+                metrics.provider_metrics = {"long_cache_write_tokens": getattr(details, "ttl_12h_tokens", 0) or 0}
 
         # Add the completion_tokens_details field
         if completion_tokens_details := response_usage.completion_tokens_details:
@@ -1053,4 +1056,4 @@ class OpenAIChat(Model):
         metrics.audio_total_tokens = metrics.audio_input_tokens + metrics.audio_output_tokens
         metrics.cost = getattr(response_usage, "cost", None)
 
-        return metrics
+        return _price_model_usage(self, metrics)

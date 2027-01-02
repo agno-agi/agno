@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from typing_extensions import Literal
 
+from agno.knowledge.embedder._usage import _openai_usage
 from agno.knowledge.embedder.base import (
     Embedder,
     _embedding_error,
@@ -50,6 +51,10 @@ class OpenAIEmbedder(Embedder):
     _client_fields = ("openai_client", "async_client")
     openai_client: Optional[OpenAIClient] = None
     async_client: Optional[AsyncOpenAI] = None
+
+    @property
+    def _pricing_provider(self) -> str:
+        return "OpenAI" if type(self) is OpenAIEmbedder else type(self).__name__
 
     def __post_init__(self):
         if self.dimensions is None:
@@ -106,6 +111,7 @@ class OpenAIEmbedder(Embedder):
     def get_embedding(self, text: str) -> List[float]:
         try:
             response: CreateEmbeddingResponse = self.response(text=text)
+            _openai_usage(response, self.id, self._pricing_provider)
             entry = first_embedding(response.data, "OpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -115,12 +121,10 @@ class OpenAIEmbedder(Embedder):
         try:
             response: CreateEmbeddingResponse = self.response(text=text)
 
+            usage = _openai_usage(response, self.id, self._pricing_provider)
             entry = first_embedding(response.data, "OpenAI")
             embedding = entry.embedding if entry else []
-            usage = response.usage
-            if usage:
-                return embedding, usage.model_dump()
-            return embedding, None
+            return embedding, usage
         except Exception as e:
             raise_embedding_error(e, model_id=self.id, provider="OpenAI")
 
@@ -140,6 +144,7 @@ class OpenAIEmbedder(Embedder):
 
         try:
             response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
+            _openai_usage(response, self.id, self._pricing_provider)
             entry = first_embedding(response.data, "OpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -161,10 +166,10 @@ class OpenAIEmbedder(Embedder):
 
         try:
             response = await _acreate_embedding(self, req)
+            usage = _openai_usage(response, self.id, self._pricing_provider)
             entry = first_embedding(response.data, "OpenAI")
             embedding = entry.embedding if entry else []
-            usage = response.usage
-            return embedding, usage.model_dump() if usage else None
+            return embedding, usage
         except Exception as e:
             raise_embedding_error(e, model_id=self.id, provider="OpenAI")
 
@@ -172,7 +177,7 @@ class OpenAIEmbedder(Embedder):
         self, texts: List[str]
     ) -> Tuple[List[List[float]], List[Optional[Dict]]]:
         dimensions = self.dimensions if self.id.startswith("text-embedding-3") or self.base_url is not None else None
-        return await _aembed_batches(self, texts, "OpenAI", dimensions)
+        return await _aembed_batches(self, texts, self._pricing_provider, dimensions)
 
 
 async def _aembed_batches(
@@ -197,8 +202,9 @@ async def _aembed_batches(
         try:
             response = await _acreate_embedding(embedder, params)
             vectors = pad_batch_embeddings([item.embedding for item in response.data], batch, provider)
-            usage = response.usage.model_dump() if response.usage else None
-            usages = [usage] * len(vectors)
+            usage = _openai_usage(response, embedder.id, provider)
+            # The provider reports one batch total. Keep one slot per text without multiplying it.
+            usages = [usage] + [None] * (len(vectors) - 1)
         except Exception as exc:
             error = _embedding_error(exc, embedder.id, provider)
             if error.reason in ("authentication", "rate_limit"):

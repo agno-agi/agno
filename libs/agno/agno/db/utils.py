@@ -1669,6 +1669,25 @@ def _add_metrics_tool_calls(totals: Dict[str, Any], run_data: Dict[str, Any]) ->
         tool["buckets"][bucket] = tool["buckets"].get(bucket, 0) + 1
 
 
+def _component_usage(metrics: Dict[str, Any]) -> Dict[str, Any]:
+    """Component rows count each child separately, unlike the inclusive user-facing run totals."""
+    if "steps" in metrics:
+        # A workflow's cost is derived entirely from the step executors walked below.
+        return {}
+    if not metrics.get("member_run_ids"):
+        return metrics
+    from agno.metrics import ModelMetrics
+
+    details = {
+        role: entries for role, entries in (metrics.get("details") or {}).items() if not role.startswith("member_")
+    }
+    leader = ModelMetrics()
+    for entries in details.values():
+        for entry in entries:
+            leader.accumulate(ModelMetrics.from_dict(entry))
+    return {**leader.to_dict(), "details": details, "additional_metrics": metrics.get("additional_metrics")}
+
+
 def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[str, Any]:
     """The totals one stored run adds to its row."""
     totals = empty_metrics_totals()
@@ -1687,7 +1706,7 @@ def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[
 
     for nested_run in _metrics_runs(run_data, seen_run_ids):
         _add_metrics_tool_calls(totals, nested_run)
-        nested_run_metrics = nested_run.get("metrics") or {}
+        nested_run_metrics = _component_usage(nested_run.get("metrics") or {})
         for field in METRICS_TOKEN_FIELDS:
             tokens = int(nested_run_metrics.get(field) or 0)
             if field in METRICS_SUM_COLUMNS:
