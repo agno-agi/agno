@@ -1,7 +1,7 @@
 import re
 from functools import partial
 from ssl import SSLContext
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Union
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -148,6 +148,54 @@ def _dispatchable(parsed: Any) -> bool:
     return bool(parsed.get("type") or parsed.get("ssl_check"))
 
 
+def create_slack_request_handler(context: SlackContext) -> Callable[[Request], Awaitable[Response]]:
+    """The handler behind the events and interactions routes: it verifies each request and hands it to Bolt."""
+    if context.bolt_app is None:
+        context.bolt_app = _build_bolt_app(context)
+    handler = AsyncSlackRequestHandler(context.bolt_app)
+    verifier = SignatureVerifier(context.signing_secret)
+
+    async def _handle(request: Request) -> Response:
+        # Slack retries any non-2xx, so a signed body Bolt cannot dispatch is acked and ignored
+        body = await request.body()
+        try:
+            parsed = parse_body(body.decode("utf-8"), request.headers.get("content-type"))
+        except Exception:
+            parsed = None
+        if not _dispatchable(parsed):
+            try:
+                valid = verifier.is_valid_request(body, dict(request.headers))
+            except UnicodeDecodeError:
+                valid = False
+            if not valid:
+                return JSONResponse(status_code=403, content={"detail": "Invalid signature"})
+            log_warning("Ignoring Slack event with a non-JSON body")
+            return JSONResponse(content=_ACK)
+        # The FastAPI app reaches the handlers, for the platform authority of mapped users
+        response = await handler.handle(request, addition_context_properties={"app": request.app})
+        # Bolt answers a signed request no listener serves with 404; Slack would retry it or report failures
+        if response.status_code == 404:
+            return JSONResponse(content=_ACK)
+        # Bolt answers a bad signature with 401; the interface answers 403 as the other webhook interfaces do
+        if response.status_code == 401:
+            return JSONResponse(status_code=403, content={"detail": "Invalid signature"})
+        # Bolt acks a listener with an empty body; the routes declare the JSON ack
+        if response.status_code == 200 and not response.body:
+            return JSONResponse(content=_ACK)
+        return response
+
+    return _handle
+
+
+def is_signed_slack_request(body: bytes, headers: Mapping[str, str], signing_secret: str) -> bool:
+    """Whether Slack signed this body with the signing secret in the last five minutes."""
+    try:
+        return SignatureVerifier(signing_secret).is_valid_request(body, dict(headers))
+    except (TypeError, ValueError, OverflowError):
+        # An empty secret, a body that is not UTF-8, or a malformed timestamp or signature header
+        return False
+
+
 def attach_routes(
     router: APIRouter,
     agent: Optional[Union[Agent, RemoteAgent, AgentProtocol]] = None,
@@ -216,42 +264,10 @@ def attach_routes(
         )
         # Without AgentOS nothing else closes the runs
         router.add_event_handler("shutdown", partial(aclose_runs, context))
-    if context.bolt_app is None:
-        context.bolt_app = _build_bolt_app(context)
-    handler = AsyncSlackRequestHandler(context.bolt_app)
-    verifier = SignatureVerifier(context.signing_secret)
+    handle = create_slack_request_handler(context)
     # Multiple Slack instances can be mounted on one FastAPI app (e.g. /research
     # and /analyst). op_suffix makes each operation_id unique to avoid collisions.
     op_suffix = context.entity_name.lower().replace(" ", "_")
-
-    async def _handle(request: Request) -> Response:
-        # Slack retries any non-2xx, so a signed body Bolt cannot dispatch is acked and ignored
-        body = await request.body()
-        try:
-            parsed = parse_body(body.decode("utf-8"), request.headers.get("content-type"))
-        except Exception:
-            parsed = None
-        if not _dispatchable(parsed):
-            try:
-                valid = verifier.is_valid_request(body, dict(request.headers))
-            except UnicodeDecodeError:
-                valid = False
-            if not valid:
-                return JSONResponse(status_code=403, content={"detail": "Invalid signature"})
-            log_warning("Ignoring Slack event with a non-JSON body")
-            return JSONResponse(content=_ACK)
-        # The FastAPI app reaches the handlers, for the platform authority of mapped users
-        response = await handler.handle(request, addition_context_properties={"app": request.app})
-        # Bolt answers a signed request no listener serves with 404; Slack would retry it or report failures
-        if response.status_code == 404:
-            return JSONResponse(content=_ACK)
-        # Bolt answers a bad signature with 401; the interface answers 403 as the other webhook interfaces do
-        if response.status_code == 401:
-            return JSONResponse(status_code=403, content={"detail": "Invalid signature"})
-        # Bolt acks a listener with an empty body; the routes declare the JSON ack
-        if response.status_code == 200 and not response.body:
-            return JSONResponse(content=_ACK)
-        return response
 
     @router.post(
         "/events",
@@ -266,7 +282,7 @@ def attach_routes(
         },
     )
     async def slack_events(request: Request):
-        return await _handle(request)
+        return await handle(request)
 
     @router.post(
         "/interactions",
@@ -281,6 +297,6 @@ def attach_routes(
         },
     )
     async def slack_interactions(request: Request):
-        return await _handle(request)
+        return await handle(request)
 
     return router

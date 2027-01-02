@@ -35,6 +35,25 @@ class ComponentType(str, Enum):
     AGENT = "agent"
     TEAM = "team"
     WORKFLOW = "workflow"
+    INTERFACE = "interface"
+
+
+def get_runnable_component(db: "BaseDb", component_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The row of a stored agent, team or workflow, or None when there is none the user may see.
+
+    An interface is a component too, but there is nothing in it to run.
+    """
+    try:
+        if user_id is None:
+            row = db.get_component(component_id=component_id)
+        else:
+            row = db.get_component(component_id=component_id, user_id=user_id)
+    except NotImplementedError:
+        # An adapter that stores only configs can still serve them when there is no user to check
+        return {} if user_id is None else None
+    if isinstance(row, dict) and row.get("component_type") == ComponentType.INTERFACE:
+        return None
+    return row
 
 
 # Stage marking a config version as deleted without freeing its number.
@@ -1342,7 +1361,7 @@ class BaseDb(ABC):
 
         Args:
             component_id: The component ID.
-            component_type: Optional filter by type (agent|team|workflow).
+            component_type: Optional filter by type (agent|team|workflow|interface).
             user_id: If set, only return the component if owned by this user, unowned (shared), or published.
             include_deleted: Also return an archived (soft-deleted) row. Archived
                 ids are reserved, so an existence check must pass True.
@@ -1366,7 +1385,7 @@ class BaseDb(ABC):
 
         Args:
             component_id: Unique identifier.
-            component_type: Type (agent|team|workflow). Required for create, optional for update.
+            component_type: Type (agent|team|workflow|interface). Required for create, optional for update.
             name: Display name.
             description: Optional description.
             current_version: Optional current version.
@@ -1456,7 +1475,7 @@ class BaseDb(ABC):
         """List components with pagination.
 
         Args:
-            component_type: Filter by type (agent|team|workflow).
+            component_type: Filter by type (agent|team|workflow|interface).
             include_deleted: Include soft-deleted components.
             limit: Maximum number of items to return.
             offset: Number of items to skip.
@@ -1488,7 +1507,7 @@ class BaseDb(ABC):
 
         Args:
             component_id: Unique identifier.
-            component_type: Type (agent|team|workflow).
+            component_type: Type (agent|team|workflow|interface).
             name: Display name.
             config: The config data.
             description: Optional description.

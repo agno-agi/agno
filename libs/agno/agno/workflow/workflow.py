@@ -38,7 +38,7 @@ else:
 
 from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
-from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType
+from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType, get_runnable_component
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
 from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import InputCheckError, OutputCheckError, RunCancelledException
@@ -12081,7 +12081,8 @@ def get_workflow_by_id(
         from agno.utils.component_scope import component_owner_scope
 
         # Only resolve the workflow if owned by this user, unowned (shared), or published.
-        if user_id is not None and db.get_component(component_id=id, user_id=user_id) is None:
+        component_row = get_runnable_component(db, id, user_id=user_id)
+        if component_row is None:
             return None
 
         if published_only and version is None and label is None:
@@ -12089,7 +12090,6 @@ def get_workflow_by_id(
             # component is not runnable. Uses the
             # component row rather than get_current_config so third-party
             # adapters with only the old surface keep working.
-            component_row = db.get_component(component_id=id)
             current_version = component_row.get("current_version") if isinstance(component_row, dict) else None
             if current_version is None:
                 return None

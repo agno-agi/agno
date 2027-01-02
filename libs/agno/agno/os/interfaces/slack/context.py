@@ -31,8 +31,8 @@ class SlackContext:
     entity_id: str
     entity_name: str
     entity_type: Literal["agent", "team", "workflow"]
-    token: str
-    signing_secret: str
+    token: str = field(repr=False)
+    signing_secret: str = field(repr=False)
     runs: SlackRuns
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True

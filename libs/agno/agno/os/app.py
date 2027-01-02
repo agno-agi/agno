@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from agno.os.authz.provider import AuthorizationProvider
     from agno.os.authz.user_directory import UserDirectory
     from agno.os.diagnostics import DiagnosticReport
+    from agno.os.interfaces.managed import InterfaceRuntime
     from agno.os.manager import OSManager
     from agno.os.manager.manager import _Manager
     from agno.os.schema import FileSystemConfig
@@ -268,6 +269,8 @@ async def interface_lifespan(_, agent_os: "AgentOS"):
 
     for interface in agent_os.interfaces:
         await interface.aclose()
+    if agent_os._interface_runtime is not None:
+        await agent_os._interface_runtime.aclose()
 
 
 @asynccontextmanager
@@ -742,6 +745,8 @@ class AgentOS:
             self.on_route_conflict = on_route_conflict
 
         self.interfaces = interfaces or []
+        # Serves the interfaces stored in the database. Created by _get_interface_runtime.
+        self._interface_runtime: Optional["InterfaceRuntime"] = None
 
         self.name = name
 
@@ -1363,6 +1368,7 @@ class AgentOS:
                 ("/service-accounts", "Service Accounts"),
             ]:
                 updated_routers.append(_get_disabled_feature_router(prefix, tag, "db"))
+        updated_routers.extend(self._interface_routers())
         # Registry router
         if self.registry is not None:
             updated_routers.append(get_registry_router(registry=self.registry))
@@ -1475,6 +1481,24 @@ class AgentOS:
             self._auto_a2a_interface = a2a_interface
             self.interfaces.append(a2a_interface)
             self._add_router(app, a2a_interface.get_router())
+
+    def _get_interface_runtime(self) -> Optional["InterfaceRuntime"]:
+        """What serves the interfaces stored in the database, or None when the database cannot store them."""
+        if self._interface_runtime is None and isinstance(self.db, BaseDb):
+            from agno.os.interfaces.managed import InterfaceRuntime, stores_managed_interfaces
+
+            if stores_managed_interfaces(self.db):
+                self._interface_runtime = InterfaceRuntime(self, self.db)
+        return self._interface_runtime
+
+    def _interface_routers(self) -> List[APIRouter]:
+        """The /interfaces API and the webhooks of the interfaces it creates."""
+        runtime = self._get_interface_runtime()
+        if runtime is None:
+            return [_get_disabled_feature_router("/interfaces", "Interfaces", "PostgresDb or SqliteDb")]
+        from agno.os.routers.interfaces import get_interface_webhooks_router, get_interfaces_router
+
+        return [get_interfaces_router(runtime, settings=self.settings), get_interface_webhooks_router(runtime)]
 
     def _get_a2a_agents(self) -> Optional[List[Any]]:
         """The agents the A2A interface serves: external agents (Claude, Codex, ...) next to the local agents."""
@@ -2698,6 +2722,7 @@ class AgentOS:
                 ("/service-accounts", "Service Accounts"),
             ]:
                 routers.append(_get_disabled_feature_router(prefix, tag, "db"))
+        routers.extend(self._interface_routers())
 
         # Registry router
         if self.registry is not None:
@@ -2740,7 +2765,9 @@ class AgentOS:
 
             @fastapi_app.exception_handler(RequestValidationError)
             async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-                log_error(f"Validation error (422): {exc.errors()}")
+                # The rejected input can hold a pasted token or secret, so the log names only what failed
+                errors = [{key: error.get(key) for key in ("type", "loc", "msg")} for error in exc.errors()]
+                log_error(f"Validation error (422): {errors}")
                 # Delegate the body to FastAPI's own handler: pydantic v2 puts the live
                 # exception object in ``ctx["error"]`` for any validator that raised
                 # ValueError, so the errors list must be run through ``jsonable_encoder``
@@ -3210,9 +3237,20 @@ class AgentOS:
             from agno.os.config import MCP_SERVER_CARD_PATH
 
             server_card_paths = [MCP_SERVER_CARD_PATH]
+        # Webhooks of interfaces stored in the database verify the platform's signature, as code-defined ones do
+        managed_interface_paths: List[str] = []
+        if self._get_interface_runtime() is not None:
+            from agno.os.interfaces.managed import MANAGED_INTERFACE_PUBLIC_PATHS
+
+            managed_interface_paths = list(MANAGED_INTERFACE_PUBLIC_PATHS)
         excluded_routes = (self.authorization_config.excluded_route_paths or []) if self.authorization_config else []
         middleware_kwargs["excluded_route_paths"] = (
-            public_paths + excluded_routes + interface_prefixes + mcp_auth_paths + server_card_paths
+            public_paths
+            + excluded_routes
+            + interface_prefixes
+            + managed_interface_paths
+            + mcp_auth_paths
+            + server_card_paths
         )
 
         class _AppAuthMiddleware(AuthMiddleware):
