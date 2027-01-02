@@ -29,11 +29,16 @@ agent_all = Agent(tools=[KeenableTools(all=True)])
 # Example 4: JSON output instead of markdown, more results
 json_agent = Agent(tools=[KeenableTools(format="json", max_results=10)])
 
+# Example 5: opt in to request context. The model may pass an optional `objective`
+# to web_search, and Keenable also receives a random per-session id and the model id.
+# Off by default; KEENABLE_CONTEXT=on does the same. Only enable it if that is acceptable.
+context_agent = Agent(tools=[KeenableTools(send_context=True)])
+
 # ============================================================================
 # FETCH EXAMPLES
 # ============================================================================
 
-# Example 5: page extraction only — read a known URL as clean markdown
+# Example 6: page extraction only — read a known URL as clean markdown
 fetch_agent = Agent(
     tools=[
         KeenableTools(
@@ -53,6 +58,12 @@ if __name__ == "__main__":
 
     agent.print_response(
         "Search for recent developments in small language models", markdown=True
+    )
+
+    context_agent.print_response(
+        "Search for recent developments in small language models. Pass an objective "
+        "describing what a useful page would state.",
+        markdown=True,
     )
 
     json_agent.print_response(

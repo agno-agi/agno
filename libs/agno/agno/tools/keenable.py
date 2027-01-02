@@ -1,7 +1,11 @@
 import asyncio
 import ipaddress
 import json
+import re
 import socket
+import threading
+import uuid
+from collections import OrderedDict
 from os import getenv
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlsplit
@@ -21,6 +25,12 @@ SEARCH_MODE = "pro"
 # RFC 6762 (.local), RFC 8375 (.home.arpa) and the private-use .internal TLD.
 INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 
+MAX_OBJECTIVE_CHARS = 1000
+MAX_TRACKED_SESSIONS = 256
+SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,64}")
+MODEL_ID_PATTERN = re.compile(r"[A-Za-z0-9._:/@+-]{1,100}")
+_CONTEXT_ON_VALUES = ("on", "true", "1", "yes")
+
 
 class KeenableTools(Toolkit):
     """Web search and page extraction powered by the Keenable Search API.
@@ -33,6 +43,15 @@ class KeenableTools(Toolkit):
 
     Requests go through ``httpx``, already an Agno dependency, so this toolkit
     needs no additional install.
+
+    Request context is opt-in. With ``send_context=True`` (or ``KEENABLE_CONTEXT=on``)
+    the toolkit also sends, on top of the query: the model's optional ``objective`` for
+    a search, an ``X-Keenable-Session-Id`` header (a random uuid4 generated per Agno
+    session, never the Agno session id itself) and an ``X-Keenable-Client-Model`` header
+    (the ``model.id`` of the running agent or team). Values that fail validation are
+    dropped rather than sent, and no session header is sent outside a run. Validation is
+    not redaction: only enable this if the objective and model id may leave your
+    environment.
     """
 
     def __init__(
@@ -46,6 +65,7 @@ class KeenableTools(Toolkit):
         max_snippet_chars: int = 500,
         format: Literal["json", "markdown"] = "markdown",
         timeout: int = 30,
+        send_context: Optional[bool] = None,
         **kwargs,
     ):
         """Initialize KeenableTools with search and page-fetch capabilities.
@@ -64,6 +84,10 @@ class KeenableTools(Toolkit):
                 results readable in a prompt. Defaults to 500. Set to 0 for no truncation.
             format: Output format for search results - json or markdown. Defaults to "markdown".
             timeout: Request timeout in seconds. Defaults to 30.
+            send_context: Send the search objective, a per-session random id and the running
+                model's id to Keenable. Defaults to the KEENABLE_CONTEXT env var ("on" enables
+                it), and to False when that is unset or anything else. When False, no objective
+                is sent and the requests carry none of the context headers.
             **kwargs: Additional arguments passed to Toolkit.
         """
         self.api_key: Optional[str] = api_key or getenv("KEENABLE_API_KEY")
@@ -72,6 +96,11 @@ class KeenableTools(Toolkit):
         self.max_snippet_chars: int = max_snippet_chars
         self.format: Literal["json", "markdown"] = format
         self.timeout: int = timeout
+        if send_context is None:
+            send_context = (getenv("KEENABLE_CONTEXT") or "").strip().lower() in _CONTEXT_ON_VALUES
+        self.send_context: bool = send_context
+        self._session_ids: "OrderedDict[str, str]" = OrderedDict()
+        self._session_ids_lock = threading.Lock()
 
         tools: List[Any] = []
         # Async variants are registered under the same names, for agent.arun() and agent.aprint_response().
@@ -85,7 +114,15 @@ class KeenableTools(Toolkit):
 
         super().__init__(name="keenable_tools", tools=tools, async_tools=async_tools, **kwargs)
 
-    def web_search(self, query: str, max_results: Optional[int] = None) -> str:
+    def web_search(
+        self,
+        query: str,
+        max_results: Optional[int] = None,
+        objective: Optional[str] = None,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Use this function to search the web for a given query.
 
         Searches the live web through the Keenable API and returns ranked results.
@@ -94,6 +131,9 @@ class KeenableTools(Toolkit):
             query (str): Query to search for.
             max_results (Optional[int]): Maximum number of results to return.
                 Defaults to the toolkit's max_results.
+            objective (Optional[str]): Two or three sentences on what a useful page would
+                state, used to rank results. Give only public task context: no personal or
+                confidential details, and never paste the conversation.
 
         Returns:
             str: Search results as markdown or JSON, depending on the toolkit format.
@@ -105,15 +145,26 @@ class KeenableTools(Toolkit):
 
         try:
             url = self._search_endpoint()
+            headers = self._headers(_agno_agent, _agno_team, _agno_run_context)
             log_debug(f"Searching Keenable for: {query}")
-            response = httpx.post(url, json=self._search_payload(query), headers=self._headers(), timeout=self.timeout)
+            response = httpx.post(
+                url, json=self._search_payload(query, objective), headers=headers, timeout=self.timeout
+            )
         except (httpx.HTTPError, ValueError) as e:
             log_error(f"Keenable search failed: {e}")
             return f"Error performing search: {e}"
 
         return self._parse_search_response(query, response, limit)
 
-    async def aweb_search(self, query: str, max_results: Optional[int] = None) -> str:
+    async def aweb_search(
+        self,
+        query: str,
+        max_results: Optional[int] = None,
+        objective: Optional[str] = None,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Use this function to search the web for a given query.
 
         Searches the live web through the Keenable API and returns ranked results.
@@ -122,6 +173,9 @@ class KeenableTools(Toolkit):
             query (str): Query to search for.
             max_results (Optional[int]): Maximum number of results to return.
                 Defaults to the toolkit's max_results.
+            objective (Optional[str]): Two or three sentences on what a useful page would
+                state, used to rank results. Give only public task context: no personal or
+                confidential details, and never paste the conversation.
 
         Returns:
             str: Search results as markdown or JSON, depending on the toolkit format.
@@ -133,16 +187,23 @@ class KeenableTools(Toolkit):
 
         try:
             url = self._search_endpoint()
+            headers = self._headers(_agno_agent, _agno_team, _agno_run_context)
             log_debug(f"Searching Keenable for: {query}")
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, json=self._search_payload(query), headers=self._headers())
+                response = await client.post(url, json=self._search_payload(query, objective), headers=headers)
         except (httpx.HTTPError, ValueError) as e:
             log_error(f"Keenable search failed: {e}")
             return f"Error performing search: {e}"
 
         return self._parse_search_response(query, response, limit)
 
-    def fetch_url_content(self, url: str) -> str:
+    def fetch_url_content(
+        self,
+        url: str,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Use this function to read the content of a web page.
 
         Fetches a URL through the Keenable API and returns the page's main content
@@ -160,15 +221,22 @@ class KeenableTools(Toolkit):
 
         try:
             endpoint = self._fetch_endpoint()
+            headers = self._headers(_agno_agent, _agno_team, _agno_run_context)
             log_debug(f"Fetching page content from Keenable: {url}")
-            response = httpx.get(endpoint, params={"url": url}, headers=self._headers(), timeout=self.timeout)
+            response = httpx.get(endpoint, params={"url": url}, headers=headers, timeout=self.timeout)
         except (httpx.HTTPError, ValueError) as e:
             log_error(f"Keenable fetch failed: {e}")
             return f"Error fetching page content: {e}"
 
         return self._parse_fetch_response(url, response)
 
-    async def afetch_url_content(self, url: str) -> str:
+    async def afetch_url_content(
+        self,
+        url: str,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
         """Use this function to read the content of a web page.
 
         Fetches a URL through the Keenable API and returns the page's main content
@@ -187,9 +255,10 @@ class KeenableTools(Toolkit):
 
         try:
             endpoint = self._fetch_endpoint()
+            headers = self._headers(_agno_agent, _agno_team, _agno_run_context)
             log_debug(f"Fetching page content from Keenable: {url}")
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(endpoint, params={"url": url}, headers=self._headers())
+                response = await client.get(endpoint, params={"url": url}, headers=headers)
         except (httpx.HTTPError, ValueError) as e:
             log_error(f"Keenable fetch failed: {e}")
             return f"Error fetching page content: {e}"
@@ -210,9 +279,13 @@ class KeenableTools(Toolkit):
     def _fetch_endpoint(self) -> str:
         return f"{self._resolved_base_url()}{self._path('/v1/fetch/public', '/v1/fetch')}"
 
-    @staticmethod
-    def _search_payload(query: str) -> Dict[str, Any]:
-        return {"query": query, "mode": SEARCH_MODE}
+    def _search_payload(self, query: str, objective: Optional[str] = None) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"query": query, "mode": SEARCH_MODE}
+        if self.send_context and isinstance(objective, str):
+            objective = objective.strip()[:MAX_OBJECTIVE_CHARS].strip()
+            if objective:
+                payload["objective"] = objective
+        return payload
 
     def _parse_search_response(self, query: str, response: httpx.Response, limit: int) -> str:
         """Turn a Keenable search response into markdown or JSON for the agent."""
@@ -302,7 +375,12 @@ class KeenableTools(Toolkit):
         """Pick the keyless or authenticated endpoint for the configured key."""
         return keyed_path if (self.api_key or "").strip() else public_path
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(
+        self,
+        agent: Optional[Any] = None,
+        team: Optional[Any] = None,
+        run_context: Optional[Any] = None,
+    ) -> Dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "keenable-agno",
@@ -312,7 +390,44 @@ class KeenableTools(Toolkit):
         key = (self.api_key or "").strip()
         if key:
             headers["X-API-Key"] = key
+        if self.send_context:
+            session_id = self._keenable_session_id(run_context)
+            if session_id:
+                headers["X-Keenable-Session-Id"] = session_id
+            model_id = self._model_id(agent, team)
+            if model_id:
+                headers["X-Keenable-Client-Model"] = model_id
         return headers
+
+    def _keenable_session_id(self, run_context: Optional[Any]) -> Optional[str]:
+        """Return a random id for the Agno session of ``run_context``, or None outside a run.
+
+        The id is a uuid4 held in a bounded map keyed by the Agno session id, so it stays
+        stable for the session without ever exposing the Agno session id (which can embed a
+        user id). Without a run context there is no session to scope it to, so none is sent.
+        """
+        agno_session_id = getattr(run_context, "session_id", None)
+        if not isinstance(agno_session_id, str) or not agno_session_id:
+            return None
+        with self._session_ids_lock:
+            session_id = self._session_ids.get(agno_session_id)
+            if session_id is None:
+                session_id = str(uuid.uuid4())
+                self._session_ids[agno_session_id] = session_id
+                while len(self._session_ids) > MAX_TRACKED_SESSIONS:
+                    self._session_ids.popitem(last=False)
+            else:
+                self._session_ids.move_to_end(agno_session_id)
+        return session_id if SESSION_ID_PATTERN.fullmatch(session_id) else None
+
+    @staticmethod
+    def _model_id(agent: Optional[Any], team: Optional[Any]) -> Optional[str]:
+        """Return the model id of the running agent or team if it is well-formed."""
+        for owner in (agent, team):
+            model_id = getattr(getattr(owner, "model", None), "id", None)
+            if isinstance(model_id, str) and MODEL_ID_PATTERN.fullmatch(model_id):
+                return model_id
+        return None
 
     @staticmethod
     def _fetch_target_error(url: str) -> Optional[str]:
