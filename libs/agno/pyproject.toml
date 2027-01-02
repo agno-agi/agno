@@ -32,7 +32,7 @@ dependencies = [
   # HTTPStatusError and break fastmcp 4 (see mcp 2.x migration notes).
   "httpx[http2]>=0.28.1",
   "packaging",
-  "pydantic-settings",
+  "pydantic-settings>=2.8.1",
   "pydantic",
   "pyyaml",
   "rich",
