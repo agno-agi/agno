@@ -57,6 +57,8 @@ Outputs:
     Value: !GetAtt Runtime.AgentRuntimeArn
   RuntimeId:
     Value: !GetAtt Runtime.AgentRuntimeId
+  RuntimeVersion:
+    Value: !GetAtt Runtime.AgentRuntimeVersion
   ApplicationUser:
     Value: !Ref ApplicationCaller
   CheckpointBucket:

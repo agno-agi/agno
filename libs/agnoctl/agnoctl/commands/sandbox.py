@@ -152,7 +152,7 @@ def _show(result: Dict[str, Any]) -> None:
     if result["ready"]:
         print_success("Runtime and DEFAULT endpoint are ready.")
     elif result["runtime"] == result["endpoint"] == "READY":
-        print_warning("The DEFAULT endpoint is still serving a different runtime version.")
+        print_warning("The runtime and DEFAULT endpoint have not confirmed the deployed version yet.")
     if result["environment"]:
         print_heading("Application environment")
         for key, value in result["environment"].items():

@@ -101,23 +101,30 @@ def cloud(monkeypatch, tmp_path):
     sts.get_caller_identity.return_value = {"Account": ACCOUNT}
     token = base64.b64encode(f"AWS:{SECRET}".encode()).decode()
     ecr.get_authorization_token.return_value = {"authorizationData": [{"authorizationToken": token}]}
-    control.get_agent_runtime.return_value = {"status": "READY"}
-    control.get_agent_runtime_endpoint.return_value = {"status": "READY"}
+    control.get_agent_runtime.return_value = {"status": "READY", "agentRuntimeVersion": "2"}
+    control.get_agent_runtime_endpoint.return_value = {"status": "READY", "liveVersion": "2"}
     docker = Mock(return_value=SimpleNamespace(returncode=0, stdout=SECRET, stderr=SECRET))
     monkeypatch.setattr(aws, "subprocess", SimpleNamespace(run=docker, DEVNULL=subprocess.DEVNULL))
-    monkeypatch.setattr(aws, "time", SimpleNamespace(monotonic=Mock(return_value=0), sleep=Mock()))
+    monkeypatch.setattr(aws, "time", SimpleNamespace(monotonic=Mock(side_effect=range(0, 1210, 10)), sleep=Mock()))
 
     def describe(StackName):
         if StackName not in stacks:
             raise ClientError("ValidationError", "Stack does not exist")
         return {"Stacks": [stacks[StackName]]}
 
-    def create(**request):
-        name, kind = request["StackName"].rsplit("-", 1)
-        stacks[request["StackName"]] = stack(name, kind, request["Tags"][0]["Value"])
+    def deploy(**request):
+        stack_name = request["StackName"].removeprefix("id-")
+        name, kind = stack_name.rsplit("-", 1)
+        if kind == "foundation" and stack_name in stacks:
+            raise ClientError("ValidationError", "No updates are to be performed.")
+        deployed = stacks.get(stack_name) or stack(name, kind, request["Tags"][0]["Value"])
+        deployed["Parameters"] = request["Parameters"]
+        if kind == "runtime":
+            deployed["Outputs"].append({"OutputKey": "RuntimeVersion", "OutputValue": "2"})
+        stacks[stack_name] = deployed
 
     cf.describe_stacks.side_effect = describe
-    cf.create_stack.side_effect = create
+    cf.create_stack.side_effect = cf.update_stack.side_effect = deploy
     cf.get_template.side_effect = lambda StackName, TemplateStage: {
         "TemplateBody": aws._template(StackName.rsplit("-", 1)[1])
     }
@@ -173,6 +180,7 @@ def test_legacy_plan_status_and_apply(cloud, project, name, owner):
     assert plan["actions"]["foundation_stack"] == "reuse"
     assert plan["actions"]["runtime_stack"] == "update"
     status = invoke("status")
+    assert status["ready"] is True
     assert status["application_user"] == "caller"
     assert status["environment"] == {
         "SANDBOX_PROVIDER": "agentcore",
@@ -182,12 +190,12 @@ def test_legacy_plan_status_and_apply(cloud, project, name, owner):
         "AGENTCORE_CHECKPOINT_PREFIX": "agentos/checkpoints/",
     }
     assert_read_only(cloud)
-    cloud.cf.update_stack.side_effect = [ClientError("ValidationError", "No updates are to be performed."), {}]
+    previous = [s.copy() for s in cloud.stacks.values()]
     assert invoke("apply")["environment"] == status["environment"]
     cloud.cf.create_stack.assert_not_called()
     cloud.cf.get_waiter.assert_called_once_with("stack_update_complete")
     assert cloud.cf.update_stack.call_count == 2
-    for call, existing in zip(cloud.cf.update_stack.call_args_list, cloud.stacks.values()):
+    for call, existing in zip(cloud.cf.update_stack.call_args_list, previous):
         assert call.kwargs["StackName"] == existing["StackId"]
         assert call.kwargs["Tags"] == existing["Tags"]
         assert all(p in call.kwargs["Parameters"] for p in existing["Parameters"] if p["ParameterKey"] != "ImageUri")
@@ -206,6 +214,7 @@ def test_new_apply(cloud):
     assert foundation["TemplateBody"].count("DeletionPolicy: Retain") == 2
     assert "MaxLifetime: 14400" in runtime["TemplateBody"]
     assert "IdleRuntimeSessionTimeout: 900" in runtime["TemplateBody"]
+    assert "Value: !GetAtt Runtime.AgentRuntimeVersion" in runtime["TemplateBody"]
     assert "bedrock-agentcore:InvokeAgentRuntimeCommand" in runtime["TemplateBody"]
     calls = cloud.docker.call_args_list
     assert [c.args[0][1] for c in calls] == ["info", "build", "image", "login", "push"]
@@ -248,6 +257,13 @@ def test_legacy_names(cloud, name):
     invoke("plan", "--name", name, fails=True)
     seed(cloud, name)
     assert invoke("apply", "--name", name)["deployment"] == name
+
+
+@pytest.mark.parametrize("command", ["plan", "apply"])
+def test_consecutive_hyphens_rejected_before_aws(cloud, command):
+    assert "consecutive hyphens" in invoke(command, "--name", "team--prod", fails=True)["hint"]
+    cloud.sdk.Session.assert_not_called()
+    assert_read_only(cloud)
 
 
 @pytest.mark.parametrize("key", ["BucketName", "CheckpointPrefix", "RuntimeName", "RepositoryName"])
@@ -296,7 +312,7 @@ def test_wait_for_default_endpoint(cloud):
     cloud.control.get_agent_runtime_endpoint.side_effect = [
         ClientError("ResourceNotFoundException"),
         {"status": "CREATING"},
-        {"status": "READY"},
+        {"status": "READY", "liveVersion": "2"},
     ]
     assert invoke("apply")["endpoint"] == "READY"
     assert aws.time.sleep.call_count == 2
@@ -351,10 +367,30 @@ def test_wait_for_new_version(cloud):
     cloud.control.get_agent_runtime.return_value = {"status": "READY", "agentRuntimeVersion": "2"}
     cloud.control.get_agent_runtime_endpoint.side_effect = [
         {"status": "READY", "liveVersion": "1"},
+        {"status": "READY"},
         {"status": "READY", "liveVersion": "2"},
     ]
     assert invoke("apply")["endpoint"] == "READY"
-    aws.time.sleep.assert_called_once_with(10)
+    assert aws.time.sleep.call_count == 2
+
+
+def test_apply_rejects_stale_stack_image(cloud):
+    seed(cloud)
+    cloud.cf.update_stack.side_effect = None
+    assert "image just published" in invoke("apply", fails=True)["error"]
+    assert not cloud.control.method_calls
+
+
+def test_apply_requires_version_output(cloud):
+    seed(cloud)
+
+    def update(**request):
+        if request["StackName"].endswith("-runtime"):
+            cloud.stacks["agentos-sandbox-runtime"]["Parameters"] = request["Parameters"]
+
+    cloud.cf.update_stack.side_effect = update
+    assert "Missing runtime stack outputs" in invoke("apply", fails=True)["error"]
+    assert not cloud.control.method_calls
 
 
 def test_do_not_send_token_to_unexpected_registry(cloud):
@@ -389,13 +425,16 @@ def test_checkpoint_prefix_matches_store(cloud):
 
 
 @pytest.mark.parametrize("project,name,owner", LEGACY)
-def test_legacy_update_waits_for_pushed_image(cloud, project, name, owner):
+@pytest.mark.parametrize("digest", [False, True])
+def test_legacy_update_waits_for_pushed_image(cloud, project, name, owner, digest):
     Path("pyproject.toml").write_text(f'[project]\nname="{project}"')
     seed(cloud, name, owner)
     images = []
 
     def runtime(**kwargs):
         image = "previous" if not images else cloud.docker.call_args.args[0][-1]
+        if digest:
+            image = f"{REPOSITORY}/{name}@sha256:" + ("a" if not images else "b") * 64
         images.append(image)
         return {
             "status": "READY",
@@ -408,8 +447,8 @@ def test_legacy_update_waits_for_pushed_image(cloud, project, name, owner):
         {"status": "READY", "liveVersion": "1"},
         {"status": "READY", "liveVersion": "2"},
     ]
-    invoke("apply")
-    assert images == ["previous", cloud.docker.call_args.args[0][-1]]
+    result = invoke("apply")
+    assert result["runtime_version"] == result["endpoint_version"] == "2"
     aws.time.sleep.assert_called_once_with(10)
 
 
@@ -426,6 +465,16 @@ def test_status_preserves_aws_state_during_rollout(cloud):
     assert status["endpoint"] == "READY"
     assert status["runtime_version"] == "2"
     assert status["endpoint_version"] == "1"
+    assert status["ready"] is False
+    assert_read_only(cloud)
+
+
+def test_status_checks_the_deployed_version_when_available(cloud):
+    seed(cloud)
+    cloud.stacks["agentos-sandbox-runtime"]["Outputs"].append({"OutputKey": "RuntimeVersion", "OutputValue": "3"})
+    status = invoke("status")
+    assert status["runtime_version"] == status["endpoint_version"] == "2"
+    assert status["ready"] is False
     assert_read_only(cloud)
 
 

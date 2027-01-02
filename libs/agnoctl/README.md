@@ -103,11 +103,15 @@ write target from localhost probes or reads a deployment URL from an env file.
 ## Run sandboxes on AWS AgentCore
 
 Run these commands from the root of an agent platform. You need a Dockerfile
-with a `sandbox` stage that serves the AgentCore HTTP protocol. For example,
-your Dockerfile can start with this stage before the API stage:
+with a `sandbox` stage that serves the AgentCore HTTP protocol. The base
+image provides the entrypoint. Install the same Agno version as your API
+in the sandbox stage. If your `requirements.txt` pins Agno and its dependencies,
+add this stage before the API stage.
 
 ```dockerfile
 FROM agnohq/sandbox:3.14 AS sandbox
+COPY requirements.txt /tmp/requirements.txt
+RUN uv pip sync --system /tmp/requirements.txt
 ```
 
 Install the AWS extra, then preview the deployment:
@@ -148,7 +152,7 @@ settings in `.env`. End the checkpoint prefix with a single slash.
 
 The project name comes from `[project].name` in `pyproject.toml`, or the
 directory name if absent. For a new deployment, use 2–32 lowercase letters,
-digits or hyphens, starting with a letter and ending with a letter or digit.
+digits or single hyphens, starting with a letter and ending with a letter or digit.
 Set a distinct deployment name for each environment in the same account and region.
 
 If you previously used `scripts/aws.py`, keep the original account, region,
@@ -178,9 +182,10 @@ stack provisions the runtime and a restricted IAM user for your API. Sessions
 expire after 15 idle minutes or four hours total. CloudFormation retains the
 bucket and repository if the foundation stack is deleted.
 
-Once the runtime and its DEFAULT endpoint are ready, copy the settings from
-`apply` to your API host. Run `status` to retrieve them again, even without
-Docker. The bucket and prefix shown by `status` come from AWS.
+`apply` waits for the runtime and its DEFAULT endpoint to serve the version
+reported by CloudFormation. Copy the settings it prints to your API host.
+Run `status` to retrieve them again, even without Docker. The bucket and
+prefix shown by `status` come from AWS.
 
 ```dotenv
 SANDBOX_PROVIDER=agentcore

@@ -114,6 +114,10 @@ class SandboxConfig:
         return cls(root, profile, region, name, bucket, prefix)
 
     def check_project(self) -> None:
+        if "--" in self.name:
+            raise CLIError(
+                "Invalid deployment name.", hint="AgentCore does not allow consecutive hyphens in image names."
+            )
         _check_dockerfile(self.root)
         if self.bucket:
             _validate_bucket(self.bucket)
@@ -130,6 +134,10 @@ def _template(kind: str) -> str:
 
 def _outputs(stack: Stack) -> Dict[str, str]:
     return {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
+
+
+def _parameters(stack: Stack) -> Dict[str, str]:
+    return {p["ParameterKey"]: p["ParameterValue"] for p in stack.get("Parameters", [])}
 
 
 def _owner(stack: Stack) -> Optional[str]:
@@ -214,7 +222,7 @@ class SandboxDeployment:
                 raise CLIError(
                     f"{stack['StackName']} is {state}.", hint="Inspect CloudFormation events before retrying."
                 )
-            existing = {p["ParameterKey"]: p["ParameterValue"] for p in stack.get("Parameters", [])}
+            existing = _parameters(stack)
             for key, value in self.parameters[kind].items():
                 if existing.get(key) != value:
                     raise CLIError(
@@ -318,7 +326,7 @@ class SandboxDeployment:
         _docker("push", image)
         return image
 
-    def _states(self, runtime_id: str, image: Optional[str] = None) -> Dict[str, Any]:
+    def _states(self, runtime_id: str, target_version: Optional[str]) -> Dict[str, Any]:
         from botocore.exceptions import ClientError
 
         runtime: Dict[str, Any] = {}
@@ -331,25 +339,24 @@ class SandboxDeployment:
                 raise
 
         # Both reads can still describe the previous READY version after an update.
+        # Legacy stacks have no version output until the first agnoctl apply.
         version = runtime.get("agentRuntimeVersion")
         live = endpoint.get("liveVersion")
-        uri = runtime.get("agentRuntimeArtifact", {}).get("containerConfiguration", {}).get("containerUri")
-        # Only compare tags when AgentCore returns a tagged URI. A digest cannot be compared to a tag.
-        stale_image = image and uri and "@" not in uri and uri != image
         return {
             "runtime": runtime.get("status", "NOT_CREATED"),
             "endpoint": endpoint.get("status", "NOT_CREATED"),
             "runtime_version": version,
             "endpoint_version": live,
             "ready": runtime.get("status") == endpoint.get("status") == "READY"
-            and (not live or live == version)
-            and not stale_image,
+            and version is not None
+            and live == version
+            and (target_version is None or version == target_version),
         }
 
-    def _wait(self, runtime_id: str, image: str) -> Dict[str, Any]:
+    def _wait(self, runtime_id: str, target_version: str) -> Dict[str, Any]:
         deadline = time.monotonic() + 1200
         while time.monotonic() < deadline:
-            states = self._states(runtime_id, image)
+            states = self._states(runtime_id, target_version)
             if states["ready"]:
                 return states
             if any("FAILED" in state or state.startswith("DELET") for state in (states["runtime"], states["endpoint"])):
@@ -381,18 +388,18 @@ class SandboxDeployment:
         stacks["runtime"] = self._deploy(
             "runtime", latest["runtime"], owner, ImageUri=image, ExecutionRoleArn=foundation["ExecutionRoleArn"]
         )
+        if _parameters(stacks["runtime"]).get("ImageUri") != image:
+            raise CLIError("The runtime stack does not reference the image just published. Check CloudFormation.")
         self.progress("4. Wait for the AgentCore runtime and DEFAULT endpoint")
-        return self._connection(stacks, image)
+        return self._connection(stacks, wait=True)
 
     def status(self) -> Dict[str, Any]:
         return self._connection(self._inspect())
 
-    def _connection(self, stacks: Dict[str, Stack], image: Optional[str] = None) -> Dict[str, Any]:
+    def _connection(self, stacks: Dict[str, Stack], wait: bool = False) -> Dict[str, Any]:
         outputs = _outputs(stacks["runtime"])
         runtime_id = outputs.get("RuntimeId")
-        states = {"runtime": "NOT_CREATED", "endpoint": "NOT_CREATED", "ready": False}
-        if runtime_id:
-            states = self._wait(runtime_id, image) if image else self._states(runtime_id)
+        target_version = outputs.get("RuntimeVersion")
         env = {}
         if all(outputs.get(k) for k in ("RuntimeArn", "CheckpointBucket", "CheckpointPrefix")):
             env = {
@@ -402,8 +409,14 @@ class SandboxDeployment:
                 "AGENTCORE_CHECKPOINT_BUCKET": outputs["CheckpointBucket"],
                 "AGENTCORE_CHECKPOINT_PREFIX": outputs["CheckpointPrefix"],
             }
-        if image and not (env and runtime_id and outputs.get("ApplicationUser")):
-            raise CLIError("Missing runtime stack outputs. Inspect the stack in CloudFormation.")
+        if wait:
+            if not (env and runtime_id and target_version and outputs.get("ApplicationUser")):
+                raise CLIError("Missing runtime stack outputs. Inspect the stack in CloudFormation.")
+            states = self._wait(runtime_id, target_version)
+        elif runtime_id:
+            states = self._states(runtime_id, target_version)
+        else:
+            states = {"runtime": "NOT_CREATED", "endpoint": "NOT_CREATED", "ready": False}
         return {
             **self._summary(stacks),
             **states,

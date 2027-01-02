@@ -5,6 +5,7 @@ import os
 import sys
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from agnoctl.errors import CLIError
@@ -35,7 +36,7 @@ def test_help_and_missing_extra(command):
     args = ["sandbox", "aws", command]
     help_result = runner.invoke(app, [*args, "--help"])
     assert help_result.exit_code == 0
-    assert "--checkpoint-prefix" in help_result.output
+    assert "--checkpoint-prefix" in Text.from_ansi(help_result.output).plain
     result = runner.invoke(app, [*args, "--json"])
     assert result.exit_code == 1
     assert "agnoctl[aws]" in json.loads(result.output)["hint"]
