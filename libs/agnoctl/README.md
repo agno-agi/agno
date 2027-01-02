@@ -89,7 +89,9 @@ toward the total even when there is no recorded run. Status reads the catalog
 and history without contacting the site. If either read fails, the CLI reports
 the available data and exits nonzero. An unavailable count is `null` in JSON.
 
-`agno up` and `agno check` do not inspect or index collections.
+By default, AgentOS prepares storage for managed collections at startup without
+fetching or embedding pages. The health checks in `agno up` and `agno check` skip
+collection status and indexing.
 
 Select one collection by its AgentOS ID and use `--json` for automation.
 

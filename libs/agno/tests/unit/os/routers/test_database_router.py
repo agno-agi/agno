@@ -15,8 +15,9 @@ from fastapi.testclient import TestClient
 from agno.db.migrations.manager import MigrationManager
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.exceptions import MigrationRequiredError
+from agno.knowledge import Knowledge
 from agno.os import AgentOS
-from agno.remote.base import RemoteDb
+from agno.remote.base import RemoteDb, RemoteKnowledge
 
 
 def _client(agent_os):
@@ -48,6 +49,27 @@ def stale_approvals_db(tmp_path):
 
 
 class TestMigrateAllDatabases:
+    def test_shared_catalog_migrates_once_and_remote_is_skipped(self, sqlite_db, async_sqlite_db, monkeypatch):
+        remote = RemoteKnowledge(client=Mock(), contents_db=RemoteDb(id="remote", client=Mock()))
+        collections = [
+            Knowledge(name="Shared", db=sqlite_db),
+            Knowledge(name="First", db=async_sqlite_db),
+            Knowledge(name="Second", db=async_sqlite_db),
+            remote,
+        ]
+        client = _client(AgentOS(db=sqlite_db, knowledge=collections))
+        calls = []
+
+        async def record(self, target_version=None, table_type=None):
+            calls.append((self.db, table_type))
+
+        monkeypatch.setattr(MigrationManager, "up", record)
+        response = client.post("/databases/all/migrate")
+        assert response.status_code == 200
+        assert response.json()["skipped"] == ["remote"]
+        assert client.post("/databases/remote/migrate").status_code == 400
+        assert calls == [(sqlite_db, None), (async_sqlite_db, "knowledge")]
+
     def test_fresh_sync_database_migrates_to_latest(self, sqlite_db):
         client = _client(AgentOS(id="os", db=sqlite_db))
 
@@ -124,6 +146,35 @@ class TestMigrateAllDatabases:
 
 
 class TestMigrateDatabase:
+    def test_named_database_keeps_first_registered_adapter(self, sqlite_db, async_sqlite_db, monkeypatch):
+        server = AgentOS(db=sqlite_db)
+        client = _client(server)
+        async_sqlite_db.id = sqlite_db.id
+        server.dbs[sqlite_db.id].append(async_sqlite_db)
+        calls = []
+
+        async def record(self, *args, **kwargs):
+            calls.append(self.db)
+
+        monkeypatch.setattr(MigrationManager, "up", record)
+        assert client.post(f"/databases/{sqlite_db.id}/migrate").status_code == 200
+        assert calls == [sqlite_db]
+        assert client.post("/databases/all/migrate").status_code == 200
+        assert calls == [sqlite_db, async_sqlite_db]
+
+    def test_knowledge_only_id_uses_catalog_version_and_leaves_sessions_alone(self, sqlite_db):
+        db = sqlite_db
+        db._create_all_tables()
+        db.upsert_schema_version(db.knowledge_table_name, "2.5.6")
+        sessions_version = db.get_latest_schema_version(db.session_table_name)
+        client = _client(AgentOS(knowledge=[Knowledge(name="Docs", db=db)]))
+
+        response = client.post(f"/databases/{db.id}/migrate?target_version=3.0.0")
+
+        assert response.status_code == 200
+        assert db.get_latest_schema_version(db.knowledge_table_name) == "3.0.0"
+        assert db.get_latest_schema_version(db.session_table_name) == sessions_version
+
     def test_fresh_database_migrates(self, sqlite_db):
         client = _client(AgentOS(id="os", db=sqlite_db))
 

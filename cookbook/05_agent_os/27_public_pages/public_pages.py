@@ -5,7 +5,6 @@ Run with .venvs/demo/bin/python; see README.md for database and credential setup
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
 from os import getenv
 from typing import AsyncIterator, Union
 
@@ -160,16 +159,11 @@ sync = Workflow(
 )
 
 
-@asynccontextmanager
-async def prepare(app):
-    await knowledge.asetup()
-    yield
-
-
 agent_os = AgentOS(
     id="public-page-demo",
     db=db,
     agents=[agent],
+    knowledge=[knowledge],
     workflows=[sync],
     queue=QueueConfig(durable=True),
     internal_service_token=getenv("PAGE_DEMO_SYNC_TOKEN"),
@@ -182,7 +176,6 @@ agent_os = AgentOS(
         instructions="Use search_docs for discovery, then read_docs or grep_docs for exact evidence.",
     ),
     cors_allowed_origins=["http://localhost:3000"],
-    lifespan=prepare,
     telemetry=False,
 )
 app = agent_os.get_app()
@@ -198,6 +191,7 @@ async def command(mode: str) -> None:
                 )
             )
         return
+    # Standalone commands run outside the AgentOS lifespan.
     await knowledge.asetup()
     if mode == "sync":
         print((await knowledge.async_sync_pages(url=index_url)).model_dump_json())

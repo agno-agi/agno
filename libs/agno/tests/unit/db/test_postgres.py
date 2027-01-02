@@ -53,6 +53,22 @@ def postgres_db(mock_engine):
     )
 
 
+@pytest.mark.parametrize("exists", [True, False])
+def test_duplicate_row_type_requires_a_winning_table(postgres_db, exists):
+    class DuplicateObject(Exception):
+        sqlstate = "42710"
+
+    winner = Mock()
+    postgres_db._get_table = Mock(side_effect=[DuplicateObject(), winner])
+    postgres_db.table_exists = Mock(return_value=exists)
+    if not exists:
+        with pytest.raises(DuplicateObject):
+            postgres_db._get_table_on_first_use("sessions", postgres_db.session_table_name)
+        return
+    assert postgres_db._get_table_on_first_use("sessions", postgres_db.session_table_name) is winner
+    postgres_db._get_table.assert_called_with(table_type="sessions")
+
+
 def test_failed_table_creation_can_be_retried(postgres_db, mock_session):
     """A failed CREATE TABLE must not leave the table registered on MetaData."""
     postgres_db.Session = Mock(return_value=mock_session)
