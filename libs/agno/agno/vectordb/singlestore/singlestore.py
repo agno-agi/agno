@@ -673,7 +673,17 @@ class SingleStore(VectorDb):
 
         try:
             with self.Session.begin() as sess:
-                rows = sess.execute(select(self.table.c.id, self.table.c.meta_data)).fetchall()
+
+                def _json_values_equal(left: Any, right: Any) -> bool:
+                    if isinstance(left, bool) != isinstance(right, bool):
+                        return False
+                    if isinstance(left, dict) and isinstance(right, dict):
+                        return left.keys() == right.keys() and all(_json_values_equal(left[k], right[k]) for k in left)
+                    if isinstance(left, list) and isinstance(right, list):
+                        return len(left) == len(right) and all(_json_values_equal(a, b) for a, b in zip(left, right))
+                    return left == right
+
+                rows = sess.execute(select(self.table.c.id, self.table.c.meta_data).execution_options(yield_per=1000))
                 matching_ids: List[Any] = []
                 for row in rows:
                     raw_meta = row.meta_data
@@ -688,7 +698,7 @@ class SingleStore(VectorDb):
                         continue
                     if not isinstance(row_meta, dict):
                         continue
-                    if all(k in row_meta and row_meta[k] == v for k, v in metadata.items()):
+                    if all(k in row_meta and _json_values_equal(row_meta[k], v) for k, v in metadata.items()):
                         matching_ids.append(row.id)
 
                 if not matching_ids:
