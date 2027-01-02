@@ -351,3 +351,37 @@ def test_update_metadata_skips_write_when_only_reserved_fields_given(redis_db):
     db.update_metadata("content-xyz", {"user_id": "bob"})
 
     assert not redis_client.hset.called
+
+
+def test_insert_stores_filters_as_metadata(redis_db):
+    doc = Document(content="Doc A", meta_data={"source": "web"})
+    db, index = redis_db
+    db.insert("hash", [doc], filters={"team": "a"})
+
+    stored = index.load.call_args.args[0][0]
+    assert stored["source"] == "web"
+    assert stored["team"] == "a"
+    assert doc.meta_data == {"source": "web"}
+
+
+UNSUPPORTED_METADATA = {"active": True, "missing": None, "tags": ["a", "b"], "nested": {"k": "v"}, "count": 3}
+STORED_METADATA = {"active": "True", "tags": "['a', 'b']", "nested": "{'k': 'v'}", "count": 3}
+
+
+@pytest.mark.parametrize("as_filters", [True, False])
+def test_insert_normalizes_metadata_types_redis_rejects(redis_db, as_filters):
+    db, index = redis_db
+    doc = Document(content="Doc A", meta_data={} if as_filters else dict(UNSUPPORTED_METADATA))
+    db.insert("hash", [doc], filters=UNSUPPORTED_METADATA if as_filters else None)
+
+    stored = index.load.call_args.args[0][0]
+    assert {k: v for k, v in stored.items() if k in UNSUPPORTED_METADATA} == STORED_METADATA
+
+
+def test_update_metadata_normalizes_types_redis_rejects(redis_db):
+    db, index = redis_db
+    index.query.return_value = [{"id": "test_index:k1"}]
+
+    db.update_metadata("content-xyz", UNSUPPORTED_METADATA)
+
+    assert db.redis_client.hset.call_args.kwargs["mapping"] == STORED_METADATA

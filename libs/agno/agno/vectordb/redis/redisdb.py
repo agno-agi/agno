@@ -35,6 +35,15 @@ from agno.vectordb.search import SearchType
 RESERVED_HASH_FIELDS = {"id", "name", "content", "embedding", "content_hash", "content_id", "user_id"}
 
 
+def _to_hash_fields(metadata: Mapping[str, Any]) -> Dict[str, Any]:
+    """Drop None and stringify types Redis HASH fields reject (bool, list, dict, ...)."""
+    return {
+        k: v if isinstance(v, (str, bytes, int, float)) and not isinstance(v, bool) else str(v)
+        for k, v in metadata.items()
+        if v is not None
+    }
+
+
 # Characters RediSearch treats as special inside a TAG query: redisvl's TokenEscaper set,
 # plus the '|' union character it omits. Escaping anything else breaks the match.
 _TAG_SPECIAL_CHARS = re.compile(r"[,.<>{}\[\]\\\"\':;!@#$%^&*()\-+=~\/ \?|]")
@@ -426,7 +435,7 @@ class RedisDb(VectorDb):
             log_error(f"Error checking if content hash exists: {str(e)}")
             return False
 
-    def _parse_redis_hash(self, doc: Document, user_id: Optional[str] = None):
+    def _parse_redis_hash(self, doc: Document, user_id: Optional[str] = None, filters: Optional[Dict[str, Any]] = None):
         """
         Create object serializable into Redis HASH structure
         """
@@ -445,14 +454,14 @@ class RedisDb(VectorDb):
         if hasattr(doc, "content_id") and doc.content_id:
             doc_dict["content_id"] = doc.content_id
 
-        if "meta_data" in doc_dict:
-            meta_data = doc_dict.pop("meta_data", {})
+        meta_data = {**(doc_dict.pop("meta_data", None) or {}), **(filters or {})}
+        if meta_data:
             # Drop keys the adapter owns so caller meta_data can't overwrite the id,
             # embedding or owner and thereby escape its per-user key.
             reserved = {k: v for k, v in meta_data.items() if k in RESERVED_HASH_FIELDS}
             if reserved:
                 log_warning(f"Ignoring reserved meta_data keys that cannot be overwritten: {sorted(reserved)}")
-            for md, mv in meta_data.items():
+            for md, mv in _to_hash_fields(meta_data).items():
                 if md in RESERVED_HASH_FIELDS:
                     continue
                 self.meta_data_fields.add(md)
@@ -479,7 +488,7 @@ class RedisDb(VectorDb):
             # Store content hash for tracking
             parsed_documents = []
             for doc in documents:
-                parsed_doc = self._parse_redis_hash(doc, user_id=user_id)
+                parsed_doc = self._parse_redis_hash(doc, user_id=user_id, filters=filters)
                 parsed_doc["content_hash"] = content_hash
                 parsed_documents.append(parsed_doc)
 
@@ -506,7 +515,7 @@ class RedisDb(VectorDb):
             async_index = await self._get_async_index()
             parsed_documents = []
             for doc in documents:
-                parsed_doc = self._parse_redis_hash(doc, user_id=user_id)
+                parsed_doc = self._parse_redis_hash(doc, user_id=user_id, filters=filters)
                 parsed_doc["content_hash"] = content_hash
                 parsed_documents.append(parsed_doc)
             await async_index.load(parsed_documents, id_field="id")
@@ -945,7 +954,7 @@ class RedisDb(VectorDb):
             reserved = {k: v for k, v in metadata.items() if k in RESERVED_HASH_FIELDS}
             if reserved:
                 log_warning(f"Ignoring reserved meta_data keys that cannot be overwritten: {sorted(reserved)}")
-            metadata = {k: v for k, v in metadata.items() if k not in RESERVED_HASH_FIELDS}
+            metadata = _to_hash_fields({k: v for k, v in metadata.items() if k not in RESERVED_HASH_FIELDS})
 
             # Find documents with the given content_id
             content_id_filter = Tag("content_id") == content_id
