@@ -416,7 +416,7 @@ def _run(
         parse_response_with_parser_model,
         update_run_response,
     )
-    from agno.agent._storage import load_session_state, read_or_create_session, update_metadata
+    from agno.agent._storage import history_runs_limit, load_session_state, read_or_create_session, update_metadata
     from agno.agent._telemetry import log_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
@@ -443,7 +443,12 @@ def _run(
                 if attempt == 0 and pre_session is not None:
                     agent_session = pre_session
                 else:
-                    agent_session = read_or_create_session(agent, session_id=session_id, user_id=user_id)
+                    agent_session = read_or_create_session(
+                        agent,
+                        session_id=session_id,
+                        user_id=user_id,
+                        runs_limit=history_runs_limit(agent) if attempt == 0 else None,
+                    )
 
                 # 2. Update metadata and session state
                 if not (attempt == 0 and pre_session is not None):
@@ -826,7 +831,7 @@ def _run_stream(
         handle_reasoning_stream,
         parse_response_with_parser_model_stream,
     )
-    from agno.agent._storage import load_session_state, read_or_create_session, update_metadata
+    from agno.agent._storage import history_runs_limit, load_session_state, read_or_create_session, update_metadata
     from agno.agent._telemetry import log_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
@@ -853,7 +858,12 @@ def _run_stream(
                 if attempt == 0 and pre_session is not None:
                     agent_session = pre_session
                 else:
-                    agent_session = read_or_create_session(agent, session_id=session_id, user_id=user_id)
+                    agent_session = read_or_create_session(
+                        agent,
+                        session_id=session_id,
+                        user_id=user_id,
+                        runs_limit=history_runs_limit(agent) if attempt == 0 else None,
+                    )
 
                 # 2. Update metadata and session state
                 if not (attempt == 0 and pre_session is not None):
@@ -1436,9 +1446,11 @@ def run_dispatch(
     # resolve_run_options via session_metadata.
     from copy import deepcopy
 
-    from agno.agent._storage import read_or_create_session, update_metadata
+    from agno.agent._storage import history_runs_limit, read_or_create_session, update_metadata
 
-    agent_session = read_or_create_session(agent, session_id=session_id, user_id=user_id)
+    agent_session = read_or_create_session(
+        agent, session_id=session_id, user_id=user_id, runs_limit=history_runs_limit(agent)
+    )
     # Snapshot BEFORE update_metadata merges agent.metadata into the session dict,
     # so the session layer keeps the session's own values (agent < session < call-site).
     session_metadata = deepcopy(agent_session.metadata)
@@ -1615,7 +1627,7 @@ async def _arun(
         convert_response_to_structured_format,
         update_run_response,
     )
-    from agno.agent._storage import aread_or_create_session, load_session_state, update_metadata
+    from agno.agent._storage import history_runs_limit, aread_or_create_session, load_session_state, update_metadata
     from agno.agent._telemetry import alog_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
@@ -1643,7 +1655,12 @@ async def _arun(
                 if attempt == 0 and pre_session is not None:
                     agent_session = pre_session
                 else:
-                    agent_session = await aread_or_create_session(agent, session_id=session_id, user_id=user_id)
+                    agent_session = await aread_or_create_session(
+                        agent,
+                        session_id=session_id,
+                        user_id=user_id,
+                        runs_limit=history_runs_limit(agent) if attempt == 0 else None,
+                    )
 
                 # 2. Update metadata and session state
                 if not (attempt == 0 and pre_session is not None):
@@ -2037,7 +2054,7 @@ async def _arun_background(
     Callers can poll for results via agent.aget_run_output(run_id, session_id).
     """
     from agno.agent._session import asave_run, asave_session
-    from agno.agent._storage import aread_or_create_session, update_metadata
+    from agno.agent._storage import history_runs_limit, aread_or_create_session, update_metadata
 
     # 1. Register the run for cancellation tracking (before spawning the task)
     await aregister_run(run_context.run_id)
@@ -2047,7 +2064,9 @@ async def _arun_background(
 
     # 3. Persist the PENDING run so polling can find it immediately. The row stands until the
     # terminal write, so its media is offloaded first.
-    agent_session = await aread_or_create_session(agent, session_id=session_id, user_id=user_id)
+    agent_session = await aread_or_create_session(
+        agent, session_id=session_id, user_id=user_id, runs_limit=history_runs_limit(agent)
+    )
     update_metadata(agent, session=agent_session)
     storage_run = await abuild_offloaded_storage_copy(agent, run_response, session_id) or run_response
     agent_session.upsert_run(run=storage_run)
@@ -2113,7 +2132,7 @@ async def _arun_background_stream(
     but uses SSE transport backed by the pluggable event stream.
     """
     from agno.agent._session import asave_run, asave_session
-    from agno.agent._storage import aread_or_create_session, update_metadata
+    from agno.agent._storage import history_runs_limit, aread_or_create_session, update_metadata
 
     run_id = run_response.run_id
     if not run_id:
@@ -2124,7 +2143,9 @@ async def _arun_background_stream(
     # until the terminal write, so its media is offloaded first.
     run_response.status = RunStatus.pending
 
-    agent_session = await aread_or_create_session(agent, session_id=session_id, user_id=user_id)
+    agent_session = await aread_or_create_session(
+        agent, session_id=session_id, user_id=user_id, runs_limit=history_runs_limit(agent)
+    )
     update_metadata(agent, session=agent_session)
     storage_run = await abuild_offloaded_storage_copy(agent, run_response, session_id) or run_response
     agent_session.upsert_run(run=storage_run)
@@ -2225,7 +2246,7 @@ async def _arun_stream(
         ahandle_reasoning_stream,
         aparse_response_with_parser_model_stream,
     )
-    from agno.agent._storage import aread_or_create_session, load_session_state, update_metadata
+    from agno.agent._storage import history_runs_limit, aread_or_create_session, load_session_state, update_metadata
     from agno.agent._telemetry import alog_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
@@ -2252,7 +2273,12 @@ async def _arun_stream(
                 if attempt == 0 and pre_session is not None:
                     agent_session = pre_session
                 else:
-                    agent_session = await aread_or_create_session(agent, session_id=session_id, user_id=user_id)
+                    agent_session = await aread_or_create_session(
+                        agent,
+                        session_id=session_id,
+                        user_id=user_id,
+                        runs_limit=history_runs_limit(agent) if attempt == 0 else None,
+                    )
 
                 # Start the Run by yielding a RunStarted event
                 if stream_events:
@@ -2881,9 +2907,11 @@ def arun_dispatch(  # type: ignore
     _pre_session: Optional[AgentSession] = None
     _session_metadata: Optional[Dict[str, Any]] = None
     if not has_async_db(agent):
-        from agno.agent._storage import read_or_create_session
+        from agno.agent._storage import history_runs_limit, read_or_create_session
 
-        _pre_session = read_or_create_session(agent, session_id=session_id, user_id=user_id)
+        _pre_session = read_or_create_session(
+            agent, session_id=session_id, user_id=user_id, runs_limit=history_runs_limit(agent)
+        )
         # Snapshot BEFORE update_metadata merges agent.metadata into the session dict,
         # so the session layer keeps the session's own values (agent < session < call-site).
         _session_metadata = deepcopy(_pre_session.metadata)

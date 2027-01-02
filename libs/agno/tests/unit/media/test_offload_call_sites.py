@@ -460,7 +460,7 @@ def test_background_pending_row_is_offloaded(monkeypatch):
         live_img, run = _inline_run()
         saved: list = []
 
-        async def fake_aread_or_create_session(agent, session_id=None, user_id=None):
+        async def fake_aread_or_create_session(agent, session_id=None, user_id=None, runs_limit=None):
             return AgentSession(session_id=session_id, user_id=user_id)
 
         async def fake_asave_session(agent, session):

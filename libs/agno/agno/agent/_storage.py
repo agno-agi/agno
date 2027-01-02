@@ -614,21 +614,99 @@ def update_metadata(agent: Agent, session: AgentSession):
 
 def update_session_metrics(agent: Agent, session: AgentSession) -> None:
     """Calculate session metrics from the session's runs, so a run saved more than once is counted once."""
-    # A manual compaction with no finished run to carry its usage keeps it apart from the runs
-    session_metrics = SessionMetrics.from_dict((session.session_data or {}).get("compaction_metrics") or {})
-    for run in session.runs or []:
-        if run.metrics is not None:
-            session_metrics.accumulate_from_run(run.metrics)
+    bounded = getattr(session, _BOUNDED_METRICS_ATTR, None)
+    if bounded is not None:
+        # A bounded read holds only some runs: add the ones not already in the stored totals
+        from copy import deepcopy
+
+        stored_metrics, counted_run_ids = bounded
+        session_metrics = SessionMetrics.from_dict(deepcopy(stored_metrics))
+        for run in session.runs or []:
+            if run.metrics is not None and run.run_id not in counted_run_ids:
+                session_metrics.accumulate_from_run(run.metrics)
+    else:
+        # A manual compaction with no finished run to carry its usage keeps it apart from the runs
+        session_metrics = SessionMetrics.from_dict((session.session_data or {}).get("compaction_metrics") or {})
+        for run in session.runs or []:
+            if run.metrics is not None:
+                session_metrics.accumulate_from_run(run.metrics)
 
     if session.session_data is not None:
         session.session_data["session_metrics"] = session_metrics.to_dict()
+
+
+# Set on a bounded session: its stored session metrics and the ids of the runs they already count.
+_BOUNDED_METRICS_ATTR = "_bounded_session_metrics"
+
+
+def history_runs_limit(agent: Agent) -> Optional[int]:
+    """The runs a new run needs from its session, or None when something reads the whole session."""
+    if (
+        agent.db is None
+        or agent.team_id is not None
+        or agent.workflow_id is not None
+        or agent.cache_session
+        or agent.num_history_runs is None
+        or agent.compaction
+        or agent.enable_session_summaries
+        or agent.read_chat_history
+        or agent.read_tool_call_history
+        or _hooks_take_session(agent)
+    ):
+        return None
+    return max(agent.num_history_runs, 1)
+
+
+def _hooks_take_session(agent: Agent) -> bool:
+    """Whether a pre-hook or post-hook is passed the session, which must then hold every run."""
+    from agno.eval.base import BaseEval
+    from agno.guardrails.base import BaseGuardrail
+    from agno.utils.hooks import filter_hook_args
+
+    def takes_session(hook: Any, post: bool) -> bool:
+        # Check the method a guardrail or eval runs as, as hook normalization does
+        if isinstance(hook, BaseGuardrail):
+            hook = hook.check
+        elif isinstance(hook, BaseEval):
+            hook = hook.post_check if post else hook.pre_check
+        return "session" in filter_hook_args(hook, {"session": None})
+
+    return any(takes_session(hook, post=False) for hook in agent.pre_hooks or []) or any(
+        takes_session(hook, post=True) for hook in agent.post_hooks or []
+    )
+
+
+def _wider_runs_limit(session: AgentSession, runs_limit: int, wanted: int) -> Optional[int]:
+    """A larger runs_limit when runs that have not ended take places in the window, or None when it is enough."""
+    from agno.run.base import RunStatus
+
+    runs = session.runs or []
+    if len(runs) < runs_limit:
+        return None
+    # History leaves out a run that has not ended, such as the current run or an unfinished checkpoint
+    ended = sum(1 for run in runs if run.status not in (RunStatus.pending, RunStatus.running))
+    if ended >= wanted:
+        return None
+    return runs_limit + wanted - ended
+
+
+def _keep_bounded_metrics(session: AgentSession) -> bool:
+    """Record the stored metrics on a bounded session; False when it has none, so it needs a full read."""
+    stored_metrics = (session.session_data or {}).get("session_metrics")
+    if stored_metrics is None and session.runs:
+        return False
+    counted_run_ids = {run.run_id for run in session.runs or [] if run.metrics is not None}
+    setattr(session, _BOUNDED_METRICS_ATTR, (stored_metrics or {}, counted_run_ids))
+    return True
 
 
 def read_or_create_session(
     agent: Agent,
     session_id: str,
     user_id: Optional[str] = None,
+    runs_limit: Optional[int] = None,
 ) -> AgentSession:
+    """Read the session, or create it. ``runs_limit`` loads only the most recent runs, and is never cached."""
     from time import time
     from uuid import uuid4
 
@@ -642,7 +720,21 @@ def read_or_create_session(
     if agent.db is not None and agent.team_id is None and agent.workflow_id is None:
         log_debug(f"Reading AgentSession: {session_id}")
 
-        agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
+        agent_session = cast(
+            AgentSession, read_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+        )
+        wanted = runs_limit
+        while runs_limit is not None and wanted is not None and agent_session is not None:
+            wider = _wider_runs_limit(agent_session, runs_limit, wanted)
+            if wider is None:
+                break
+            runs_limit = wider
+            agent_session = cast(
+                AgentSession, read_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+            )
+        if runs_limit is not None and agent_session is not None and not _keep_bounded_metrics(agent_session):
+            runs_limit = None
+            agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
 
     if agent_session is None:
         # Creating new session if none found
@@ -686,7 +778,7 @@ def read_or_create_session(
                 save_session(agent, session=agent_session)
                 upsert_run(agent, run=introduction_run, session_id=session_id, user_id=user_id, run_index=0)
 
-    if agent.cache_session:
+    if agent.cache_session and runs_limit is None:
         agent._set_cached_session(agent_session)
 
     return agent_session
@@ -696,7 +788,9 @@ async def aread_or_create_session(
     agent: Agent,
     session_id: str,
     user_id: Optional[str] = None,
+    runs_limit: Optional[int] = None,
 ) -> AgentSession:
+    """Async variant of :func:`read_or_create_session`."""
     from time import time
     from uuid import uuid4
 
@@ -711,10 +805,21 @@ async def aread_or_create_session(
     agent_session = None
     if agent.db is not None and agent.team_id is None and agent.workflow_id is None:
         log_debug(f"Reading AgentSession: {session_id}")
-        if _init.has_async_db(agent):
+        agent_session = cast(
+            AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+        )
+        wanted = runs_limit
+        while runs_limit is not None and wanted is not None and agent_session is not None:
+            wider = _wider_runs_limit(agent_session, runs_limit, wanted)
+            if wider is None:
+                break
+            runs_limit = wider
+            agent_session = cast(
+                AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+            )
+        if runs_limit is not None and agent_session is not None and not _keep_bounded_metrics(agent_session):
+            runs_limit = None
             agent_session = cast(AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id))
-        else:
-            agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
 
     if agent_session is None:
         # Creating new session if none found
@@ -762,7 +867,7 @@ async def aread_or_create_session(
                     save_session(agent, session=agent_session)
                     upsert_run(agent, run=introduction_run, session_id=session_id, user_id=user_id, run_index=0)
 
-    if agent.cache_session:
+    if agent.cache_session and runs_limit is None:
         agent._set_cached_session(agent_session)
 
     return agent_session
