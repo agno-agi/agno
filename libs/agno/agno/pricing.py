@@ -203,6 +203,21 @@ def _price_usage(usage: "MessageMetrics", provider: str, model_id: str, tier: Op
         usage.priced_calls = 1
 
 
+def _uses_custom_openai_endpoint(model: Any) -> bool:
+    """An OpenAI-compatible API can use the same model IDs at different rates."""
+    from httpx import URL
+
+    params = getattr(model, "client_params", None) or {}
+    endpoint = params.get("base_url") or getattr(model, "base_url", None)
+    # Read configured clients without constructing an embedder's lazy client.
+    fields = getattr(model, "__dict__", {})
+    urls = [getattr(fields.get(name), "base_url", None) for name in ("client", "openai_client", "async_client")]
+    urls = [url for url in urls if isinstance(url, (str, URL))]
+    if endpoint or not urls:
+        urls.append(endpoint or getenv("OPENAI_BASE_URL"))
+    return any(url and str(url).rstrip("/") != "https://api.openai.com/v1" for url in urls)
+
+
 def _uses_vertex(model: Any) -> bool:
     params = getattr(model, "client_params", None) or {}
     client = (
@@ -228,6 +243,7 @@ def _price_model_usage(model: Any, usage: "MessageMetrics", service_tier: Option
             tier = body.get("service_tier", params.get("service_tier", getattr(model, "service_tier", None)))
         if (
             (provider == "Google" and _uses_vertex(model))
+            or (_provider_key(provider) == "openai" and _uses_custom_openai_endpoint(model))
             or params.get("background", getattr(model, "background", False))
             or params.get("inference_geo") == "us"
             or params.get("speed") == "fast"

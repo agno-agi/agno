@@ -84,9 +84,9 @@ def get_moonshot_reasoning(
 
     # Accumulate reasoning agent metrics into the parent run_metrics
     if run_metrics is not None:
-        from agno.metrics import accumulate_eval_metrics
+        from agno.metrics import _accumulate_reasoning_metrics
 
-        accumulate_eval_metrics(reasoning_agent_response.metrics, run_metrics, prefix="reasoning")
+        _accumulate_reasoning_metrics(reasoning_agent_response, run_metrics)
 
     # Kimi returns its chain of thought in the OpenAI-compatible reasoning_content field.
     reasoning_content: str = ""
@@ -119,9 +119,9 @@ async def aget_moonshot_reasoning(
 
     # Accumulate reasoning agent metrics into the parent run_metrics
     if run_metrics is not None:
-        from agno.metrics import accumulate_eval_metrics
+        from agno.metrics import _accumulate_reasoning_metrics
 
-        accumulate_eval_metrics(reasoning_agent_response.metrics, run_metrics, prefix="reasoning")
+        _accumulate_reasoning_metrics(reasoning_agent_response, run_metrics)
 
     reasoning_content: str = ""
     if reasoning_agent_response.messages is not None:
@@ -148,7 +148,7 @@ def get_moonshot_reasoning_stream(
         - During streaming: (reasoning_content_delta, None)
         - At the end: (None, final_message)
     """
-    from agno.metrics import accumulate_eval_metrics
+    from agno.metrics import _accumulate_reasoning_metrics
     from agno.run.agent import RunEvent
 
     # Update system message role to "system"
@@ -167,7 +167,7 @@ def get_moonshot_reasoning_stream(
                         reasoning_content += event.reasoning_content
                         yield (event.reasoning_content, None)
                 elif event.event == RunEvent.run_completed:
-                    accumulate_eval_metrics(getattr(event, "metrics", None), run_metrics, prefix="reasoning")
+                    _accumulate_reasoning_metrics(event, run_metrics)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return
@@ -195,7 +195,7 @@ async def aget_moonshot_reasoning_stream(
         - During streaming: (reasoning_content_delta, None)
         - At the end: (None, final_message)
     """
-    from agno.metrics import accumulate_eval_metrics
+    from agno.metrics import _accumulate_reasoning_metrics
     from agno.run.agent import RunEvent
 
     # Update system message role to "system"
@@ -214,7 +214,7 @@ async def aget_moonshot_reasoning_stream(
                         reasoning_content += event.reasoning_content
                         yield (event.reasoning_content, None)
                 elif event.event == RunEvent.run_completed:
-                    accumulate_eval_metrics(getattr(event, "metrics", None), run_metrics, prefix="reasoning")
+                    _accumulate_reasoning_metrics(event, run_metrics)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return

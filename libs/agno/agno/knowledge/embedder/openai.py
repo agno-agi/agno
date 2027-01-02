@@ -111,7 +111,7 @@ class OpenAIEmbedder(Embedder):
     def get_embedding(self, text: str) -> List[float]:
         try:
             response: CreateEmbeddingResponse = self.response(text=text)
-            _openai_usage(response, self.id, self._pricing_provider)
+            _openai_usage(response, self.id, self._pricing_provider, self)
             entry = first_embedding(response.data, "OpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -121,7 +121,7 @@ class OpenAIEmbedder(Embedder):
         try:
             response: CreateEmbeddingResponse = self.response(text=text)
 
-            usage = _openai_usage(response, self.id, self._pricing_provider)
+            usage = _openai_usage(response, self.id, self._pricing_provider, self)
             entry = first_embedding(response.data, "OpenAI")
             embedding = entry.embedding if entry else []
             return embedding, usage
@@ -144,7 +144,7 @@ class OpenAIEmbedder(Embedder):
 
         try:
             response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
-            _openai_usage(response, self.id, self._pricing_provider)
+            _openai_usage(response, self.id, self._pricing_provider, self)
             entry = first_embedding(response.data, "OpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -166,7 +166,7 @@ class OpenAIEmbedder(Embedder):
 
         try:
             response = await _acreate_embedding(self, req)
-            usage = _openai_usage(response, self.id, self._pricing_provider)
+            usage = _openai_usage(response, self.id, self._pricing_provider, self)
             entry = first_embedding(response.data, "OpenAI")
             embedding = entry.embedding if entry else []
             return embedding, usage
@@ -202,7 +202,7 @@ async def _aembed_batches(
         try:
             response = await _acreate_embedding(embedder, params)
             vectors = pad_batch_embeddings([item.embedding for item in response.data], batch, provider)
-            usage = _openai_usage(response, embedder.id, provider)
+            usage = _openai_usage(response, embedder.id, provider, embedder)
             # The provider reports one batch total. Keep one slot per text without multiplying it.
             usages = [usage] + [None] * (len(vectors) - 1)
         except Exception as exc:

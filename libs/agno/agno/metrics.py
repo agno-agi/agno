@@ -109,7 +109,7 @@ class ModelMetrics(BaseMetrics):
     priced_calls: int = 0
     unpriced_calls: int = 0
 
-    tool_run_ids: Optional[List[str]] = None
+    child_run_ids: Optional[List[str]] = None
 
     def accumulate(self, other: "ModelMetrics") -> None:
         """Add token counts and cost from another ModelMetrics into this one."""
@@ -441,7 +441,7 @@ class RunMetrics(BaseMetrics):
                         if model_type not in lookup:
                             lookup[model_type] = {}
                         for mm in model_metrics_list:
-                            key = (mm.provider, mm.id, tuple(mm.tool_run_ids or ()))
+                            key = (mm.provider, mm.id, tuple(mm.child_run_ids or ()))
                             if key in lookup[model_type]:
                                 lookup[model_type][key].accumulate(mm)
                             else:
@@ -646,7 +646,7 @@ class SessionMetrics(BaseMetrics):
                     if not found:
                         # Create a copy so we don't alias the run-level entry
                         entry = ModelMetrics.from_dict(model_metrics.to_dict())
-                        entry.tool_run_ids = None
+                        entry.child_run_ids = None
                         existing_list.append(entry)
 
     def __add__(self, other: "SessionMetrics") -> "SessionMetrics":
@@ -793,7 +793,7 @@ def _accumulate_usage(
         metrics.details[_model_type_key] = [model_metrics]
     else:
         for entry in entries:
-            if entry.id == model_id and entry.provider == model_provider and not entry.tool_run_ids:
+            if entry.id == model_id and entry.provider == model_provider and not entry.child_run_ids:
                 entry.accumulate(model_metrics)
                 break
         else:
@@ -830,12 +830,22 @@ def accumulate_tool_loop_metrics(
             accumulate_model_metrics(ModelResponse(response_usage=message.metrics), model, model_type, run_metrics)
 
 
+def _accumulate_reasoning_metrics(response: Any, run_metrics: Optional[RunMetrics]) -> None:
+    """Both completed events and run outputs identify the reasoning agent's stored run."""
+    accumulate_eval_metrics(
+        getattr(response, "metrics", None),
+        run_metrics,
+        prefix="reasoning",
+        child_run_id=getattr(response, "run_id", None),
+    )
+
+
 def accumulate_eval_metrics(
     eval_metrics: Optional[RunMetrics] = None,
     run_metrics: Optional[RunMetrics] = None,
     prefix: str = "eval",
     *,
-    tool_run_id: Optional[str] = None,
+    child_run_id: Optional[str] = None,
 ) -> None:
     """Accumulate child agent/eval metrics into run_metrics.
 
@@ -863,16 +873,16 @@ def accumulate_eval_metrics(
 
             # Find-and-add by (provider, id) into the prefixed list
             for mm in model_metrics_list:
-                owners = [tool_run_id, *(mm.tool_run_ids or [])] if tool_run_id else mm.tool_run_ids
+                owners = [child_run_id, *(mm.child_run_ids or [])] if child_run_id else mm.child_run_ids
                 found = False
                 for existing in run_metrics.details[prefixed_key]:
-                    if existing.provider == mm.provider and existing.id == mm.id and existing.tool_run_ids == owners:
+                    if existing.provider == mm.provider and existing.id == mm.id and existing.child_run_ids == owners:
                         existing.accumulate(mm)
                         found = True
                         break
                 if not found:
                     entry = ModelMetrics.from_dict(mm.to_dict())
-                    entry.tool_run_ids = owners
+                    entry.child_run_ids = owners
                     run_metrics.details[prefixed_key].append(entry)
 
     run_metrics._merge_cost(eval_metrics)
