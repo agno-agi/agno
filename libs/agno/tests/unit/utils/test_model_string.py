@@ -9,6 +9,7 @@ from agno.agent import Agent
 from agno.knowledge.chunking.agentic import AgenticChunking
 from agno.memory.manager import MemoryManager
 from agno.models.anthropic import Claude
+from agno.models.atlara import Atlara
 from agno.models.cloudflare import Cloudflare
 from agno.models.google import Gemini
 from agno.models.groq import Groq
@@ -80,6 +81,17 @@ def test_get_model_parses_n1n_string():
     model = get_model("n1n:gpt-4o")
     assert isinstance(model, N1N)
     assert model.id == "gpt-4o"
+
+
+def test_get_model_parses_atlara_string():
+    """Test get_model() parses Atlara model strings, including ids with a slash."""
+    model = get_model("atlara:DeepSeek-V4.1-Flash")
+    assert isinstance(model, Atlara)
+    assert model.id == "DeepSeek-V4.1-Flash"
+
+    model = get_model("atlara:deepseek/deepseek-v4-pro")
+    assert isinstance(model, Atlara)
+    assert model.id == "deepseek/deepseek-v4-pro"
 
 
 def test_get_model_parses_tokenlab_string():
