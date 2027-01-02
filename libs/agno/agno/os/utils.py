@@ -1158,30 +1158,29 @@ def get_knowledge_instance(
     Raises:
         HTTPException: If no matching instance is found or parameters are invalid
     """
-    # If only one instance and no specific identifier requested, return it (backwards compatible)
-    if len(knowledge_instances) == 1 and not knowledge_id and not db_id:
-        return next(iter(knowledge_instances))
-
-    if knowledge_id:
-        collection = _knowledge_by_id(knowledge_instances).get(knowledge_id)
+    # Validate the full inventory before narrowing by database. A rename can
+    # otherwise leave an ambiguous collection ID reachable via the legacy selector.
+    by_id = _knowledge_by_id(knowledge_instances)
+    if knowledge_id is not None:
+        collection = by_id.get(knowledge_id)
         if collection is not None:
             return collection
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_id}' not found")
 
-    # If db_id provided, find by database ID (backward compatible)
-    if db_id:
-        matches = [k for k in knowledge_instances if k.contents_db and k.contents_db.id == db_id]
+    if db_id is not None:
+        matches = {key: kb for key, kb in by_id.items() if kb.contents_db and kb.contents_db.id == db_id}
         if not matches:
             raise HTTPException(status_code=404, detail=f"Knowledge instance with db_id '{db_id}' not found")
         if len(matches) == 1:
-            return matches[0]
-        # Multiple matches - recommend using knowledge_id
-        knowledge_ids = list(_knowledge_by_id(matches))
+            return next(iter(matches.values()))
         raise HTTPException(
             status_code=400,
             detail=f"Multiple knowledge instances found for db_id '{db_id}'. "
-            f"Please specify knowledge_id parameter. Available IDs: {knowledge_ids}",
+            f"Please specify knowledge_id parameter. Available IDs: {list(matches)}",
         )
+
+    if len(knowledge_instances) == 1:
+        return knowledge_instances[0]
 
     # No identifiers provided. With nothing registered there is nothing to disambiguate, so the
     # message below would assert a condition its own empty list disproves. A caller that named
@@ -1196,12 +1195,10 @@ def get_knowledge_instance(
             ),
         )
 
-    # List available IDs
-    knowledge_ids = list(_knowledge_by_id(knowledge_instances))
     raise HTTPException(
         status_code=400,
         detail=f"db_id or knowledge_id query parameter is required when using multiple knowledge bases. "
-        f"Available IDs: {knowledge_ids}",
+        f"Available IDs: {list(by_id)}",
     )
 
 

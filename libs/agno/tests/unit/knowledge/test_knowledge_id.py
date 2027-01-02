@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, replace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -168,6 +168,28 @@ def test_live_catalog_collision_cannot_redirect_a_refresh(db):
     with pytest.raises(HTTPException) as exc:
         get_knowledge_instance(os.knowledge_instances, knowledge_id=docs.id)
     assert exc.value.status_code == 409
+
+
+def test_legacy_database_selector_rechecks_ids_across_databases(db):
+    first = Knowledge(name="Agno Docs", db=db)
+    other = Knowledge(name="Manual", db=PostgresDb(id="other", db_engine=db.db_engine))
+    entries = [first, other]
+    assert get_knowledge_instance(entries, db_id="other") is other
+    other.name = "AGNO_Docs"
+    with pytest.raises(HTTPException) as exc:
+        get_knowledge_instance(entries, db_id="other")
+    assert exc.value.status_code == 409
+
+
+def test_empty_id_never_selects_the_default_collection(db):
+    from fastapi.testclient import TestClient
+
+    kb = Knowledge(name="Manual", db=db)
+    kb.aremove_all_content = AsyncMock()
+    client = TestClient(AgentOS(knowledge=[kb], telemetry=False).get_app())
+    for params in ({"knowledge_id": ""}, {"knowledge_id": "", "db_id": db.id}, {"db_id": ""}):
+        assert client.delete("/knowledge/content", params=params).status_code == 404
+    kb.aremove_all_content.assert_not_awaited()
 
 
 def test_distinct_ids_cannot_share_catalog_identity(db):
