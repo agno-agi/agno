@@ -10,6 +10,16 @@
 
 ---
 
+### manager_evals.py with GPT-6 Terra
+
+**Status** PASS
+
+**Description** Ran the offline example alone and with the history, copy and version changes. Used live synthetic readers and a maintainer in the integrated PostgreSQL walkthrough. Repeated blind discovery in the SQLite chat demo.
+
+**Result** A single private approval led to one Backlog Task and a saved three-case suite. The agent reported it saved immediately. After restart, the original and unchanged Studio v1 passed 2/3. A new draft v2 passed 3/3. Four new paraphrases scored 2/4 on v1 and 4/4 on v2. A mistyped component ID was denied and the agent recovered unaided. Both drafts stayed unpublished. These checks measure tool selection only.
+
+---
+
 ### manager_evals.py
 
 **Status:** PASS

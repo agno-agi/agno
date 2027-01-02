@@ -119,6 +119,7 @@ def test_save_update_discover_and_scope(server):
     ctx = actor()
     saved = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))
     assert saved["ok"], saved
+    assert saved["status"] == "saved" and saved["publication_required"] is False
     sid = saved["suite_id"]
     assert json.loads(tools.get_evals(_agno_run_context=ctx))["suites"][0]["id"] == sid
     assert not json.loads(tools.get_evals(suite_id=sid, _agno_run_context=actor("bob")))["ok"]
@@ -399,13 +400,33 @@ def test_chat_demo_reuses_event_loop_and_handles_run_errors(tmp_path, monkeypatc
             return ModelResponse(role="assistant", content="Reader response")
 
     monkeypatch.delenv("DEMO_PG", raising=False)
-    monkeypatch.setattr("agno.models.openai.OpenAIResponses", lambda id: Reader(id=id, provider="offline"))
+
+    def offline(id, store):
+        assert id == "gpt-6.1-terra" and store is False
+        return Reader(id=id, provider="offline")
+
+    monkeypatch.setattr("agno.models.openai.OpenAIResponses", offline)
     commands = iter(["/restart", "/quit"])
     monkeypatch.setattr("builtins.input", lambda _: next(commands))
     demo["main"](tmp_path, live=True)
     assert len(loops) == 2 and loops[0] is loops[1]
     with pytest.raises(RuntimeError, match="Event loop is closed"):
         demo["checked"](Response(200, json={"status": "ERROR", "content": "Event loop is closed"}))
+
+
+def test_history_demo_uses_one_private_decision(monkeypatch, capsys):
+    import runpy
+    from pathlib import Path
+
+    demo = runpy.run_path(str(Path(__file__).resolve().parents[5] / "cookbook/05_agent_os/29_manager/manager_evals.py"))
+    preview = {"coverage": {}, "findings": [{"problem": "first"}, {"problem": "second"}]}
+    choices = iter(["", "all", "3", "2 2"])
+    monkeypatch.setattr("builtins.input", lambda _: next(choices))
+    assert demo["review_selection"](preview, True) == []
+    assert demo["review_selection"](preview, True) == [0, 1]
+    assert demo["review_selection"](preview, True) == [1]
+    assert demo["review_selection"]({"findings": []}, True) == []
+    assert "second" in capsys.readouterr().out
 
 
 def test_default_evals_honor_target_pre_hooks(server):
