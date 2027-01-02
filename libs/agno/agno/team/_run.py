@@ -82,6 +82,7 @@ from agno.run.cancel import (
 )
 from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
 from agno.run.messages import RunMessages
+from agno.run.origin import _origin
 from agno.run.status_persist import apersist_run_transition
 from agno.run.team import (
     RunCancelledEvent as TeamRunCancelledEvent,
@@ -2107,6 +2108,7 @@ def run_dispatch(
 
         # Create a new run_response for this attempt
         run_response = TeamRunOutput(
+            origin=_origin("team", team.id),
             run_id=run_id,
             parent_run_id=kwargs.pop("_parent_run_id", None),
             session_id=session_id,
@@ -4344,6 +4346,7 @@ def arun_dispatch(  # type: ignore
 
     # Create a new run_response for this attempt
     run_response = TeamRunOutput(
+        origin=_origin("team", team.id),
         run_id=run_id,
         parent_run_id=kwargs.pop("_parent_run_id", None),
         user_id=user_id,
@@ -7162,6 +7165,7 @@ def _prepare_member_hitl_continuation(
                 msg.content = continuation_message
 
     # Reset run state for continuation
+    run_response.origin = "private"
     run_response.status = RunStatus.running
     run_response.content = None
 
@@ -7942,6 +7946,7 @@ def continue_run_dispatch(
     # snapshot.
     if _did_snapshot_dispatch:
         # Reset run state for a fresh model loop on the forked run.
+        run_response.origin = "private"
         run_response.status = RunStatus.running
         run_response.content = None
 
@@ -8225,6 +8230,7 @@ def continue_run_dispatch(
         checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
         # Reset run state for continuation
+        run_response.origin = "private"
         run_response.status = RunStatus.running
         # Reset content before re-running the model; _update_run_response appends
         # to existing content, so stale content from the paused run must be cleared.
@@ -8465,6 +8471,7 @@ def _continue_run_dispatch_stream_with_member_events(
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
         checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
+        run_response.origin = "private"
         run_response.status = RunStatus.running
         run_response.content = None
 
@@ -10119,6 +10126,7 @@ async def _acontinue_run(
                             team, run_response=run_response, session=team_session, run_context=run_context
                         )
 
+                    run_response.origin = "private"
                     run_response.status = RunStatus.running
                     run_response.content = None
 
@@ -10645,6 +10653,7 @@ async def _acontinue_run_stream(
                         context_resolution=context_resolution,
                     )
 
+                    run_response.origin = "private"
                     run_response.status = RunStatus.running
                     run_response.content = None
 

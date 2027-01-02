@@ -454,33 +454,58 @@ Drain queued or paused manager runs before upgrading. Mixed pre-3.2 and 3.2 serv
   and Task runs now have no limit either, and a low value stops them early. Set a number
   to keep a limit on those runs.
 
-## Review historical runs privately
+## Review historical runs in Super Agent chat
 
-Run `python cookbook/05_agent_os/29_manager/manager_history.py` for a local
-review of two synthetic support conversations. A scripted model calls
-`analyze_runs`, `search_runs` and `read_run` through Super Agent's API. The
-example uses SQLite and makes no provider calls.
+Run `python cookbook/05_agent_os/29_manager/manager_history.py --interactive` to
+review two synthetic public Docs Agent conversations, approve or discard one
+batch, and resume the same streaming chat. Without `--interactive` the example
+scripts an approval against known fixture content. It uses SQLite and an
+offline model.
 
-Opt in with `OSManager(history_review=True)` only when each registered
-component's run store belongs exclusively to this deployment. Run rows do
-not identify their deployment. The manager model receives private evidence.
-Choose a model and logging configuration approved for this data, without
-hosted tools or request overrides.
+History review is off by default. Set `OSManager(review_history="public")`
+to review only sessions whose top-level turns were all admitted through the
+public surface. AgentOS records admission on new runs, independently of reader
+identity and metadata. Private API traffic, service accounts, mixed sessions
+and old runs without a recorded origin are excluded. Marking an agent public
+today does not reclassify earlier traffic. Set `review_history=True` only if
+private and older runs should also be eligible.
 
-Send `message`, `history_review=true` and `stream=false` as form fields to
-`POST /teams/superagent/runs`. Use a signed-in administrator or a maintainer
-with `teams:superagent:run`, `agents:support:read` and
-`agents:support:read_history`. Substitute the component ID and use `teams` or
-`workflows` for those component types. Ordinary manager chats have no review tools.
+Use deployment-exclusive PostgreSQL or SQLite run tables (sync or async).
+Run rows lack deployment IDs. Only registered agents, teams and workflows
+with separate run rows are supported. Choose a model provider trusted for
+private evidence, without hosted tools or request overrides. Disable external
+request logging and body capture on the private routes.
 
-The review reads top-level turns for registered agents, teams and workflows
-from PostgreSQL or SQLite run tables, including their async adapters.
-It excludes Studio-only components and legacy session blobs. The default is
-seven days in UTC. A single query covers at most 90 days. Missing original
-text, clipped previews and partial store coverage limit what can be concluded.
+A signed-in maintainer needs `teams:superagent:run`, `agents:docs-agent:read`
+and `agents:docs-agent:read-history`, or administrator access. Use the matching
+component ID and `teams` or `workflows` for other components. Public clients, MCP,
+schedules, service accounts and background submissions cannot invoke review.
 
-The response contains only `content` and stays private to this request.
-There is no chat history, streaming, background execution, delegation,
-external search or Task creation during a review. Verify recommendations
-against published sources separately and share only approved, generalized
-findings.
+Send a normal message to `POST /teams/superagent/runs` with streaming enabled.
+For example, ask “Review last week's Docs Agent conversations and propose a
+Task for the biggest documentation gap.”
+
+- Status and recorded failure reports return session counts in bands of five
+  over the last seven complete UTC days. Smaller groups are suppressed.
+  A missing group does not mean zero. These reports contain no historical text.
+- For open-ended questions, an isolated reviewer uses `analyze_runs`,
+  `search_runs` and `read_run` with a seven-day default and a 90-day maximum.
+  Review coverage, sampling and uncertainty before sharing conclusions.
+- On a `TeamRunPaused` event with `pause_source="review_history"`, fetch the
+  relative URL in the tool's `url_requests` with the same credentials. Render
+  the preview as untrusted plain text outside the transcript. Show all findings
+  together and let the maintainer select, edit or discard them.
+- POST JSON to that URL once. `{"include":[0,2]}` releases the first and third
+  findings. `{"include":[0],"edits":{"0":{"problem":"Check the session guide","basis":"inferred"}}}`
+  replaces the first finding. `{"include":[]}` discards everything. Set
+  `confirmed` on the paused tool and resume through the ordinary run continuation
+  endpoint. The cookbook shows both requests behind a single decision.
+- Pending previews expire in ten minutes and live only in the serving process.
+  Route preview, decision and continuation to the same worker. A restart or
+  expired preview requires another review. Authorization is checked again
+  before release. Only approve text safe for chat, storage and downstream tools.
+  Knowledge, Tasks and saved evals retain their own permissions.
+
+For detailed private inspection, send `review_history=true`, `stream=false`
+and a message to the same run endpoint without a session or files. The
+response stays separate from chat and has no delegation or write tools.

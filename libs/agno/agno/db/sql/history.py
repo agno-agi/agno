@@ -25,6 +25,8 @@ class HistoryQuery:
     after: int = 0
     include_tools: bool = False
     include_steps: bool = False
+    public_only: bool = False
+    enforce_window: bool = False
 
 
 def query_history(
@@ -67,6 +69,27 @@ def query_history(
         field("forked_from_session_id").is_(None),
         ~r.run_id.endswith(".sandbox"),
     ]
+    if request.public_only:
+        # Check the whole session, even outside the requested window. A public answer
+        # may have been conditioned on earlier private or unclassified turns.
+        other = runs.alias("other_turn")
+        origin = (
+            func.jsonb_extract_path_text(other.c.run_data, "origin", type_=Text)
+            if postgres
+            else func.json_extract(other.c.run_data, "$.origin")
+        )
+        mixed = (
+            select(1)
+            .select_from(other)
+            .where(
+                other.c.session_id == r.session_id,
+                other.c.parent_run_id.is_(None),
+                func.coalesce(origin, "unknown") != "public",
+            )
+            .correlate(runs)
+            .exists()
+        )
+        predicates.extend([field("origin") == "public", ~mixed])
     component_id = case((r.run_type == "agent", r.agent_id), (r.run_type == "team", r.team_id), else_=r.workflow_id)
     # Never reconstruct the input from model messages: they may contain injected
     # knowledge, system prompts, tool outputs or previous turns. Only scalar
@@ -83,7 +106,7 @@ def query_history(
 
     cause = field("error_cause")
     safe_cause = case((cause.in_([item.value for item in RunErrorCause]), cause))
-    if request.run_id is None:
+    if request.run_id is None or request.enforce_window:
         predicates.extend([r.created_at >= request.start, r.created_at < request.end])
         if request.status:
             predicates.append(r.status == request.status)

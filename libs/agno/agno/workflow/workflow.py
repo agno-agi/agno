@@ -25,6 +25,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from agno.run.origin import _origin
+
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
@@ -5039,6 +5041,7 @@ class Workflow:
 
         # Create workflow run response with PENDING status
         workflow_run_response = WorkflowRunOutput(
+            origin=_origin("workflow", self.id),
             run_id=run_id,
             input=input,
             session_id=session_id,
@@ -5250,6 +5253,7 @@ class Workflow:
 
         # Create workflow run response with PENDING status
         workflow_run_response = WorkflowRunOutput(
+            origin=_origin("workflow", self.id),
             run_id=run_id,
             input=input,
             session_id=session_id,
@@ -5896,6 +5900,7 @@ class Workflow:
         # workflow-agent case, so there is no placeholder to merge with).
         run_id = run_context.run_id or str(uuid4())
         direct_reply_run_response = WorkflowRunOutput(
+            origin=_origin("workflow", self.id),
             run_id=run_id,
             input=execution_input.input,
             session_id=session.session_id,
@@ -6087,6 +6092,7 @@ class Workflow:
             # same id, or pollers wait on RUNNING forever.
             run_id = run_context.run_id or str(uuid4())
             workflow_run_response = WorkflowRunOutput(
+                origin=_origin("workflow", self.id),
                 run_id=run_id,
                 input=execution_input.input,
                 session_id=session.session_id,
@@ -6302,6 +6308,7 @@ class Workflow:
         # workflow-agent case, so there is no placeholder to merge with).
         run_id = run_context.run_id or str(uuid4())
         direct_reply_run_response = WorkflowRunOutput(
+            origin=_origin("workflow", self.id),
             run_id=run_id,
             input=execution_input.input,
             session_id=session.session_id,
@@ -6503,6 +6510,7 @@ class Workflow:
             # same id, or pollers wait on RUNNING forever.
             run_id = run_context.run_id or str(uuid4())
             workflow_run_response = WorkflowRunOutput(
+                origin=_origin("workflow", self.id),
                 run_id=run_id,
                 input=execution_input.input,
                 session_id=session.session_id,
@@ -6741,6 +6749,7 @@ class Workflow:
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
+        run_response.origin = "private"
 
         # A workflow given only a name gets its id on its first run, so a new instance has none yet.
         # It takes the paused run's: the agents and teams it continues are marked with it.
@@ -8810,6 +8819,7 @@ class Workflow:
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
+        run_response.origin = "private"
 
         # A workflow given only a name gets its id on its first run, so a new instance has none yet.
         # It takes the paused run's: the agents and teams it continues are marked with it.
@@ -10854,6 +10864,7 @@ class Workflow:
 
         # Create workflow run response for regular workflow execution
         workflow_run_response = WorkflowRunOutput(
+            origin=_origin("workflow", self.id),
             run_id=run_id,
             input=input,
             session_id=session_id,
@@ -11133,6 +11144,7 @@ class Workflow:
 
         # Create workflow run response for regular workflow execution
         workflow_run_response = WorkflowRunOutput(
+            origin=_origin("workflow", self.id),
             run_id=run_id,
             input=input,
             session_id=session_id,

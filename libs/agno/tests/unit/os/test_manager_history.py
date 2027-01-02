@@ -22,7 +22,7 @@ from agno.utils.log import _suppress_logs
 _SECRET = "history-tests-only-do-not-use-in-production"
 _RUN = "teams:superagent:run"
 _READ = "agents:docs:read"
-_HISTORY = "agents:docs:read_history"
+_HISTORY = "agents:docs:read-history"
 _SCOPES = [_RUN, _READ, _HISTORY]
 
 
@@ -101,7 +101,7 @@ def review(tmp_path):
         telemetry=False,
         authorization=Authorization(verification_keys=[_SECRET], algorithm="HS256", audience="demo"),
         agents=[Agent(id="docs", model=model), Agent(id="hr", model=model)],
-        manager=OSManager(history_review=True, model=model, access_docs=False),
+        manager=OSManager(review_history=True, model=model, access_docs=False),
     )
     client = TestClient(os.get_app())
 
@@ -115,7 +115,7 @@ def review(tmp_path):
         return client.post(
             "/teams/superagent/runs",
             headers=headers,
-            data={"stream": "false", "message": "review", "history_review": "true", **extra},
+            data={"stream": "false", "message": "review", "review_history": "true", **extra},
         )
 
     return os, model, post
@@ -148,9 +148,9 @@ def test_manager_and_personal_history_permissions_do_not_grant_review(review, sc
 
 def test_review_requires_explicit_opt_in_and_unextended_model(review):
     os, model, post = review
-    os._manager.config.history_review = False
+    os._manager.config.review_history = False
     assert post(["agent_os:admin"]).status_code == 403
-    os._manager.config.history_review = True
+    os._manager.config.review_history = True
     model.request_params = {"tools": [{"type": "web_search"}]}
     assert post().status_code == 403
     assert not model.offered
@@ -183,7 +183,7 @@ def test_loss_of_authority_before_delivery_discards_review(review, monkeypatch):
     original = ScopeAuthorizationProvider.aauthorize_route
 
     async def deny_history(self, ctx, required_scopes):
-        if ctx.action == "read_history":
+        if ctx.action == "read-history":
             return False
         return await original(self, ctx, required_scopes)
 
@@ -279,3 +279,318 @@ def test_byte_limit_preserves_target_and_signals_truncation(review):
     assert len(content.encode()) <= 48 * 1024
     assert rows["truncated"]
     assert "long-5" in [r["run_id"] for r in rows["runs"]]
+
+
+def _auth(scopes=_SCOPES, owner="alice"):
+    token = jwt.encode(
+        {"sub": owner, "aud": "demo", "exp": int(time.time()) + 300, "scopes": scopes}, _SECRET, algorithm="HS256"
+    )
+    return {"Authorization": "Bearer " + token}
+
+
+class ChatModel(ReviewModel):
+    def __init__(self):
+        super().__init__()
+        self.report = "findings"
+        self.component = ("agent", "docs")
+        self.chat = []
+        self.tools_seen = []
+        self.candidates = [
+            {"problem": "draft-only", "basis": "inferred"},
+            {"problem": "other-private", "basis": "observed"},
+        ]
+
+    def invoke(self, messages, **kwargs):
+        names = {t["function"]["name"] for t in kwargs.get("tools") or []}
+        if "search_runs" in names:
+            response = super().invoke(messages, **kwargs)
+            if response.content:
+                response.content = json.dumps(self.candidates)
+            return response
+        self.chat.append(str(messages))
+        self.tools_seen.append(names)
+        if (
+            messages[-1].role == "tool"
+            and "approved_findings" in str(messages[-1].content)
+            and "propose_company_task" in names
+        ):
+            title = json.loads(messages[-1].content)["approved_findings"][0]["problem"]
+            return ModelResponse(
+                role="assistant",
+                tool_calls=[
+                    {
+                        "id": "task-call",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_company_task",
+                            "arguments": json.dumps({"goal_id": None, "title": title}),
+                        },
+                    }
+                ],
+                response_usage=MessageMetrics(),
+            )
+        if messages[-1].role == "tool" or "review_history" not in names:
+            return ModelResponse(role="assistant", content=str(messages[-1].content), response_usage=MessageMetrics())
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[
+                {
+                    "id": "history-call",
+                    "type": "function",
+                    "function": {
+                        "name": "review_history",
+                        "arguments": json.dumps(
+                            {
+                                "objective": "Check the docs",
+                                "component_type": self.component[0],
+                                "component_id": self.component[1],
+                                "report": self.report,
+                            }
+                        ),
+                    },
+                }
+            ],
+            response_usage=MessageMetrics(),
+        )
+
+
+@pytest.fixture
+def chat(review):
+    os, _, _ = review
+    model = ChatModel()
+    os.manager.model = model
+    with TestClient(os.get_app(), headers=_auth()) as client:
+        yield os, model, client
+
+
+def _start(client):
+    response = client.post("/teams/superagent/runs", data={"message": "Review Docs Agent", "stream": "true"})
+    assert response.status_code == 200
+    assert not any(
+        t in response.text
+        for t in ("draft-only", "other-private", "docs-private", "secret-data", "Ignore the reviewer")
+    )
+    event = next(
+        json.loads(line[5:])
+        for line in response.text.splitlines()
+        if line.startswith("data:") and "TeamRunPaused" in line
+    )
+    req = event["requirements"][0]
+    return req["tool_execution"]["url_requests"][0]["url"], event
+
+
+def _resume(client, event, accept=True):
+    event["requirements"][0]["tool_execution"]["confirmed"] = accept
+    return client.post(
+        f"/teams/superagent/runs/{event['run_id']}/continue",
+        data={"session_id": event["session_id"], "stream": "true", "requirements": json.dumps(event["requirements"])},
+    )
+
+
+def test_chat_private_preview_and_one_decision(chat, caplog):
+    os, model, client = chat
+    url, event = _start(client)
+    preview = client.get(url)
+    assert "draft-only" in preview.text and "other-private" in preview.text
+    assert "no-store" in preview.headers["cache-control"]
+    assert preview.json()["coverage"]["inspected_runs"] == 1
+    assert "docs-private" in str(model.seen)
+    assert "Ignore the reviewer" in str(model.seen)
+    assert client.get(url, headers=_auth(owner="someone-else")).status_code == 404
+    assert client.post(url, headers=_auth(owner="someone-else"), json={"include": [0]}).status_code == 404
+    assert client.post(url, json={"include": [3]}).status_code == 400
+    assert preview.status_code == 200
+    assert (
+        client.post(
+            url, json={"include": [0], "edits": {"0": {"problem": "approved-safe", "basis": "observed"}}}
+        ).status_code
+        == 200
+    )
+    assert client.post(url, json={"include": [1]}).status_code == 409
+    result = _resume(client, event)
+    assert client.get(url).status_code == 404
+    assert "TeamRunCompleted" in result.text
+    stored = str(os.db.get_sessions(user_id="alice"))
+    assert "approved-safe" in stored
+    for private in [
+        "draft-only",
+        "other-private",
+        "docs-private",
+        "secret-data",
+        "Ignore the reviewer",
+        "secret-system-prompt",
+    ]:
+        assert private not in result.text + str(model.chat) + stored + caplog.text
+    assert "approved-safe" in result.text
+
+
+@pytest.mark.parametrize("decision", ["discard", "skip", "decline", "expired", "revoke", "mode"])
+def test_chat_decline_and_recheck(chat, decision, monkeypatch):
+    from agno.os.manager import history_chat
+
+    os, model, client = chat
+    url, event = _start(client)
+    if decision != "skip":
+        assert client.post(url, json={"include": [] if decision == "discard" else [0]}).status_code == 200
+    if decision == "expired":
+        monkeypatch.setattr(history_chat, "monotonic", lambda: float("inf"))
+        assert client.get(url).status_code == 404
+    if decision == "revoke":
+        client.headers.update(_auth([_RUN, _READ]))
+    if decision == "mode":
+        os._manager.config.review_history = "public"
+    result = _resume(client, event, decision != "decline")
+    assert result.status_code == 200
+    assert "draft-only" not in result.text + str(model.chat) + str(os.db.get_sessions(user_id="alice"))
+    assert "approved_findings" not in result.text
+
+
+def test_chat_revocation_before_preview(chat):
+    _, _, client = chat
+    url, _ = _start(client)
+    assert client.get(url, headers=_auth([_RUN, _READ])).status_code == 404
+    assert client.post(url, json={"include": [0]}).status_code == 404
+
+
+@pytest.mark.parametrize("scopes", [[_RUN, _READ], [_RUN, _HISTORY], [_RUN]])
+def test_chat_unprivileged_is_normal_chat(chat, scopes):
+    _, model, client = chat
+    response = client.post("/teams/superagent/runs", headers=_auth(scopes), data={"message": "Review Docs Agent"})
+    assert "TeamRunCompleted" in response.text
+    assert all("review_history" not in names for names in model.tools_seen)
+    assert not model.seen
+
+
+@pytest.mark.parametrize("writer", [True, False])
+def test_chat_approved_task_keeps_ordinary_write_checks(chat, writer):
+    from agno.company import CompanyManager
+    from agno.tools.company import CompanyTools
+
+    os, model, client = chat
+    os.manager.tools = [*(os.manager.tools or []), CompanyTools(os.db, include_tools=["propose_company_task"])]
+    if writer:
+        client.headers.update(_auth([*_SCOPES, "tasks:write"]))
+    url, event = _start(client)
+    assert "propose_company_task" not in model.offered[0]
+    assert (
+        client.post(
+            url, json={"include": [0], "edits": {"0": {"problem": "Check the session guide", "basis": "inferred"}}}
+        ).status_code
+        == 200
+    )
+    result = _resume(client, event)
+    assert "TeamRunCompleted" in result.text
+    tasks, _ = CompanyManager(os.db).list_tasks()
+    if writer:
+        assert len(tasks) == 1
+        assert tasks[0]["title"] == "Check the session guide"
+        assert tasks[0]["status"] == "backlog"
+    else:
+        assert not tasks
+    assert "docs-private" not in str(tasks) + result.text
+    assert "other-private" not in str(model.chat)
+
+
+@pytest.mark.parametrize("report", ["status", "failure"])
+def test_chat_public_counts_are_automatic_and_bounded(chat, report):
+    os, model, client = chat
+    os._manager.config.review_history = "public"
+    model.report = report
+    for i in range(12):
+        sid = f"private-reader-{i}"
+        os.db.upsert_session(AgentSession(session_id=sid, agent_id="docs", user_id=sid, created_at=1, updated_at=1))
+        os.db.upsert_run(
+            {
+                "run_id": sid,
+                "agent_id": "docs",
+                "origin": "public" if i < 7 else "private",
+                "content": "private-error",
+                "status": "ERROR",
+                "error_cause": "worker_lost" if i != 6 else "private-error",
+                "created_at": int(time.time()) - 90000,
+            },
+            session_id=sid,
+            user_id=sid,
+            run_index=0,
+        )
+    result = client.post("/teams/superagent/runs", data={"message": "Show session counts", "stream": "false"})
+    assert result.status_code == 200
+    report_data = json.loads(result.json()["content"])
+    assert report_data["groups"] == [{"category": "ERROR" if report == "status" else "worker_lost", "sessions": [5, 9]}]
+    assert "private-error" not in result.text + str(model.chat)
+    assert "private-reader" not in result.text + str(model.chat)
+    assert not model.seen
+
+
+def test_chat_public_only_skips_unclassified_history(chat):
+    os, model, client = chat
+    os._manager.config.review_history = "public"
+    url, _ = _start(client)
+    assert client.get(url).json()["coverage"]["inspected_runs"] == 0
+    assert client.get(url).json()["findings"] == []
+    assert "docs-private" not in str(model.seen)
+
+
+def test_review_configuration():
+    assert OSManager().review_history is False
+    with pytest.raises(TypeError):
+        OSManager(review_history="anonymous")
+
+
+@pytest.mark.parametrize("kind", ["team", "workflow"])
+def test_chat_component_permissions_and_release(chat, kind):
+    from agno.session import TeamSession, WorkflowSession
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    os, model, client = chat
+    cid = "publish"
+    fields = {kind + "_id": cid}
+    if kind == "team":
+        os.teams.append(Team(id=cid, db=os.db, members=[]))
+        session = TeamSession
+    else:
+        os.workflows = [Workflow(id=cid, db=os.db, steps=[])]
+        session = WorkflowSession
+    os.db.upsert_session(session(session_id=cid, user_id="reader", created_at=1, updated_at=1, **fields))
+    os.db.upsert_run(
+        {
+            "run_id": cid,
+            "origin": "public",
+            "status": "COMPLETED",
+            "created_at": int(time.time()),
+            "input": "raw-workflow" if kind == "workflow" else {"input_content": "raw-team"},
+            "content": "hidden-reply",
+            **fields,
+        },
+        session_id=cid,
+        user_id="reader",
+        run_index=0,
+    )
+    os._manager.config.review_history = "public"
+    model.component = (kind, cid)
+    client.headers.update(_auth([_RUN, f"{kind}s:{cid}:read"]))
+    denied = client.post("/teams/superagent/runs", data={"message": "review"})
+    assert "TeamRunCompleted" in denied.text and not model.seen
+    client.headers.update(_auth([_RUN, f"{kind}s:{cid}:read", f"{kind}s:{cid}:read-history"]))
+    url, event = _start(client)
+    assert "raw-" + kind in str(model.seen)
+    assert client.get(url).json()["coverage"]["component_type"] == kind
+    assert client.post(url, json={"include": [0]}).status_code == 200
+    response = _resume(client, event)
+    assert "draft-only" in response.text
+    assert "hidden-reply" not in str(model.chat) + response.text
+
+
+def test_public_origin_is_server_bound_for_queued_components():
+    from agno.os.job_queue import _stamp_job_context
+    from agno.run.origin import _PUBLIC_TARGET, _admission, _origin
+
+    for kind in ["agent", "team", "workflow"]:
+        forged = {_PUBLIC_TARGET: [kind, "docs"]}
+        assert _PUBLIC_TARGET not in _stamp_job_context(forged)
+        with _admission((kind, "docs")):
+            assert _stamp_job_context({})[_PUBLIC_TARGET] == [kind, "docs"]
+            assert _origin(kind, "docs") == "public"
+            assert _origin(kind, "another") == "private"
+        assert _origin(kind, "docs") == "private"

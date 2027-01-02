@@ -862,6 +862,9 @@ class TeamRunOutput:
     # and should be treated as foreign keys for data integrity
     workflow_step_id: Optional[str] = None  # FK: Points to StepOutput.step_id
 
+    # Transport admission at creation. Missing on historical runs with unknown provenance.
+    origin: Optional[str] = None
+
     @property
     def active_requirements(self) -> list[RunRequirement]:
         if not self.requirements:

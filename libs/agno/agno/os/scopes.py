@@ -517,10 +517,12 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /agents/*/runs/*/edit": ["agents:run"],
         # Team endpoints
         "GET /teams": ["teams:read"],
+        "GET /teams/*/history-reviews/*": ["teams:run"],
         "GET /teams/*": ["teams:read"],
         "POST /teams": ["teams:write"],
         "PATCH /teams/*": ["teams:write"],
         "DELETE /teams/*": ["teams:delete"],
+        "POST /teams/*/history-reviews/*": ["teams:run"],
         "POST /teams/*/runs": ["teams:run"],
         "POST /teams/*/runs/*/continue": ["teams:run"],
         "POST /teams/*/runs/*/cancel": ["teams:run"],

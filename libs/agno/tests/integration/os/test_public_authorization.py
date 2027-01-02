@@ -151,6 +151,20 @@ def test_public_chat_and_authenticated_control_plane_share_one_app(runtime):
     assert runtime.limiter.calls == ["run"]
 
 
+def test_public_history_origin_comes_from_admission(runtime):
+    from agno.db.sql.history import HistoryQuery
+
+    client = TestClient(runtime.os.get_app())
+    fields = {"message": "hello", "stream": "false"}
+    public = client.post("/agents/docs/runs", data=fields)
+    private = client.post(
+        "/agents/docs/runs", data={**fields, "metadata": json.dumps({"origin": "public"})}, headers=auth()
+    )
+    assert public.status_code == private.status_code == 200
+    part = runtime.db._query_run_history({"agent": ["docs"]}, HistoryQuery(1, int(time.time()) + 5, public_only=True))
+    assert [row["run_id"] for row in part["runs"]] == [public.json()["run_id"]]
+
+
 def test_scoped_jwt_uses_existing_permissions_and_native_run_schema(runtime):
     client = TestClient(runtime.os.get_app())
     headers = auth(token(["agents:docs:read", "agents:docs:run"]))

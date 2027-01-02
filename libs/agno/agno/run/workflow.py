@@ -820,6 +820,9 @@ class WorkflowRunOutput:
     # Kind of pause currently active: "step" or "executor". None when not paused.
     pause_kind: Optional[Union[PauseKind, str]] = None
 
+    # Transport admission at creation. Missing on historical runs with unknown provenance.
+    origin: Optional[str] = None
+
     @property
     def failed_steps(self) -> List[StepOutput]:
         """Explicit failures in the returned step tree, including tolerated failures.
