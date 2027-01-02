@@ -50,6 +50,99 @@ Pin a case's `session_id` only to share one conversation across cases. On AgentO
 
 For programmatic use (CI workflows, embedding), call `run_cases(suite)` or `await arun_cases(suite)` instead and read `SuiteResult.to_dict()` - the runner does no console I/O.
 
+## Repeat a selection
+
+Use the same cases in each run to see how often an answer passes. Try the
+[offline example](../knowledge/repeated_runs.py) from the repository root.
+
+```bash
+python cookbook/09_evals/knowledge/repeated_runs.py --repeat 3 --json-output before.json
+STABLE=1 python cookbook/09_evals/knowledge/repeated_runs.py --repeat 3 --json-output after.json
+python cookbook/09_evals/knowledge/repeated_runs.py --suite history-answers --compare before.json after.json
+```
+
+The first command exits 1 on purpose. The second answer omits a setting.
+The search also puts the right guide second once. HitRate@1 averages 0.667,
+above the 0.6 minimum, but the second run scores zero. **Every full run
+must meet its own thresholds.** Pooled measurements describe the observations
+across runs. A partial selection still skips dataset thresholds.
+
+For a project that registers its suites with `cli()`, run
+`python -m evals --suite docs-agent-release --repeat 3`. Combine `--name`
+and `--tag` to narrow the selection. Use `--list` to check it offline.
+A single search suite also accepts `--limit` and `--workers`. The same
+sample runs in every round. Only searches within a round run concurrently.
+
+```python
+from agno.eval import run_evals
+
+before = suite.run(repeat=3, tag="smoke")
+after = suite.run(repeat=3, tag="smoke", agent=revised_agent)
+print(after.aggregate["pass_rate"])
+for case in after.aggregate["cases"]:
+    print(case["name"], case["outcomes"], case["classification"])
+print(after.compare(before).summary.pass_rate_delta)
+
+# Run a SearchEval on its own or together with the answers.
+sample = search.run(repeat=3, limit=10, workers=2)
+reports = run_evals([search, suite], repeat=3)
+```
+
+Use `await suite.arun(...)`, `await search.arun(...)` or `await arun_evals(...)`
+in an event loop. `run_cases` and `arun_cases` also accept `repeat`. The default
+of 1 preserves the original result types, JSON and explicit session IDs.
+Larger counts return a `RepeatedResult` per evaluation. Its `runs` contain
+the original results in order. Read `measurements` for pooled metrics or
+`to_dict()` for the complete report. Grouped reports keep each result under
+`evaluations[suite_id]` in JSON and `results[suite_id]` in Python.
+
+Each independent case gets a fresh session. Within one suite and round,
+turns share history when they use the same target instance, user and explicit
+`session_id`. To seed history, accept `session_id` in your setup hook. Repeated
+runs supply the fresh ID even when the parameter has a default. A single
+run preserves the default. Avoid hard-coding a session ID inside the hook. Use
+`result.session_id` for cleanup as in [suite_session.py](suite_session.py).
+Case setup runs on every attempt. Teardown runs whenever setup completed,
+including after timeouts. A CLI setup hook runs once per round. External
+state and tools can still have side effects. Use fixtures or mocks as needed.
+
+### Read the report
+
+- A case that both passes and fails is inconsistent. Errors and skipped
+  executions have their own counts. Pass rate divides passes by planned
+  executions, so a cancelled run cannot inflate it. There are no automatic
+  evaluation retries. Cancellation stops subsequent rounds.
+- For search, a hit means an expected result appeared anywhere in the list,
+  or the list was empty for an expected-empty query. The configured metrics
+  determine the search verdict. The report flags any change in ranked IDs.
+- Exit codes are 0 for pass, 1 for failed checks or thresholds and 2 for
+  execution errors. A full search retains its configured `ErrorRate` allowance.
+  Each search error remains visible even when it falls within that allowance.
+- Latency percentiles use individual observations. Reader, judge and total
+  costs show the known subtotal and mean over priced executions, with coverage.
+  Missing prices remain unknown. Use `--verbose` for every case and round.
+
+Saved comparisons match the suite and case name, falling back to query text
+for unnamed searches. They compare per-case rates across two repeated reports,
+even when the repetition counts differ. The summary delta is the mean change
+across comparable cases. Pass counts require every round to pass. Errors,
+skips, changed questions, changed checks and changed retrieval labels are
+excluded. Changes to session state or an earlier turn also exclude affected
+follow-ups. For custom scorers, provide a stable `digest()` or use a dataclass
+with JSON-serializable settings. Cases with unverifiable settings are excluded.
+Use a new case name when external fixtures or values captured by a callback
+change. Compare two single runs as before, or select an individual run from
+`runs` in Python.
+
+Search records the validation corpus revision when available. Use
+`metadata={"corpus_revision": revision}` on `SearchEval` to identify the index
+serving queries. You can also pass metadata to `run_evals` or `cli`. During
+repetition, a metadata callback runs after setup in each round. A change in
+the corpus, index or an observed page revision invalidates pooled ranking
+metrics. Comparisons reject conflicting revisions. With no revision on either
+side, verify the corpus independently. Listing and comparison do not invoke
+setup, search, models or scorers.
+
 ## Mock actions
 
 Run `python mock_tools.py --list` here. Omit `--list` for a live model run.

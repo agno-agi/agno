@@ -85,3 +85,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** The agent called the order lookup tool and passed. Replacing the definition created revision 2. The saved run retained revision 1 and the original question.
 
 ---
+
+### suite_session.py
+
+**Status:** PASS
+
+**Description:** Ran `--list --repeat 3 --name books_the_chosen_slot` offline.
+
+**Result:** One matching turn was listed. Setup, the agent and the judge did not run. The session handoff to setup and teardown is covered by the offline unit tests.
+
+---
