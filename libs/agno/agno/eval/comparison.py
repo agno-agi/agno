@@ -7,7 +7,7 @@ from dataclasses import asdict, is_dataclass
 from statistics import mean, median
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 if TYPE_CHECKING:
     from agno.eval.suite import Case, EvalSuite
@@ -47,6 +47,14 @@ class CaseEvidence(BaseModel):
     retrieval: dict[str, Any] = Field(default_factory=dict)
     timing: dict[str, Any] = Field(default_factory=dict)
     usage: dict[str, Any] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+        # Keep single-run JSON unchanged across Pydantic versions. Omit the return type to preserve OpenAPI fields.
+        data = handler(self)
+        if self.pass_rate is None:
+            data.pop("pass_rate", None)
+        return data
 
 
 class CaseComparison(BaseModel):
@@ -338,7 +346,13 @@ def _repeated_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         evidence = recorded.get(case["name"], [])
         if any(e.question is not None and e.question != case["question"] for e in evidence):
             raise ValueError("inconsistent recorded question in repeated report")
-        if "SKIPPED" not in outcomes and len(evidence) != len(outcomes):
+        if (
+            not outcomes
+            or len(outcomes) != data["configuration"]["repeat"]
+            or case["pass_rate"] != outcomes.count("PASS") / len(outcomes)
+        ):
+            raise ValueError("inconsistent pass rate in repeated report")
+        if all(o in ("PASS", "FAIL") for o in outcomes) and [e.status for e in evidence] != outcomes:
             raise ValueError("incomplete repeated report")
         # Compare observations only with full coverage. A cheap partial run must not appear to save money.
         values = [_paired_values(e, True) for e in evidence]
@@ -410,6 +424,8 @@ def compare_saved(
             current["aggregate"]["corpus_changed"]
             or previous["aggregate"]["corpus_changed"]
             or left.get("corpus_revision") != right.get("corpus_revision")
+            or (left.get("corpus_revisions") or [None])[0] != (right.get("corpus_revisions") or [None])[0]
+            or left.get("search_corpus_revision") != right.get("search_corpus_revision")
             or any(pages[k] != other[k] for k in pages.keys() & other.keys())
         ):
             raise ValueError("cannot compare different corpus revisions")

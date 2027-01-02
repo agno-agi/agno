@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from typing import Any, Optional, Sequence, Union
 from uuid import uuid4
 
@@ -15,6 +15,9 @@ from agno.eval.comparison import SuiteComparison, compare_saved
 from agno.eval.metrics import Latency, MetricResult, RankingMetric, TermCoverage
 from agno.eval.search import SearchCase, SearchEval, SearchEvalResult
 from agno.eval.suite import Case, EvalSuite, SuiteResult, _input_text, _scorer_name
+from agno.models.base import Model
+from agno.scorer import GroundednessScorer, JudgeScorer, Scorer
+from agno.scorer._model import model_identity_payload, model_prompt_payload
 
 Run = Union[SuiteResult, SearchEvalResult]
 
@@ -51,51 +54,97 @@ class RepeatedResult:
         return compare_saved(self.to_dict(), baseline.to_dict())
 
 
-def _definition(case: Case) -> Optional[str]:
-    """Keep expected answers and grader instructions out of the report."""
-    checks = []
-    for check in case._checks:
-        digest = getattr(check, "digest", None)
-        try:
-            settings = digest() if callable(digest) else asdict(check) if is_dataclass(check) else None
-        except Exception:
-            # Source may be unavailable for a dynamically defined CodeScorer.
-            settings = None
-        checks.append((_scorer_name(check), type(check).__qualname__, settings))
-    definition = [
-        case.criteria,
-        resource_id(case.judge_model),
-        case.judge_mode,
-        case.judge_threshold,
-        case.expected_tool_calls,
-        case.allow_additional_tool_calls,
-        case.expected,
-        dict(case.mock_tools),
-        case.allow_unmocked_tools,
-        case.mock_search is not None,
-        case.short_circuit,
-        checks,
-        asdict(case.retrieval) if case.retrieval else None,
-    ]
+def _conversation(case: Case) -> tuple[int, Optional[str], str]:
+    target = case.agent if case.agent is not None else case.team
+    return id(target), case.user_id or getattr(target, "user_id", None), case.session_id or ""
+
+
+def _judge_settings(model: Any) -> Any:
+    if isinstance(model, Model):
+        return model_identity_payload(model), model_prompt_payload(model)
+    return resource_id(model)
+
+
+def _settings(check: Scorer) -> Any:
+    if isinstance(check, JudgeScorer):
+        # Contextual judges deliberately decline digest(). Include the grading inputs in the case hash.
+        settings = [
+            _judge_settings(check.model),
+            check.criteria,
+            check.mode,
+            check.threshold,
+            check.reference,
+            check.max_evidence_chars,
+            check.use_case_criteria,
+            check.instructions,
+        ]
+        if isinstance(check, GroundednessScorer):
+            settings.extend(
+                [
+                    resource_id(check.knowledge),
+                    check.required_terms,
+                    check.require_evidence,
+                    check.include_tool_results,
+                    asdict(check.citations) if check.citations else None,
+                ]
+            )
+        return settings
+    digest = getattr(check, "digest", None)
+    if callable(digest):
+        return digest()
+    if is_dataclass(check):
+        return asdict(check)
+    raise ValueError("scorer has no stable definition")
+
+
+def _definition(case: Case, judge_model: Any) -> Optional[str]:
+    """Hash comparable inputs before any hook can mutate them. Opaque checks cannot safely be paired."""
     try:
+        checks = [(_scorer_name(c), type(c).__module__, type(c).__qualname__, _settings(c)) for c in case._checks]
+        filters = case.knowledge_filters
+        message = None
+        if not isinstance(case.input, str):
+            message = case.input.model_dump(include={"role", "name", "content", "images", "audio", "videos", "files"})
+        definition = [
+            message,
+            _conversation(case)[1],
+            case.session_state,
+            case.dependencies,
+            case.metadata,
+            [f.to_dict() for f in filters] if isinstance(filters, list) else filters,
+            case.criteria,
+            _judge_settings(case.judge_model or judge_model) if case._implicit_judge else None,
+            case.judge_mode,
+            case.judge_threshold,
+            case.expected_tool_calls,
+            case.allow_additional_tool_calls,
+            case.expected,
+            dict(case.mock_tools),
+            case.allow_unmocked_tools,
+            case.mock_search is not None,
+            case.short_circuit,
+            checks,
+            asdict(case.retrieval) if case.retrieval else None,
+        ]
         data = json.dumps(definition, sort_keys=True)
-    except (TypeError, ValueError):
-        # An opaque expectation cannot safely be paired across reports.
+    except Exception:
+        # Custom checks, callbacks and live dependencies can lack a stable serializable identity.
         return None
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def _case_records(selection: Sequence[Union[Case, SearchCase]]) -> dict[str, Any]:
+def _case_records(selection: Sequence[Union[Case, SearchCase]], *, judge_model: Any = None) -> dict[str, Any]:
     """Remember earlier questions in a conversation without storing a caller's session id."""
     cases: dict[str, Any] = {}
-    conversations: dict[str, list[str]] = {}
+    conversations: dict[tuple[int, Optional[str], str], list[list[Optional[str]]]] = {}
     for case in selection:
         if isinstance(case, Case):
             name = case.name
             question = _input_text(case)
-            history = conversations.setdefault(case.session_id, []) if case.session_id else []
-            definition: Any = {"checks": _definition(case), "history": history.copy()}
-            history.append(question)
+            history = conversations.setdefault(_conversation(case), []) if case.session_id else []
+            checks = _definition(case, judge_model) if not history or history[-1][1] is not None else None
+            definition: Any = {"checks": checks, "history": history.copy()}
+            history.append([question, checks])
         else:
             name = case.name or case.query
             question = case.query
@@ -109,20 +158,22 @@ def _aggregate(
     selection: Sequence[Union[Case, SearchCase]],
     runs: list[Run],
     config: dict[str, Any],
+    cases: dict[str, Any],
 ) -> RepeatedResult:
     repeat = config["repeat"]
     total = len(selection) * repeat
-    cases = _case_records(selection)
     keys = (c.name if isinstance(c, Case) else c.name or c.query for c in ev.cases)
     config["filtered"] = [key for key in keys if key not in cases]
     timings: dict[str, list[float]] = {}
     tools: Counter[str] = Counter()
     ranks: dict[str, set[tuple[Any, ...]]] = {}
     revisions = []
+    search_revisions = []
     pages: dict[str, str] = {}
     changed_pages = False
     run_statuses = []
     failures = []
+    run_errors = []
     incomplete = 0
     for index, run in enumerate(runs, 1):
         status = run.status
@@ -137,8 +188,12 @@ def _aggregate(
             if metric.passed is False:
                 failures.append({"run": index, **asdict(metric)})
         if isinstance(run, SearchEvalResult):
+            if run.error and not run.error.startswith("skipped:"):
+                run_errors.append({"run": index, "reason": run.error})
             if not run.error:
-                revisions.append(run.corpus_revision or run.metadata.get("corpus_revision"))
+                # A validation catalog and the index serving queries may be versioned independently.
+                search_revisions.append(run.metadata.get("corpus_revision"))
+                revisions.append(run.corpus_revision or search_revisions[-1])
             for query in run.results:
                 name = query.name or query.query
                 hit = not query.ranked if query.expect_empty else query.first_rank is not None
@@ -159,6 +214,12 @@ def _aggregate(
                     item["reasons"].append({"run": index, "reason": run.error})
         else:
             incomplete += run.incomplete
+            if (
+                run.results
+                and all(r.skipped for r in run.results)
+                and not (run.results[0].error or "").startswith("skipped:")
+            ):
+                run_errors.append({"run": index, "reason": run.results[0].error})
             for row in run.results:
                 item = cases[row.name]
                 outcome = (
@@ -174,6 +235,11 @@ def _aggregate(
                 if row.error:
                     item["reasons"].append({"run": index, "reason": row.error})
                 for check in row.scorer_results:
+                    # Citations can refer to pages fetched by tools after the initial context.
+                    if (check.detail or {}).get("evidence_state") == "citations":
+                        for path, rev in (check.detail or {}).get("revisions", {}).items():
+                            if rev is not None and pages.setdefault(path, rev) != rev:
+                                changed_pages = True
                     counts = item["scorers"].setdefault(check.name, {})
                     counts[check.status] = counts.get(check.status, 0) + 1
                     if check.status in ("FAIL", "ERROR"):
@@ -209,7 +275,13 @@ def _aggregate(
             else "incomplete"
         )
 
-    mixed = changed_pages or any(revision != revisions[0] for revision in revisions)
+    declared = config["corpus_revisions"]
+    mixed = changed_pages or any(
+        any(value != values[0] for value in values) for values in (declared, revisions, search_revisions)
+    )
+    if search_revisions and search_revisions[0] is not None and not mixed:
+        config["search_corpus_revision"] = search_revisions[0]
+    config["corpus_revision"] = declared[0] if declared and not mixed else None
     if pages:
         config["page_revisions"] = pages
     status = "FAIL" if "FAIL" in run_statuses else "PASS"
@@ -220,6 +292,7 @@ def _aggregate(
         "corpus_changed": mixed,
         "status": status,
         "run_statuses": run_statuses,
+        "run_errors": run_errors,
         "total_cases": len(cases),
         "executions": total,
         "attempted": total - totals["SKIPPED"],
@@ -247,26 +320,46 @@ def _aggregate(
             config["corpus_revision"] = revisions[0]
         searches = [q for r in runs if isinstance(r, SearchEvalResult) for q in r.results]
         if not mixed and searches:
-            measurements = [m.measure(searches, i, gate=False) for i, m in enumerate(ev.metrics)]
+            selected_queries = [c for c in selection if isinstance(c, SearchCase)]
+            for i, search_metric in enumerate(ev.metrics):
+                measured = search_metric.measure(searches, i, gate=False)
+                if len(searches) < total:
+                    eligible = sum(search_metric.include_empty or not q.expect_empty for q in selected_queries)
+                    measured = replace(measured, total=eligible * repeat)
+                measurements.append(measured)
     else:
         rows = [c for r in runs if isinstance(r, SuiteResult) for c in r.results]
-        measurements = [
-            _measure(m, rows, gate=False)
-            for m in ev.metrics
-            if not mixed or not isinstance(m, (RankingMetric, TermCoverage))
-        ]
+        # Skips and setup failures may have no retrieval observation at all. Count planned labels.
+        labels = [c.retrieval for c in selection if isinstance(c, Case) and c.retrieval]
+        for m in ev.metrics:
+            if mixed and isinstance(m, (RankingMetric, TermCoverage)):
+                continue
+            measured = _measure(m, rows, gate=False)
+            planned = total
+            if isinstance(m, RankingMetric):
+                planned = sum(bool(label.sources) for label in labels) * repeat
+            elif isinstance(m, TermCoverage):
+                planned = sum(bool(label.expected_terms) for label in labels) * repeat
+            measurements.append(replace(measured, total=max(measured.total, planned)))
         combined = SuiteResult(results=rows)
         spend = combined.spend
         for cost in spend.values():
             cost.update(total=total, average=cost["subtotal"] / cost["count"] if cost["count"] else None)
-        metrics = combined.metrics
+        reported = [
+            r.metrics
+            for r in rows
+            if r.metrics and (r.metrics.input_tokens or r.metrics.output_tokens or r.metrics.total_tokens)
+        ]
+        tokens = {
+            "input_tokens": sum(m.input_tokens for m in reported),
+            "output_tokens": sum(m.output_tokens for m in reported),
+            "total_tokens": sum(m.total_tokens or m.input_tokens + m.output_tokens for m in reported),
+        }
         summary.update(
             spend=spend,
             tools=dict(tools),
-            token_coverage=sum(row.metrics is not None for row in rows),
+            token_coverage=len(reported),
             tool_calls=sum(tools.values()),
-            tokens={key: getattr(metrics, key) for key in ("input_tokens", "output_tokens", "total_tokens")}
-            if metrics
-            else None,
+            tokens=tokens if reported else None,
         )
     return RepeatedResult(runs, config, summary, measurements)

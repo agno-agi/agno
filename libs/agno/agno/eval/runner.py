@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from time import perf_counter
@@ -11,9 +12,18 @@ from uuid import uuid4
 
 from agno.eval._report import Metadata, resolve_metadata, safe_data
 from agno.eval.comparison import suite_manifest
-from agno.eval.repeat import RepeatedResult, _aggregate
+from agno.eval.repeat import RepeatedResult, _aggregate, _case_records, _conversation
 from agno.eval.search import SearchEval, SearchEvalResult, _positive
-from agno.eval.suite import CaseResult, EvalSuite, SuiteResult, _arun_selected, _call_hook
+from agno.eval.suite import (
+    Case,
+    CaseResult,
+    EvalSuite,
+    SuiteResult,
+    _arun_selected,
+    _call_hook,
+    _copy_dependencies,
+    _session_setup,
+)
 
 Evaluation = Union[EvalSuite, SearchEval]
 
@@ -95,6 +105,27 @@ def _search_error(ev: SearchEval, timestamp: str, error: str, *, sampled: bool) 
     )
 
 
+def _fresh_cases(selected: Sequence[Case]) -> tuple[Case, ...]:
+    """Share turns only within the same target, user and conversation in this round."""
+    sessions: dict[tuple[int, Optional[str], str], str] = {}
+    cases = []
+    for case in selected:
+        session_id = f"eval-{uuid4()}"
+        if case.session_id:
+            session_id = sessions.setdefault(_conversation(case), session_id)
+        cases.append(
+            replace(
+                case,
+                session_id=session_id,
+                setup=_session_setup(case.setup, session_id, repeated=True) if case.setup is not None else None,
+                input=deepcopy(case.input),
+                metadata=_copy_dependencies(case.metadata) if case.metadata is not None else None,
+                knowledge_filters=deepcopy(case.knowledge_filters),
+            )
+        )
+    return tuple(cases)
+
+
 async def arun_evals(
     evaluations: Sequence[Evaluation],
     *,
@@ -118,7 +149,7 @@ async def arun_evals(
     selected = _select(evaluations, suite, name, tag, limit, workers)
     start = perf_counter()
     timestamp = datetime.now(timezone.utc).isoformat()
-    extra = await resolve_metadata(metadata)
+    extra = await resolve_metadata(metadata) if repeat == 1 else {}
     reports: dict[str, Union[SearchEvalResult, SuiteResult, RepeatedResult]] = {}
     config: dict[str, Any] = {}
     history: dict[str, list[Union[SearchEvalResult, SuiteResult]]] = {ev.id: [] for ev in selected}
@@ -126,12 +157,15 @@ async def arun_evals(
     queries = {e.id: e.select(name=name, tag=tag, limit=limit) for e in selected if isinstance(e, SearchEval)}
     # A timed-out sync search can still occupy a worker in the next round.
     capacity = {e.id: asyncio.Semaphore(workers or e.workers) for e in selected if isinstance(e, SearchEval)}
+    records: dict[str, dict[str, Any]] = {}
     for ev in selected:
         config[ev.id] = {"name": ev.name, "type": type(ev).__name__, "tag": tag, "case": name}
         if repeat > 1:
+            selection = queries[ev.id] if isinstance(ev, SearchEval) else cases[ev.id]
+            records[ev.id] = _case_records(selection, judge_model=judge_model)
             config[ev.id].update(
                 repeat=repeat,
-                corpus_revision=extra.get("corpus_revision"),
+                corpus_revisions=[],
                 type="SearchEval" if isinstance(ev, SearchEval) else "EvalSuite",
             )
             if isinstance(ev, SearchEval):
@@ -140,14 +174,24 @@ async def arun_evals(
                 config[ev.id]["default_timeout"] = default_timeout
 
     cancelled = False
-    for _ in range(repeat):
+    for index in range(repeat):
         catalogs: dict[int, Any] = {}
         setup_error = None
-        if setup is not None and not cancelled:
+        if setup is not None:
             try:
                 await _call_hook(setup)
             except Exception as exc:
                 setup_error = safe_data(f"setup: {type(exc).__name__}: {exc}")
+        if repeat > 1 and not setup_error:
+            try:
+                # Setup may publish a new snapshot. Resolve live metadata after it, once per round.
+                current = await resolve_metadata(metadata)
+                if index == 0:
+                    extra = current
+                for ev in selected:
+                    config[ev.id]["corpus_revisions"].append(current.get("corpus_revision"))
+            except Exception as exc:
+                setup_error = safe_data(f"metadata: {type(exc).__name__}: {exc}")
         for ev in selected:
             if isinstance(ev, SearchEval):
                 sampled = len(queries[ev.id]) < len(ev.cases)
@@ -185,17 +229,8 @@ async def arun_evals(
                         results=skipped, manifest=suite_manifest(ev, chosen), sampled=sampled, _metrics=ev.metrics
                     )
                 else:
-                    if repeat > 1:
-                        # Explicit ids group turns within this round only. Unbound cases already get fresh ids.
-                        sessions: dict[str, str] = {}
-                        chosen = tuple(
-                            replace(c, session_id=sessions.setdefault(c.session_id, f"eval-{uuid4()}"))
-                            if c.session_id
-                            else c
-                            for c in chosen
-                        )
                     report = await _arun_selected(
-                        chosen,
+                        _fresh_cases(chosen) if repeat > 1 else chosen,
                         suite=ev,
                         sampled=sampled,
                         db=db,
@@ -216,7 +251,7 @@ async def arun_evals(
             reports[ev.id] = runs[0]
         else:
             rows = queries[ev.id] if isinstance(ev, SearchEval) else cases[ev.id]
-            reports[ev.id] = _aggregate(ev, rows, runs, config[ev.id])
+            reports[ev.id] = _aggregate(ev, rows, runs, config[ev.id], records[ev.id])
     return EvaluationResults(reports, timestamp, perf_counter() - start, extra, config)
 
 

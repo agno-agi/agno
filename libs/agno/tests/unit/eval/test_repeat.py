@@ -120,9 +120,12 @@ def test_cost_coverage_and_each_full_run_gates():
 def test_cancelled_aborts_later_cases_suites_and_rounds():
     reader = StubAgent(output=RunOutput(status=RunStatus.cancelled))
     later = Reader(["yes"])
-    group = run_evals([suite(reader, Case("a", "a"), Case("b", "b")), replace(suite(later), id="later")], repeat=3)
+    group = run_evals(
+        [suite(reader, Case("a", "a"), Case("b", "b"), metrics=[Cost()]), replace(suite(later), id="later")], repeat=3
+    )
     assert group.exit_code == 2 and reader.run_count == 1 and not later.calls
     assert group.results["docs"].aggregate["skipped"] == 5
+    assert group.results["docs"].measurements[0].total == 6
     assert group.results["later"].aggregate["skipped"] == 3
     assert group.results["docs"].runs[0].status == "CANCELLED"
 
@@ -350,3 +353,186 @@ def test_repeated_timeouts_keep_teardown_and_no_extra_attempts():
     assert reader.run_count == 2 and cleaned == [True, True]
     assert result.aggregate["errors"] == result.aggregate["incomplete_streams"] == 2
     assert result.status == "ERROR" and result.aggregate["failed"] == 0
+
+
+def test_real_history_is_scoped_to_user_target_and_round():
+    from agno.agent import Agent
+    from agno.db.in_memory import InMemoryDb
+    from agno.models.message import MessageMetrics
+    from agno.models.response import ModelResponse
+    from tests.unit.agent.test_tool_execution_toolkit import ScriptedModel
+
+    class Echo(ScriptedModel):
+        async def ainvoke_stream(self, messages, **kwargs):
+            yield ModelResponse(
+                role="assistant",
+                content="|".join(m.content for m in messages if m.role == "user"),
+                response_usage=MessageMetrics(input_tokens=2, output_tokens=3),
+            )
+
+    db = InMemoryDb()
+    agent = Agent(
+        model=Echo([]), db=db, add_history_to_context=True, cache_session=True, user_id="alice", telemetry=False
+    )
+    other = Agent(model=Echo([]), db=db, add_history_to_context=True, telemetry=False)
+    ev = EvalSuite(
+        "history",
+        [
+            Case("first", "first", agent=agent, session_id="chat"),
+            Case("private", "private", agent=agent, user_id="bob", session_id="chat"),
+            Case("other", "other", agent=other, user_id="alice", session_id="chat"),
+            Case("last", "last", agent=agent, user_id="alice", session_id="chat"),
+        ],
+        scorers=[OutputScorer()],
+    )
+    report = ev.run(repeat=2)
+    assert report.status == "PASS"
+    assert len({r.session_id for run in report.runs for r in run.results}) == 6
+    for run in report.runs:
+        assert [r.output for r in run.results] == ["first", "private", "other", "first|last"]
+    assert report.aggregate["tokens"] == {"input_tokens": 16, "output_tokens": 24, "total_tokens": 40}
+    assert report.aggregate["cases"][1]["definition"]["history"] == []
+
+
+def test_bound_setup_and_mutable_inputs_do_not_bleed_into_later_rounds():
+    from functools import partial
+
+    from agno.models.message import Message
+
+    sessions = []
+    seen = []
+
+    def seed(session_id):
+        sessions.append(session_id)
+
+    async def respond(input, metadata, **kwargs):
+        seen.append((input.content, metadata["seen"].copy()))
+        input.content = "changed"
+        metadata["seen"].append(1)
+        yield RunOutput(content="yes", status=RunStatus.completed)
+
+    case = Case(
+        "case",
+        Message(role="user", content="q"),
+        metadata={"seen": []},
+        setup=partial(seed, session_id="original"),
+        session_id="original",
+    )
+    ev = suite(SimpleNamespace(id="a", arun=respond), case)
+    repeated = ev.run(repeat=2)
+    assert seen == [("q", []), ("q", [])] and case.input.content == "q" and case.metadata == {"seen": []}
+    assert sessions == [run.results[0].session_id for run in repeated.runs]
+    assert len(set(sessions)) == 2 and "original" not in sessions
+    ev.run()
+    assert sessions[-1] == "original"
+
+
+def test_comparison_checks_state_including_the_prior_turn():
+    def run(plan):
+        return suite(
+            Reader(["yes"] * 4),
+            Case("a", "q", session_id="s", session_state={"plan": plan}),
+            Case("b", "more", session_id="s"),
+        ).run(repeat=2)
+
+    before = run("internal-value")
+    assert "internal-value" not in json.dumps(before.to_dict())
+    assert run("internal-value").compare(before).summary.comparable == 2
+    assert run("other").compare(before).summary.counts == {"changed": 2}
+
+
+def test_contextual_judge_rules_and_citation_revisions_are_compared_offline():
+    from agno.scorer import GroundednessScorer, Score
+    from tests.unit.agent.test_tool_execution_toolkit import ScriptedModel
+
+    def run(terms, rev):
+        judge = GroundednessScorer(model=ScriptedModel([]), reference="guide", required_terms=terms)
+        judge._ascore_case = AsyncMock(
+            return_value=(Score(1, True, detail={"evidence_state": "citations", "revisions": {"/guide": rev}}), None)
+        )
+        return EvalSuite("s", [Case("q", "q")], agent=Reader(["yes", "yes"]), scorers=[judge]).run(repeat=2)
+
+    before = run(["term"], "r1")
+    assert before.status == "PASS"
+    assert run(["term"], "r1").compare(before).summary.comparable == 1
+    assert run(["changed"], "r1").compare(before).summary.counts == {"changed": 1}
+    with pytest.raises(ValueError, match="corpus"):
+        run(["term"], "r2").compare(before)
+
+
+def test_metadata_is_resolved_after_each_setup_and_coverage_survives_preflight_failure():
+    versions = []
+
+    def setup():
+        versions.append(str(len(versions) + 1))
+
+    ev = suite(Reader(["yes", "yes"]))
+    group = run_evals([ev], repeat=2, setup=setup, metadata=lambda: {"corpus_revision": versions[-1]})
+    assert group.status == "ERROR"
+    assert group.results["docs"].aggregate["corpus_changed"]
+    assert group.configuration["docs"]["corpus_revisions"] == ["1", "2"]
+
+    search = SearchEval(
+        cases=[SearchCase("q", 1)],
+        search=lambda q: [{"id": 1}],
+        corpus=AsyncMock(side_effect=[True, RuntimeError("offline")]),
+    )
+    report = search.run(repeat=2)
+    assert report.status == "ERROR" and report.aggregate["attempted"] == 1
+    assert report.aggregate["run_errors"] == [{"run": 2, "reason": "RuntimeError: offline"}]
+    assert (report.measurements[0].count, report.measurements[0].total) == (1, 2)
+
+
+def test_repeat_does_not_change_standalone_listing_or_single_comparison_json(tmp_path):
+    path = tmp_path / "cases.json"
+    reader = Reader(["yes", "yes"])
+    ev = suite(reader)
+
+    def listing(repeat):
+        assert cli(ev, argv=["--list", "--repeat", str(repeat), "--json-output", str(path)]) == 0
+        return json.loads(path.read_text())
+
+    assert listing(1) == listing(3) and not reader.calls
+    assert "pass_rate" not in ev.run().compare(ev.run()).model_dump()["cases"][0]["candidate"]
+
+
+def test_offline_comparisons_reject_inconsistent_rates_and_outcomes():
+    base = suite(Reader(["yes", "yes"])).run(repeat=2).to_dict()
+    after = suite(Reader(["yes", "no"])).run(repeat=2).to_dict()
+    case = after["aggregate"]["cases"][0]
+    case["pass_rate"] = 1
+    with pytest.raises(ValueError, match="pass rate"):
+        compare_saved(after, base)
+    case["outcomes"] = ["PASS", "PASS"]
+    with pytest.raises(ValueError, match="incomplete repeated report"):
+        compare_saved(after, base)
+
+
+def test_fixed_validation_catalog_does_not_mask_changed_search_index(monkeypatch):
+    monkeypatch.setattr("agno.eval.search.validate_corpus", AsyncMock(return_value="catalog"))
+    versions = iter(["one", "one", "two", "two", "one", "two"])
+    search = SearchEval(
+        cases=[SearchCase("q", 1)],
+        search=lambda q: [{"id": 1}],
+        corpus=object(),
+        metadata=lambda: {"corpus_revision": next(versions)},
+    )
+    before, after, mixed = (search.run(repeat=2) for _ in range(3))
+    assert mixed.status == "ERROR" and not mixed.measurements
+    with pytest.raises(ValueError, match="corpus"):
+        after.compare(before)
+
+
+def test_opaque_checks_exclude_followups_from_comparable_cases():
+    from agno.scorer import Score
+
+    class Custom:
+        async def ascore(self, run, expected=None):
+            return Score(1, True)
+
+    ev = suite(
+        Reader(["yes"] * 8), Case("first", "hi", session_id="s", scorer=Custom()), Case("next", "next", session_id="s")
+    )
+    baseline = ev.run(repeat=2)
+    assert baseline.status == "PASS"
+    assert ev.run(repeat=2).compare(baseline).summary.counts == {"changed": 2}

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Sequence, Union, overload
 from uuid import uuid4
 
 from agno.eval._corpus import validate_corpus
@@ -34,9 +34,19 @@ from agno.tools import Function, Toolkit
 from agno.tools.toolkit import prepare_invocation
 
 if TYPE_CHECKING:
+    from typing_extensions import TypedDict, Unpack
+
     from agno.eval.comparison import SuiteComparison
     from agno.eval.repeat import RepeatedResult
     from agno.eval.suite import Case
+
+    class _SearchOptions(TypedDict, total=False):
+        tag: Optional[str]
+        name: Optional[str]
+        limit: Optional[int]
+        workers: Optional[int]
+        on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]]
+
 
 Identifier = Union[str, int]
 
@@ -463,6 +473,14 @@ class SearchEval:
         row.error = "; ".join(part for part in (row.error, safe_data(message)) if part)
         row.scores = [m.score(row) if isinstance(m, ErrorRate) else s for m, s in zip(self.metrics, row.scores)]
 
+    @overload
+    async def arun(self, *, repeat: Literal[1] = 1, **kwargs: Unpack[_SearchOptions]) -> SearchEvalResult: ...
+
+    @overload
+    async def arun(
+        self, *, repeat: int, **kwargs: Unpack[_SearchOptions]
+    ) -> Union[SearchEvalResult, RepeatedResult]: ...
+
     async def arun(
         self,
         *,
@@ -584,6 +602,12 @@ class SearchEval:
                 else "id",
             },
         )
+
+    @overload
+    def run(self, *, repeat: Literal[1] = 1, **kwargs: Unpack[_SearchOptions]) -> SearchEvalResult: ...
+
+    @overload
+    def run(self, *, repeat: int, **kwargs: Unpack[_SearchOptions]) -> Union[SearchEvalResult, RepeatedResult]: ...
 
     def run(self, *, repeat: int = 1, **kwargs: Any) -> Union[SearchEvalResult, RepeatedResult]:
         return asyncio.run(self.arun(repeat=repeat, **kwargs))

@@ -79,9 +79,27 @@ from agno.utils.serialize import json_serializer, to_json_types
 if TYPE_CHECKING:
     from rich.console import Console
     from rich.status import Status
+    from typing_extensions import TypedDict, Unpack
 
     from agno.eval.repeat import RepeatedResult
     from agno.eval.search import SearchEval
+
+    class _SuiteOptions(TypedDict, total=False):
+        agent: Optional[Agent]
+        team: Optional[Team]
+        name: Optional[str]
+        tag: Optional[str]
+
+    class _CaseOptions(TypedDict, total=False):
+        tag: Optional[str]
+        name: Optional[str]
+        default_timeout: int
+        judge_model: Optional[Model]
+        db: Optional[Union[BaseDb, AsyncBaseDb]]
+        on_case_start: Optional[Callable[["Case"], None]]
+        on_case_end: Optional[Callable[["Case", "CaseResult"], None]]
+        on_run_event: Optional[Callable[["Case", RunOutputEvent], None]]
+
 
 __all__ = [
     "Case",
@@ -320,6 +338,12 @@ class EvalSuite:
             for c in self.select(tag=tag, name=name)
         )
 
+    @overload
+    def run(self, *, repeat: Literal[1] = 1, **kwargs: "Unpack[_SuiteOptions]") -> "SuiteResult": ...
+
+    @overload
+    def run(self, *, repeat: int, **kwargs: "Unpack[_SuiteOptions]") -> "Union[SuiteResult, RepeatedResult]": ...
+
     def run(
         self,
         *,
@@ -331,6 +355,12 @@ class EvalSuite:
     ) -> "Union[SuiteResult, RepeatedResult]":
         """Run this suite or a subset with an optional one-run replacement target."""
         return asyncio.run(self.arun(agent=agent, team=team, name=name, tag=tag, repeat=repeat))
+
+    @overload
+    async def arun(self, *, repeat: Literal[1] = 1, **kwargs: "Unpack[_SuiteOptions]") -> "SuiteResult": ...
+
+    @overload
+    async def arun(self, *, repeat: int, **kwargs: "Unpack[_SuiteOptions]") -> "Union[SuiteResult, RepeatedResult]": ...
 
     async def arun(
         self,
@@ -501,6 +531,8 @@ class SuiteResult:
 
     def compare(self, baseline: "SuiteResult") -> SuiteComparison:
         """Align two recorded results. No target or scorer runs during comparison."""
+        if not isinstance(baseline, SuiteResult):
+            raise ValueError("select two single suite runs")
         for suite in (self, baseline):
             if len({row.name for row in suite.results}) != len(suite.results):
                 raise ValueError("comparison requires unique case names")
@@ -1040,6 +1072,21 @@ async def _score_checks(
         )
 
 
+def _session_setup(hook: Callable[..., Any], session_id: str, *, repeated: bool = False) -> Callable[..., Any]:
+    """Keep single-run hook defaults, but override pinned defaults when a round remaps the session."""
+    try:
+        parameter = signature(hook).parameters.get("session_id")
+    except (TypeError, ValueError):
+        return hook
+    if (
+        parameter
+        and (repeated or parameter.default is parameter.empty)
+        and parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+    ):
+        return partial(hook, session_id=session_id)
+    return hook
+
+
 async def _arun_case(
     case: Case,
     *,
@@ -1074,19 +1121,7 @@ async def _arun_case(
     setup_completed = True
     if case.setup is not None:
         try:
-            # A hook can seed earlier turns in the generated session without capturing a fixed id.
-            try:
-                session = signature(case.setup).parameters.get("session_id")
-            except (TypeError, ValueError):
-                session = None
-            if (
-                session
-                and session.default is session.empty
-                and session.kind in (session.POSITIONAL_OR_KEYWORD, session.KEYWORD_ONLY)
-            ):
-                context = await _call_hook(partial(case.setup, session_id=result.session_id))
-            else:
-                context = await _call_hook(case.setup)
+            context = await _call_hook(_session_setup(case.setup, result.session_id))
         except Exception as exc:
             _append_error(result, f"setup: {type(exc).__name__}: {exc}")
             setup_completed = False
@@ -1135,33 +1170,13 @@ async def _arun_case(
 
 @overload
 async def arun_cases(
-    cases: Union[EvalSuite, Sequence[Case]],
-    *,
-    tag: Optional[str] = None,
-    name: Optional[str] = None,
-    default_timeout: int = 120,
-    judge_model: Optional[Model] = None,
-    db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
-    on_case_start: Optional[Callable[[Case], None]] = None,
-    on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
-    on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
-    repeat: Literal[1] = 1,
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: Literal[1] = 1, **kwargs: "Unpack[_CaseOptions]"
 ) -> SuiteResult: ...
 
 
 @overload
 async def arun_cases(
-    cases: Union[EvalSuite, Sequence[Case]],
-    *,
-    tag: Optional[str] = None,
-    name: Optional[str] = None,
-    default_timeout: int = 120,
-    judge_model: Optional[Model] = None,
-    db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
-    on_case_start: Optional[Callable[[Case], None]] = None,
-    on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
-    on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
-    repeat: int,
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: int, **kwargs: "Unpack[_CaseOptions]"
 ) -> "Union[SuiteResult, RepeatedResult]": ...
 
 
@@ -1300,6 +1315,18 @@ async def _arun_selected(
     # Yielding once before the loop closes avoids "event loop is closed" noise.
     await asyncio.sleep(0)
     return SuiteResult(results=results, manifest=manifest, sampled=sampled, _metrics=suite.metrics if suite else ())
+
+
+@overload
+def run_cases(
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: Literal[1] = 1, **kwargs: "Unpack[_CaseOptions]"
+) -> SuiteResult: ...
+
+
+@overload
+def run_cases(
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: int, **kwargs: "Unpack[_CaseOptions]"
+) -> "Union[SuiteResult, RepeatedResult]": ...
 
 
 def run_cases(
@@ -1539,7 +1566,7 @@ async def acli(
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             console.print(str(exc), markup=False, style="red")
             return 2
-    if not group and (args.repeat > 1 or getattr(args, "suite", None)):
+    if not group and ((args.repeat > 1 and not args.list_cases) or getattr(args, "suite", None)):
         try:
             group = [cases if isinstance(cases, EvalSuite) else EvalSuite("cases", cast(Sequence[Case], cases))]
         except ValueError as exc:

@@ -224,9 +224,11 @@ def _repeated(console: Console, report: RepeatedResult, verbose: bool) -> None:
         f"{totals['inconsistent']} inconsistent · {totals['incomplete']} incomplete"
     )
     console.print(
-        f"{s['failed']} {'misses' if search else 'failed'} · {s['errors']} errors · {s['skipped']} skipped"
+        f"{s['failed']} {'misses' if search else 'failed'} · {s['errors']} case errors · {s['skipped']} skipped"
         + (f" · {s['incomplete_streams']} incomplete streams" if s["incomplete_streams"] else "")
     )
+    for error in s["run_errors"]:
+        console.print(f"Run {error['run']} error · {error['reason']}", markup=False, style="red")
     if s["corpus_changed"]:
         console.print("Corpus changed between runs. Ranking metrics omitted.", style="red")
     table = _table("Case", "Hits" if search else "Passed", "Result", "Checks / reasons")
