@@ -7,10 +7,15 @@ and deleting the site row cascades to its page rows and their vectors.
 """
 
 import asyncio
+import hashlib
+import json
 import time
 from typing import Dict, List, Optional, Tuple
 from unittest import mock
 
+import pytest
+
+from agno.db.schemas.knowledge import KnowledgeRow
 from agno.db.sqlite import SqliteDb
 from agno.knowledge.content import Content
 from agno.knowledge.document import Document
@@ -1235,3 +1240,49 @@ async def test_same_site_in_two_collections_keeps_separate_pages_and_vectors(vec
     assert manual.remove_all_content()
     assert {row.id for row in _rows(docs)} == original
     assert original.isdisjoint(key for key, _ in deleted)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_upgrade_reuses_only_pages_still_owned_by_the_site(vector_db, tmp_path, use_async):
+    kb = _kb(tmp_path, vector_db)
+
+    # Before URL scoping, inserting a sitemap with and without its default
+    # name produced different parent IDs but the same page IDs.
+    def old_id(value):
+        return generate_id(hashlib.sha256(value.encode()).hexdigest())
+
+    site_id = old_id(SITE_URL)
+    other_site = old_id("sitemap.xml:" + SITE_URL)
+    metadata = json.dumps({"_agno": {"source_type": "url", "source_url": SITE_URL}}, sort_keys=True)
+    first, second, stale = [old_id(f"sitemap.xml:{metadata}:{url}") for url in (PAGE_ONE, PAGE_TWO, PAGE_THREE)]
+
+    def seed(key, collection, **fields):
+        kb.db.upsert_knowledge_content(
+            KnowledgeRow(
+                id=key,
+                name=key,
+                description="",
+                linked_to=collection,
+                metadata={"_agno": fields},
+            )
+        )
+
+    seed(site_id, kb.name, children=[first, second, stale])
+    seed(first, kb.name, parent_id=site_id)
+    seed(other_site, "Manual", children=[second, stale])
+    seed(second, "Manual", parent_id=other_site)
+    seed(stale, "Manual", parent_id=other_site)
+
+    deleted = _record_deletes(vector_db)
+    reader = FakePagesReader({PAGE_ONE: "one", PAGE_TWO: "two"})
+    if use_async:
+        await kb.ainsert(url=SITE_URL, reader=reader)
+    else:
+        kb.insert(url=SITE_URL, reader=reader)
+
+    own_ids = {row.id for row in kb.get_content()[0]}
+    assert len(own_ids) == 3 and {site_id, first} < own_ids
+    assert set(get_agno_metadata(kb.get_content_by_id(site_id).metadata, "children")) == own_ids - {site_id}
+    assert await kb.aremove_content_by_id(site_id)
+    assert {r.id for r in _rows(kb)} == {other_site, second, stale}
+    assert {other_site, second, stale}.isdisjoint(key for key, _ in deleted)

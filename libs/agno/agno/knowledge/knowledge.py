@@ -3738,8 +3738,15 @@ class Knowledge(RemoteKnowledge):
         digest = get_agno_metadata(row.metadata, "content_digest")
         return digest if isinstance(digest, str) else None
 
+    @staticmethod
+    def _scope_page_to_site(child: Content, site: Content) -> None:
+        # The site ID already includes the collection and user. Keep the URL
+        # reader's document hash as the other input so its pages stay distinct.
+        child.content_hash = hashlib.sha256(json.dumps([site.id, child.content_hash]).encode()).hexdigest()
+        child.id = generate_id(child.content_hash)
+
     def _prepare_page_child(
-        self, content: Content, source_url: str, source_docs: List[Document], previous_ids: Optional[Set[str]] = None
+        self, content: Content, source_url: str, source_docs: List[Document]
     ) -> Tuple[Content, Optional[str], Optional[str], str, Optional[str]]:
         """Build the child Content for one page's URL group.
 
@@ -3749,12 +3756,6 @@ class Knowledge(RemoteKnowledge):
         before any header injection, so provenance decoration never forces a re-embed.
         """
         doc_hash = self._build_document_content_hash(source_docs[0], content)
-        # Keep legacy pages recorded by this site. New pages belong to the
-        # collection-scoped parent, even when another collection reads the same URL.
-        if self.contents_db is not None and content.id and previous_ids is not None:
-            original_id = generate_id(doc_hash)
-            if original_id != content.id and original_id not in previous_ids:
-                doc_hash = hashlib.sha256(json.dumps([content.id, doc_hash]).encode()).hexdigest()
         first = source_docs[0]
         meta = first.meta_data or {}
         error = meta.get("error")
@@ -3904,9 +3905,7 @@ class Knowledge(RemoteKnowledge):
 
         previous_ids = set(previous_children)
         for source_url, source_docs in docs_by_source.items():
-            child, digest, error, extractor, doc_source = self._prepare_page_child(
-                content, source_url, source_docs, previous_ids
-            )
+            child, digest, error, extractor, doc_source = self._prepare_page_child(content, source_url, source_docs)
             if child.id == content.id:
                 # A document whose URL is the insert URL itself (e.g. an llms.txt overview)
                 # hashes to the site row's own id. Its vectors stay under the site hash as
@@ -3925,13 +3924,20 @@ class Knowledge(RemoteKnowledge):
                     except Exception as e:
                         log_error(f"Error inserting overview document from {source_url}: {str(e)}")
                 continue
-            child_ids.append(child.id)  # type: ignore[arg-type]
-            if source_kind is None and doc_source:
-                source_kind = doc_source
-
+            assert child.id is not None
             previous_digest: Optional[str] = None
             if self.contents_db is not None:
-                previous_digest = await self._aget_child_digest(child.id, content.user_id)
+                # A legacy site can still reference a page another upload took over.
+                # Reuse its ID only if the catalog confirms the same owner and parent.
+                legacy = await self._acatalog_row(child.id, content.user_id) if child.id in previous_ids else None
+                if legacy is not None and self._owns_upload(legacy, child, content.id):
+                    previous_digest = get_agno_metadata(legacy.metadata, "content_digest")
+                else:
+                    self._scope_page_to_site(child, content)
+                    previous_digest = await self._aget_child_digest(child.id, content.user_id)
+            child_ids.append(child.id)
+            if source_kind is None and doc_source:
+                source_kind = doc_source
 
             if error is not None:
                 # A page that was loaded before keeps its row and vectors: a transient
@@ -4035,6 +4041,10 @@ class Knowledge(RemoteKnowledge):
             for stale_id in previous_children:
                 if stale_id not in current_ids:
                     try:
+                        if self.contents_db is not None:
+                            stale = await self._acatalog_row(stale_id, content.user_id)
+                            if not self._owns_upload(stale, content, content.id):
+                                continue
                         removed = await self.aremove_content_by_id(stale_id, user_id=content.user_id)
                     except Exception as e:
                         log_debug(f"Could not remove stale page row {stale_id}: {e}")
@@ -4106,9 +4116,7 @@ class Knowledge(RemoteKnowledge):
 
         previous_ids = set(previous_children)
         for source_url, source_docs in docs_by_source.items():
-            child, digest, error, extractor, doc_source = self._prepare_page_child(
-                content, source_url, source_docs, previous_ids
-            )
+            child, digest, error, extractor, doc_source = self._prepare_page_child(content, source_url, source_docs)
             if child.id == content.id:
                 # See the matching branch in _aload_url_page_groups.
                 if error is None:
@@ -4125,13 +4133,20 @@ class Knowledge(RemoteKnowledge):
                     except Exception as e:
                         log_error(f"Error inserting overview document from {source_url}: {str(e)}")
                 continue
-            child_ids.append(child.id)  # type: ignore[arg-type]
-            if source_kind is None and doc_source:
-                source_kind = doc_source
-
+            assert child.id is not None
             previous_digest: Optional[str] = None
             if self.contents_db is not None:
-                previous_digest = self._get_child_digest(child.id, content.user_id)
+                # A legacy site can still reference a page another upload took over.
+                # Reuse its ID only if the catalog confirms the same owner and parent.
+                legacy = self._catalog_row(child.id, content.user_id) if child.id in previous_ids else None
+                if legacy is not None and self._owns_upload(legacy, child, content.id):
+                    previous_digest = get_agno_metadata(legacy.metadata, "content_digest")
+                else:
+                    self._scope_page_to_site(child, content)
+                    previous_digest = self._get_child_digest(child.id, content.user_id)
+            child_ids.append(child.id)
+            if source_kind is None and doc_source:
+                source_kind = doc_source
 
             if error is not None:
                 # See the matching last-known-good branch in _aload_url_page_groups.
@@ -4229,6 +4244,10 @@ class Knowledge(RemoteKnowledge):
             for stale_id in previous_children:
                 if stale_id not in current_ids:
                     try:
+                        if self.contents_db is not None:
+                            stale = self._catalog_row(stale_id, content.user_id)
+                            if not self._owns_upload(stale, content, content.id):
+                                continue
                         removed = self.remove_content_by_id(stale_id, user_id=content.user_id)
                     except Exception as e:
                         log_debug(f"Could not remove stale page row {stale_id}: {e}")
