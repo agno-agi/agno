@@ -221,6 +221,9 @@ def test_declared_deployment_credential(db, monkeypatch, revoked, collection_id)
     assert kb.id == (collection_id or "agno-docs")
     site = collection("Agno Docs", WebsiteKnowledge, id="site")
     kb.db = site.db = db
+    # Both page catalogs use SQLite in this test.
+    kb.asetup = AsyncMock()
+    site.asetup = AsyncMock()
     role = Role("deploy", scopes=[f"knowledge:{kb.id}:refresh"])
     account = ServiceAccount("worker", role)
     auth = Authorization(

@@ -423,9 +423,8 @@ class AsyncPostgresDb(AsyncBaseDb):
             # tables registered only as an FK side effect of another reflection
             if not await self.table_exists(table_name):
                 self._invalidate_table_cache(table_name)
-            await self._get_or_create_table(
-                table_name=table_name, table_type=table_type, create_table_if_not_found=True
-            )
+            # Resolve concurrent creates and continue provisioning the remaining tables.
+            await self._get_table_on_first_use(table_type, table_name)
 
     async def _create_table(self, table_name: str, table_type: str) -> Table:
         """

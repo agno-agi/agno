@@ -280,6 +280,7 @@ class PageCoordinator:
                         raise ValueError("incomplete_page_search_schema")
         self.knowledge._page_catalog = self.catalog
         self.knowledge._page_ready = True
+        self.knowledge._page_setup_at = time.monotonic()
 
     def _check_catalog_owner(self, conn: Any) -> None:
         # Bindings live beside each files table, but page lookups share the

@@ -4,6 +4,7 @@ import inspect
 from contextlib import asynccontextmanager
 from functools import partial
 from os import getenv
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Set, Tuple, Union
 from uuid import uuid4
 
@@ -276,26 +277,53 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
     # Database initialization creates the parent table, so detect a fresh install first.
     create_credentials = await agent_os._should_provision_credentials()
-    if agent_os.auto_provision_dbs:
-        agent_os._initialize_sync_databases()
-        await agent_os._initialize_async_databases()
-    await agent_os._acheck_sandbox_tables()
-    # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
-    access_check = asyncio.create_task(agent_os._alog_repository_access())
+    page_collections: List[Knowledge] = []
+    access_check = None
     try:
+        if agent_os.auto_provision_dbs:
+            # Let page setup create the shared catalog under its PostgreSQL lock
+            # before general database provisioning can race it on another replica.
+            startup_at = getattr(app.state, "_agno_startup_at", monotonic())
+            for knowledge in agent_os.knowledge_instances:
+                if not isinstance(knowledge, Knowledge) or knowledge.page_store is None:
+                    continue
+                page_collections.append(knowledge)
+                # Honor setup in a custom lifespan, but revalidate on a later startup.
+                if getattr(knowledge, "_page_setup_at", 0) >= startup_at and getattr(knowledge, "_page_ready", False):
+                    continue
+                try:
+                    await knowledge.asetup()
+                except Exception:
+                    log_error(f"Failed to prepare knowledge storage for {knowledge.name!r}")
+                    raise
+
+            agent_os._initialize_sync_databases()
+            await agent_os._initialize_async_databases()
+        await agent_os._acheck_sandbox_tables()
+        # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
+        access_check = asyncio.create_task(agent_os._alog_repository_access())
+
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
             await agent_os._ainitialize_service_accounts(app, create_credentials=create_credentials)
 
         yield
-    finally:
-        # Also when start-up fails before it finishes.
-        access_check.cancel()
 
-    # Let in-flight cancel-persist tasks finish writing before the pool closes
-    await _drain_cancel_persist_tasks()
-    await agent_os._close_databases()
+        # A failed startup must not drain other apps' background tasks.
+        await _drain_cancel_persist_tasks()
+    finally:
+        if access_check is not None:
+            access_check.cancel()
+        # Page storage has its own pool. Close the collections we started even after a resync.
+        for knowledge in page_collections:
+            engine = getattr(knowledge, "_page_engine", None)
+            if engine is not None:
+                try:
+                    engine.dispose()
+                except Exception as exc:
+                    log_warning(f"Failed to close knowledge storage for {knowledge.name!r}: {exc}")
+        await agent_os._close_databases()
 
 
 @asynccontextmanager
@@ -418,6 +446,8 @@ def _combine_app_lifespans(lifespans: list) -> Any:
 
     @asynccontextmanager
     async def combined_lifespan(app):
+        app.state._agno_startup_at = monotonic()
+
         async def _run_nested(index: int):
             if index >= len(lifespans):
                 yield
@@ -601,7 +631,8 @@ class AgentOS:
             agents: List of agents to include in the OS
             teams: List of teams to include in the OS
             workflows: List of workflows to include in the OS
-            knowledge: List of knowledge bases to include in the OS
+            knowledge: Knowledge collections to register. Startup prepares page storage
+                without fetching pages, refreshing content or generating embeddings.
             interfaces: List of interfaces to include in the OS
             manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
                 on supported databases, including the Company routes and tools. Scheduling remains opt-in.
@@ -640,7 +671,8 @@ class AgentOS:
                 When unset, the existing PAT/JWT path is unchanged.
             base_app: Optional base FastAPI app to use for the AgentOS. All routes and middleware will be added to this app.
             on_route_conflict: What to do when a route conflict is detected in case a custom base_app is provided.
-            auto_provision_dbs: Whether to automatically provision databases
+            auto_provision_dbs: Whether to provision databases and prepare registered
+                page-backed Knowledge collections at startup.
             authorization: The authorization setup. Prefer ``Authorization(...)`` -- one object for
                 verification, roles, audit, and the admin API (see ``agno.os.authz.Authorization``).
                 ``True`` verifies with ``authorization_config`` or the JWT_* environment variables.
