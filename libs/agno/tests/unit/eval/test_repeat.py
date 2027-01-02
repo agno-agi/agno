@@ -34,11 +34,17 @@ class Reader:
             raise item
         yield SimpleNamespace(event="RunContent", content=item)
         yield SimpleNamespace(event="RunCompleted")
+        cost = next(self.costs) if self.costs else None
         yield RunOutput(
             status=RunStatus.completed,
             content=item,
             metrics=RunMetrics(
-                input_tokens=5, output_tokens=2, total_tokens=7, cost=next(self.costs) if self.costs else None
+                input_tokens=5,
+                output_tokens=2,
+                total_tokens=7,
+                cost=cost,
+                priced_calls=int(cost is not None),
+                unpriced_calls=int(self.costs is not None and cost is None),
             ),
             tools=[ToolExecution(tool_name="lookup")],
         )
@@ -114,7 +120,16 @@ def test_cost_coverage_and_each_full_run_gates():
     assert report.measurements[0].value == pytest.approx(0.3) and report.measurements[0].passed is None
     assert report.status == "FAIL" and report.aggregate["metric_failures"][0]["run"] == 3
     mixed = suite(Reader(["yes"] * 3, [0.0, None, 0.4])).run(repeat=3)
-    assert mixed.aggregate["spend"]["total_cost"] == {"count": 2, "total": 3, "subtotal": 0.4, "average": 0.2}
+    assert mixed.aggregate["spend"]["total_cost"] == {
+        "count": 2,
+        "total": 3,
+        "subtotal": 0.4,
+        "average": 0.2,
+        "priced_calls": 2,
+        "unpriced_calls": 1,
+        "call_subtotal": 0.4,
+        "cost_source": None,
+    }
 
 
 def test_cancelled_aborts_later_cases_suites_and_rounds():
