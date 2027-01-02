@@ -186,6 +186,7 @@ class TeamRunEvent(str, Enum):
 
     run_paused = "TeamRunPaused"
     run_continued = "TeamRunContinued"
+    run_steered = "TeamRunSteered"
 
     # Task mode events
     task_iteration_started = "TeamTaskIterationStarted"
@@ -356,6 +357,15 @@ class RunContinuedEvent(BaseTeamRunEvent):
     """Event sent when a paused team run is continued"""
 
     event: str = TeamRunEvent.run_continued.value
+
+
+@dataclass
+class RunSteeredEvent(BaseTeamRunEvent):
+    """A message sent to the team run while it executed was taken in. ``content`` is the message."""
+
+    event: str = TeamRunEvent.run_steered.value
+    # The id the steer was accepted under; also the id of the user message it became.
+    steer_id: Optional[str] = None
 
 
 @dataclass
@@ -675,6 +685,7 @@ TeamRunOutputEvent = Union[
     RunCancelledEvent,
     RunPausedEvent,
     RunContinuedEvent,
+    RunSteeredEvent,
     PreHookStartedEvent,
     PreHookCompletedEvent,
     PostHookStartedEvent,
@@ -726,6 +737,7 @@ TEAM_RUN_EVENT_TYPE_REGISTRY = {
     TeamRunEvent.run_cancelled.value: RunCancelledEvent,
     TeamRunEvent.run_paused.value: RunPausedEvent,
     TeamRunEvent.run_continued.value: RunContinuedEvent,
+    TeamRunEvent.run_steered.value: RunSteeredEvent,
     TeamRunEvent.pre_hook_started.value: PreHookStartedEvent,
     TeamRunEvent.pre_hook_completed.value: PreHookCompletedEvent,
     TeamRunEvent.post_hook_started.value: PostHookStartedEvent,

@@ -30,8 +30,8 @@ class RedisCoordination:
 
     Provide either ``url`` (clients are constructed for you) or BOTH
     ``sync_client`` and ``async_client`` (e.g. for connection tuning or an
-    existing pool). The cancellation manager needs sync and async clients; the
-    event stream uses the async client.
+    existing pool). The cancellation and steering managers need sync and async
+    clients; the event stream uses the async client.
 
     Args:
         url: Redis URL, e.g. ``redis://localhost:6379``.
@@ -42,7 +42,7 @@ class RedisCoordination:
     url: Optional[str] = None
     sync_client: Optional[Any] = None
     async_client: Optional[Any] = None
-    # Namespace for all coordination keys (event stream + cancellation). Set a
+    # Namespace for all coordination keys (event stream, cancellation, steering). Set a
     # per-deployment value when multiple AgentOS deployments share one Redis -
     # with the default, they would read each other's runs by run_id.
     key_prefix: Optional[str] = None
@@ -68,11 +68,11 @@ class QueueConfig:
             overrides an env-var cap.
         redis: Enables cross-container coordination for background runs. A URL
             string for the common case, or ``RedisCoordination`` to inject
-            clients. Wires BOTH the distributed cancellation manager and the
-            Redis event stream from shared clients, so cancel and stream resume
-            work from any replica. Only replaces in-memory defaults: an
-            explicitly configured cancellation manager or event stream is never
-            overridden. Also works against Valkey (Redis-protocol compatible).
+            clients. Wires the distributed cancellation manager, the steering
+            manager and the Redis event stream from shared clients, so cancel,
+            steer and stream resume work from any replica. Only replaces
+            in-memory defaults: an explicitly configured cancellation manager,
+            steering manager or event stream is never overridden. Also works against Valkey (Redis-protocol compatible).
 
     Multi-replica uniformity: the timing and budget fields
     (``lock_grace_seconds``, ``stop_timeout_seconds``, ``retention_seconds``,

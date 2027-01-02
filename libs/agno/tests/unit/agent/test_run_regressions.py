@@ -1148,7 +1148,7 @@ async def test_cancel_of_hitl_continue_while_waiting_for_a_slot_is_paused():
         patch("agno.agent._session.asave_session", new_callable=AsyncMock),
         patch("agno.agent._session.asave_run", new_callable=AsyncMock),
         patch("agno.os.event_streams.get_event_stream", return_value=stream),
-        patch("agno.agent._run.acleanup_run", new_callable=AsyncMock),
+        patch("agno.agent._run.acleanup_run", new_callable=AsyncMock) as mock_cleanup,
     ):
         mock_slot.return_value.__aenter__ = AsyncMock(side_effect=RunCancelledException("r-1"))
         mock_slot.return_value.__aexit__ = AsyncMock()
@@ -1157,3 +1157,5 @@ async def test_cancel_of_hitl_continue_while_waiting_for_a_slot_is_paused():
 
     assert session_run.status == RunStatus.cancelled
     assert session_run.cancellation_stage is CancellationStage.paused
+    # The cleanup is told which run ended, so the steers still held for it are dropped
+    mock_cleanup.assert_awaited_once_with("r-1", session_run)

@@ -37,6 +37,10 @@ def isolate_run_cancellation_state():
 
     Restores the manager and its explicitly-set flag directly rather than via
     set_cancellation_manager(), which would force the flag to True.
+
+    A run's owner is kept for as long as its registration is, so both go together:
+    a test that registers a run and stubs out the code that would clean it up
+    otherwise leaves an owner that the steer route reads for the next test's run.
     """
     original_manager = cancel_module._cancellation_manager
     original_explicitly_set = cancel_module._cancellation_manager_explicitly_set
@@ -48,6 +52,8 @@ def isolate_run_cancellation_state():
         with original_manager._lock:
             original_manager._cancelled_runs.clear()
             original_manager._member_runs.clear()
+            original_manager._run_owners.clear()
+    cancel_module._local_runs = cancel_module._LocalRuns()
 
 
 @pytest.fixture

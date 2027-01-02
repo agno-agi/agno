@@ -1,5 +1,20 @@
 from abc import ABC, abstractmethod
-from typing import Dict, Set
+from dataclasses import dataclass
+from typing import Dict, Optional, Set
+
+
+@dataclass(frozen=True)
+class RunOwner:
+    """Who a run belongs to while it executes: its agent or team, its session and its user.
+
+    ``execution_id`` tells one execution of the run from another under the same run id.
+    """
+
+    component_type: str
+    component_id: Optional[str] = None
+    session_id: Optional[str] = None
+    user_id: Optional[str] = None
+    execution_id: Optional[str] = None
 
 
 class BaseRunCancellationManager(ABC):
@@ -8,6 +23,10 @@ class BaseRunCancellationManager(ABC):
     This class can be extended to implement custom cancellation logic.
     Use set_cancellation_manager() to replace the global instance with your own.
     """
+
+    # Whether this manager is shared with other processes: it then lists the runs of all of them,
+    # and a run it does not list executes nowhere. Set it to False on a manager of one process.
+    reaches_other_processes: bool = True
 
     @abstractmethod
     def register_run(self, run_id: str) -> None:
@@ -84,6 +103,40 @@ class BaseRunCancellationManager(ABC):
     async def aget_active_runs(self) -> Dict[str, bool]:
         """Get all currently tracked runs and their cancellation status (async version)."""
         pass
+
+    def is_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it: it executes where this manager reaches.
+
+        A run registers itself when it starts or is continued and is removed when it ends, so this
+        is true for a run in flight whatever its stored row still says. The default lists every
+        run; override it when the manager can answer for one.
+        """
+        return self.get_active_runs().get(run_id) is False
+
+    async def ais_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it (async version)."""
+        return (await self.aget_active_runs()).get(run_id) is False
+
+    # Who an executing run belongs to. Default no-ops so existing custom managers stay
+    # instantiable; a run whose owner is not kept is known by its stored row only.
+    def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to, until the run is cleaned up.
+
+        The first owner stays: a second run registering under the same id must not take the run over.
+        """
+        pass
+
+    async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to (async version)."""
+        pass
+
+    def get_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to, or None when it is not known."""
+        return None
+
+    async def aget_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to (async version)."""
+        return None
 
     # Member-run tracking (team cancel-cascade). Default no-ops so existing custom
     # managers stay instantiable; override these to support team cancel-cascade.

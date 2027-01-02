@@ -183,7 +183,7 @@ async def _execute_background(
                 await on_failure()
         except Exception:
             log_error(f"Failed to persist cancelled background run {run.run_id}", exc_info=True)
-        await acleanup_run(run.run_id)
+        await acleanup_run(run.run_id, run)
     except asyncio.CancelledError:
         if not is_worker_managed(run.run_id) and run.status != RunStatus.paused:
             with suppress(Exception):
@@ -199,7 +199,7 @@ async def _execute_background(
                 await on_failure()
         except Exception:
             log_error(f"Failed to persist error for background run {run.run_id}", exc_info=True)
-        await acleanup_run(run.run_id)
+        await acleanup_run(run.run_id, run)
     finally:
         try:
             if on_terminal is not None:

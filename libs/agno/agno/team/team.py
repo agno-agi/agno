@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 from agno.registry.registry import Registry
 from agno.run import RunContext, RunStatus
 from agno.run.agent import RunEvent, RunOutput, RunOutputEvent
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import (
     TeamRunEvent,
     TeamRunOutput,
@@ -857,6 +858,28 @@ class Team:
     @staticmethod
     async def acancel_run(run_id: str) -> bool:
         return await _run.acancel_run(run_id=run_id)
+
+    @staticmethod
+    def steer_run(run_id: str, input: str) -> RunSteer:
+        """Send a message to a team run while it executes.
+
+        The leader takes it in after its current tool batch, or once it has answered when
+        no tool is running, as a user message its next model call sees. A member that is
+        working is not interrupted.
+
+        Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it,
+        and the returned ``RunSteer`` says only that it is held. A steer for an unknown or finished
+        run stays held until the steering manager's TTL: no run reads it, unless one starts or continues
+        under that ``run_id`` in the meantime, which takes it in. Check
+        ``agno.run.cancel.is_run_executing(run_id)`` first when that matters; the AgentOS steer
+        endpoint does, and answers 404 or 409 instead.
+        """
+        return _run.steer_run(run_id, input)
+
+    @staticmethod
+    async def asteer_run(run_id: str, input: str) -> RunSteer:
+        """Send a message to a team run while it executes (async version). Fire-and-forget, like ``steer_run``."""
+        return await _run.asteer_run(run_id, input)
 
     def fork_session(
         self,

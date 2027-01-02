@@ -631,6 +631,7 @@ async def verify_run_belongs_to_component(
     component_id: str,
     run_id: Optional[str] = None,
     session_id: Optional[str] = None,
+    require_run: bool = False,
 ) -> None:
     """Bind the run and session a request names to the path component the per-resource
     gate authorised, for RBAC callers who are NOT isolation-scoped.
@@ -649,6 +650,10 @@ async def verify_run_belongs_to_component(
     cancel-before-start legitimately targets a run that has no row yet, and the other
     verbs 404 on their own. A mismatch is a 404, masking the run's existence exactly as
     the owner check does.
+
+    ``require_run`` is for a verb that must not act on a run it cannot tie to the component:
+    a run with no row is then a 404 too. A steer puts a message in front of the run's model,
+    so unlike a cancel it is not accepted on the run_id alone.
     """
     if not getattr(request.state, "authorization_enabled", False):
         return
@@ -657,6 +662,8 @@ async def verify_run_belongs_to_component(
     ):
         return
     if db is None or isinstance(db, RemoteDb):
+        if require_run:
+            raise HTTPException(status_code=404, detail="Run not found")
         return
 
     async def _get_session(sid: str):
@@ -687,6 +694,8 @@ async def verify_run_belongs_to_component(
     if run_id and run is None:
         run = await _get_run(run_id)
     if run is not None and not run_matches_component(run, component_type, component_id):
+        raise HTTPException(status_code=404, detail="Run not found")
+    if require_run and run_id and run is None:
         raise HTTPException(status_code=404, detail="Run not found")
 
 

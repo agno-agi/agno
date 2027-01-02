@@ -19,6 +19,7 @@ from agno.models.base import Model
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run.agent import RunOutputEvent
+from agno.run.steer import AsyncToolBatchCallback, BaseToolBatchCallback, ToolBatchCallback
 from agno.run.team import TeamRunOutputEvent
 from agno.utils.log import log_debug, log_warning
 from agno.utils.merge_dict import merge_dictionaries
@@ -269,14 +270,37 @@ class _FallbackAttempt:
         self.seed_len = len(self.messages) if self.messages is not None else 0
         self.written: List[Message] = []
         self.handed_over = False
+        # The run's tool-batch callback as this attempt uses it, when it is one that takes steers in.
+        self.callback: Optional[BaseToolBatchCallback] = None
         after_tool_results = self.kwargs.get("after_tool_results")
-        if after_tool_results is not None:
+        if isinstance(after_tool_results, BaseToolBatchCallback):
+            if self.messages is not None:
+                # It adds to the messages the model reads next (a steer) and stores them (a checkpoint):
+                # it has to act on this attempt's list. The model loop asks it more than to be called,
+                # so it observes the sync instead of being wrapped in a function.
+                self.callback = after_tool_results.for_messages(self.messages)._observing(self._synced)
+                self.kwargs["after_tool_results"] = self.callback
+        elif after_tool_results is not None:
             # Returns whatever the callback returns, so an async callback's coroutine is still awaited
             def _synced_after_tool_results(model_response: ModelResponse) -> Any:
                 self.sync()
                 return after_tool_results(model_response)
 
             self.kwargs["after_tool_results"] = _synced_after_tool_results
+
+    def _synced(self, model_response: ModelResponse) -> ModelResponse:
+        self.sync()
+        return model_response
+
+    def messages_kept(self) -> None:
+        """After the call succeeded: the steers this attempt took in are in the caller's list, and are acknowledged."""
+        if isinstance(self.callback, ToolBatchCallback):
+            self.callback.messages_kept()
+
+    async def amessages_kept(self) -> None:
+        """Async variant of :meth:`messages_kept`."""
+        if isinstance(self.callback, AsyncToolBatchCallback):
+            await self.callback.messages_kept()
 
     def sync(self) -> None:
         """Replace what the last sync wrote with what the fallback has added so far."""
@@ -368,9 +392,17 @@ class _CompletedTools:
         self._merge(view, earlier, current)
         return view
 
+    def _observed(self, model_response: ModelResponse) -> ModelResponse:
+        self._record(model_response)
+        return self._checkpoint_view(model_response)
+
     def watch(self, kwargs: dict) -> dict:
         watched = dict(kwargs)
         after_tool_results = kwargs.get("after_tool_results")
+        if isinstance(after_tool_results, BaseToolBatchCallback):
+            # The model loop asks this callback more than to be called: it is observed, not wrapped.
+            watched["after_tool_results"] = after_tool_results._observing(self._observed)
+            return watched
 
         def _watched(model_response: ModelResponse) -> Any:
             self._record(model_response)
@@ -385,6 +417,9 @@ class _CompletedTools:
         """Async variant of :meth:`watch`: the async model loop awaits the hook."""
         watched = dict(kwargs)
         after_tool_results = kwargs.get("after_tool_results")
+        if isinstance(after_tool_results, BaseToolBatchCallback):
+            watched["after_tool_results"] = after_tool_results._observing(self._observed)
+            return watched
 
         async def _watched(model_response: ModelResponse) -> None:
             self._record(model_response)
@@ -715,24 +750,28 @@ def _call_fallback(fallback: Model, method_name: str, kwargs: dict) -> ModelResp
     """Call one fallback in a :class:`_FallbackAttempt`."""
     attempt = _FallbackAttempt(kwargs)
     try:
-        return getattr(fallback, method_name)(**attempt.kwargs)
+        result = getattr(fallback, method_name)(**attempt.kwargs)
     except _SWITCHABLE_ERRORS:
         attempt.hand_over()
         raise
     finally:
         attempt.sync()
+    attempt.messages_kept()
+    return result
 
 
 async def _acall_fallback(fallback: Model, method_name: str, kwargs: dict) -> ModelResponse:
     """Async variant of :func:`_call_fallback`."""
     attempt = _FallbackAttempt(kwargs)
     try:
-        return await getattr(fallback, method_name)(**attempt.kwargs)
+        result = await getattr(fallback, method_name)(**attempt.kwargs)
     except _SWITCHABLE_ERRORS:
         attempt.hand_over()
         raise
     finally:
         attempt.sync()
+    await attempt.amessages_kept()
+    return result
 
 
 def _stream_fallback(fallback: Model, kwargs: dict) -> Iterator[StreamEvent]:
@@ -748,6 +787,7 @@ def _stream_fallback(fallback: Model, kwargs: dict) -> Iterator[StreamEvent]:
         raise
     finally:
         attempt.sync()
+    attempt.messages_kept()
 
 
 async def _astream_fallback(fallback: Model, kwargs: dict) -> AsyncIterator[StreamEvent]:
@@ -763,6 +803,7 @@ async def _astream_fallback(fallback: Model, kwargs: dict) -> AsyncIterator[Stre
         raise
     finally:
         attempt.sync()
+    await attempt.amessages_kept()
 
 
 def _next_call_kwargs(completed: Optional[_CompletedTools], kwargs: dict) -> dict:

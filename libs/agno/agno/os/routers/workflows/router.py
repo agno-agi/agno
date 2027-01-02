@@ -89,6 +89,7 @@ from agno.os.utils import (
     afinalize_continue_stream,
     allow_draft_preview,
     amark_continue_stream_running,
+    arefuse_run_id_in_use,
     factory_row_handle,
     find_factory_by_id,
     format_sse_event,
@@ -1855,6 +1856,7 @@ def get_workflow_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, create_workflow_run)
+        await arefuse_run_id_in_use(request, kwargs.get("run_id"))
         if await is_form_field_omitted(request, "stream"):
             stream = True
 
