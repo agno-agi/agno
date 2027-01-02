@@ -517,6 +517,21 @@ async def test_same_origin_redirects_keep_headers_and_bodies(wire):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [True, False])
+@pytest.mark.parametrize("status", [307, 308])
+async def test_knowledge_preview_never_replays_post(wire, sync, status):
+    requests, replies = wire
+    replies.extend([httpx.Response(status, headers={"Location": "/api/knowledge/refresh"}), "PENDING"])
+    client = AgentOSClient(BASE)
+    with pytest.raises(httpx.HTTPStatusError):
+        if sync:
+            client.preview_knowledge_refresh_sync("docs", reindex=True)
+        else:
+            await client.preview_knowledge_refresh("docs", reindex=True)
+    assert [(r.method, r.url.path) for r in requests] == [("POST", "/api/knowledge/refresh/preview")]
+
+
+@pytest.mark.asyncio
 async def test_redirect_origin_checked_at_every_hop_and_no_background_replay(wire):
     requests, replies = wire
     local = "/canonical"

@@ -14,6 +14,11 @@ Select a suite to read its questions and tags. Add `--json-output cases.json`
 to save the full structured listing. Discovery runs no models, searches or judges.
 See [the complete comparison](#follow-one-question-from-search-to-answer) below.
 
+Try [repeated_runs.py](repeated_runs.py) with `--repeat 3` to see an answer
+fail once and a guide move down the ranking. The example runs offline.
+See [Repeat a selection](../suite/README.md#repeat-a-selection) for thresholds,
+session isolation, saved reports and comparisons.
+
 ## Evaluate retrieval
 
 Run `python search.py` here for an offline example. For `indexes.py` use existing

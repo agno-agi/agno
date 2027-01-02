@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from agno.eval.comparison import SuiteComparison
     from agno.eval.performance import PerformanceEval, PerformanceResult
     from agno.eval.reliability import ReliabilityEval, ReliabilityResult
+    from agno.eval.repeat import RepeatedResult
     from agno.eval.runner import EvaluationResults, arun_evals, run_evals
     from agno.eval.search import SearchCase, SearchCaseResult, SearchEval, SearchEvalResult
     from agno.eval.suite import (
@@ -34,6 +35,7 @@ __all__ = [
     "AgentAsJudgeResult",
     "BaseEval",
     "EvaluationResults",
+    "RepeatedResult",
     "run_evals",
     "arun_evals",
     "Case",
@@ -65,6 +67,10 @@ def __getattr__(name: str):
         from agno.eval._observations import RetrievalExpectation
 
         return RetrievalExpectation
+    if name == "RepeatedResult":
+        from agno.eval.repeat import RepeatedResult
+
+        return RepeatedResult
     if name == "SuiteComparison":
         from agno.eval.comparison import SuiteComparison
 

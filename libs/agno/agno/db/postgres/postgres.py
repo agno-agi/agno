@@ -33,6 +33,7 @@ from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schem
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
     METRICS_STALE_KEYS_LIMIT,
+    _is_table_creation_conflict,
     _session_data_with_name,
     apply_sorting,
     build_component_metrics_legacy_runs_table,
@@ -444,6 +445,8 @@ class PostgresDb(BaseDb):
     def _create_all_tables(self):
         """Create all tables for the database."""
         tables_to_create = [
+            # Resolve concurrent creation of the version table before any other table needs a stamp.
+            (self.versions_table_name, "versions"),
             (self.session_table_name, "sessions"),
             (self.runs_table_name, "runs"),
             (self.memory_table_name, "memories"),
@@ -452,7 +455,6 @@ class PostgresDb(BaseDb):
             (self.metrics_refreshes_table_name, "metrics_refreshes"),
             (self.eval_table_name, "evals"),
             (self.knowledge_table_name, "knowledge"),
-            (self.versions_table_name, "versions"),
             (self.components_table_name, "components"),
             (self.component_configs_table_name, "component_configs"),
             (self.component_links_table_name, "component_links"),
@@ -470,7 +472,8 @@ class PostgresDb(BaseDb):
             # tables registered only as an FK side effect of another reflection
             if not self.table_exists(table_name):
                 self._invalidate_table_cache(table_name)
-            self._get_or_create_table(table_name=table_name, table_type=table_type, create_table_if_not_found=True)
+            # Resolve concurrent creates and continue provisioning the remaining tables.
+            self._get_table_on_first_use(table_type, table_name)
 
     def _create_table(self, table_name: str, table_type: str) -> Table:
         """
@@ -682,9 +685,7 @@ class PostgresDb(BaseDb):
             # Concurrent CREATE TABLE may lose the catalog's uniqueness race.
             # The caller still receives the exception and decides whether it can
             # resolve the winner; an existing winner is not a database outage.
-            cause = getattr(e, "orig", e)
-            sqlstate = getattr(cause, "sqlstate", getattr(cause, "pgcode", None))
-            if sqlstate in ("42P07", "23505") and self.table_exists(table_name):
+            if _is_table_creation_conflict(e) and self.table_exists(table_name):
                 log_debug(f"Concurrent table creation: {self.db_schema}.{table_name}", log_level=2)
             else:
                 # Unregister the failed Table so a retry isn't rejected as "already defined".
@@ -1048,7 +1049,7 @@ class PostgresDb(BaseDb):
 
     def get_latest_schema_version(self, table_name: str):
         """Get the latest version of the database schema."""
-        table = self._get_table(table_type="versions", create_table_if_not_found=True)
+        table = self._get_table_on_first_use("versions", self.versions_table_name)
         if table is None:
             return "2.0.0"
         with self.Session() as sess:
@@ -1064,7 +1065,7 @@ class PostgresDb(BaseDb):
 
     def upsert_schema_version(self, table_name: str, version: str) -> None:
         """Upsert the schema version into the database."""
-        table = self._get_table(table_type="versions", create_table_if_not_found=True)
+        table = self._get_table_on_first_use("versions", self.versions_table_name)
         if table is None:
             return
         current_datetime = datetime.now().isoformat()
@@ -3214,9 +3215,7 @@ class PostgresDb(BaseDb):
             return self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
             # Another replica may have completed the first-time DDL meanwhile.
-            cause = getattr(exc, "orig", exc)
-            sqlstate = getattr(cause, "sqlstate", getattr(cause, "pgcode", None))
-            if sqlstate not in ("42P07", "23505") or not self.table_exists(table_name):
+            if not _is_table_creation_conflict(exc) or not self.table_exists(table_name):
                 raise
             self._invalidate_table_cache(table_name)
             return self._get_table(table_type=table_type)
@@ -9132,16 +9131,7 @@ class PostgresDb(BaseDb):
         Stores without this optional hook retain lazy initialization. Propagate
         provisioning failures so the worker can report unavailable storage.
         """
-        try:
-            table = self._get_table(table_type="jobs", create_table_if_not_found=True)
-        except Exception as exc:
-            # Another replica may have completed the first-time DDL meanwhile.
-            cause = getattr(exc, "orig", exc)
-            sqlstate = getattr(cause, "sqlstate", getattr(cause, "pgcode", None))
-            if sqlstate not in ("42P07", "23505") or not self.table_exists(self.job_table_name):
-                raise
-            self._invalidate_table_cache(self.job_table_name)
-            table = self._get_table(table_type="jobs")
+        table = self._get_table_on_first_use("jobs", self.job_table_name)
         if table is None:
             raise RuntimeError("Job queue table is unavailable after provisioning")
 

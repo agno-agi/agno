@@ -16,7 +16,8 @@ import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
-from inspect import isawaitable, iscoroutine, iscoroutinefunction
+from functools import partial
+from inspect import isawaitable, iscoroutine, iscoroutinefunction, signature
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -32,6 +33,7 @@ from typing import (
     Tuple,
     Union,
     cast,
+    overload,
 )
 from uuid import uuid4
 
@@ -52,7 +54,7 @@ from agno.eval.metrics import (
     ToolCalls,
 )
 from agno.eval.reliability import ReliabilityEval
-from agno.eval.search import SearchCase, _tags
+from agno.eval.search import SearchCase, _positive, _tags
 from agno.filters import FilterExpr
 from agno.knowledge import Knowledge
 from agno.knowledge.page import SearchUnavailable
@@ -77,8 +79,27 @@ from agno.utils.serialize import json_serializer, to_json_types
 if TYPE_CHECKING:
     from rich.console import Console
     from rich.status import Status
+    from typing_extensions import TypedDict, Unpack
 
+    from agno.eval.repeat import RepeatedResult
     from agno.eval.search import SearchEval
+
+    class _SuiteOptions(TypedDict, total=False):
+        agent: Optional[Agent]
+        team: Optional[Team]
+        name: Optional[str]
+        tag: Optional[str]
+
+    class _CaseOptions(TypedDict, total=False):
+        tag: Optional[str]
+        name: Optional[str]
+        default_timeout: int
+        judge_model: Optional[Model]
+        db: Optional[Union[BaseDb, AsyncBaseDb]]
+        on_case_start: Optional[Callable[["Case"], None]]
+        on_case_end: Optional[Callable[["Case", "CaseResult"], None]]
+        on_run_event: Optional[Callable[["Case", RunOutputEvent], None]]
+
 
 __all__ = [
     "Case",
@@ -136,8 +157,9 @@ class Case:
     # value ("context") is passed to teardown. teardown always runs once setup has
     # completed (pass, fail, error, timeout) and receives (context, result) so it can
     # inspect result.error / result.timed_out. Sync callables run via
-    # asyncio.to_thread; async callables are awaited.
-    setup: Optional[Callable[[], Any]] = None
+    # asyncio.to_thread; async callables are awaited. A required session_id
+    # parameter lets setup seed earlier turns in this case's actual session.
+    setup: Optional[Callable[..., Any]] = None
     teardown: Optional[Callable[[Any, "CaseResult"], Any]] = None
 
     scorer: Optional[Scorer] = None
@@ -316,6 +338,12 @@ class EvalSuite:
             for c in self.select(tag=tag, name=name)
         )
 
+    @overload
+    def run(self, *, repeat: Literal[1] = 1, **kwargs: "Unpack[_SuiteOptions]") -> "SuiteResult": ...
+
+    @overload
+    def run(self, *, repeat: int, **kwargs: "Unpack[_SuiteOptions]") -> "Union[SuiteResult, RepeatedResult]": ...
+
     def run(
         self,
         *,
@@ -323,9 +351,16 @@ class EvalSuite:
         team: Optional[Team] = None,
         name: Optional[str] = None,
         tag: Optional[str] = None,
-    ) -> "SuiteResult":
+        repeat: int = 1,
+    ) -> "Union[SuiteResult, RepeatedResult]":
         """Run this suite or a subset with an optional one-run replacement target."""
-        return asyncio.run(self.arun(agent=agent, team=team, name=name, tag=tag))
+        return asyncio.run(self.arun(agent=agent, team=team, name=name, tag=tag, repeat=repeat))
+
+    @overload
+    async def arun(self, *, repeat: Literal[1] = 1, **kwargs: "Unpack[_SuiteOptions]") -> "SuiteResult": ...
+
+    @overload
+    async def arun(self, *, repeat: int, **kwargs: "Unpack[_SuiteOptions]") -> "Union[SuiteResult, RepeatedResult]": ...
 
     async def arun(
         self,
@@ -334,8 +369,16 @@ class EvalSuite:
         team: Optional[Team] = None,
         name: Optional[str] = None,
         tag: Optional[str] = None,
-    ) -> "SuiteResult":
+        repeat: int = 1,
+    ) -> "Union[SuiteResult, RepeatedResult]":
         """Run selected cases asynchronously. Overrides apply only to this run."""
+        if _positive(repeat, "repeat") > 1:
+            suite = self
+            if agent is not None or team is not None:
+                suite = replace(
+                    self, agent=agent, team=team, cases=tuple(replace(c, agent=None, team=None) for c in self.cases)
+                )
+            return await arun_cases(suite, repeat=repeat, name=name, tag=tag)
         selected = self._resolve(tag=tag, name=name, agent=agent, team=team)
         if not selected:
             raise ValueError("no cases selected")
@@ -488,6 +531,8 @@ class SuiteResult:
 
     def compare(self, baseline: "SuiteResult") -> SuiteComparison:
         """Align two recorded results. No target or scorer runs during comparison."""
+        if not isinstance(baseline, SuiteResult):
+            raise ValueError("select two single suite runs")
         for suite in (self, baseline):
             if len({row.name for row in suite.results}) != len(suite.results):
                 raise ValueError("comparison requires unique case names")
@@ -1027,6 +1072,30 @@ async def _score_checks(
         )
 
 
+def _new_session_id(case: Case) -> str:
+    # Fit a 128-character column and keep the id usable in the session route.
+    return f"eval-{case.name[:100].replace('/', '-')}-{uuid4().hex[:8]}"
+
+
+def _accepts_session_id(hook: Callable[..., Any], *, repeated: bool) -> bool:
+    try:
+        parameter = signature(hook).parameters.get("session_id")
+    except (TypeError, ValueError):
+        return False
+    return (
+        parameter is not None
+        and (repeated or parameter.default is parameter.empty)
+        and parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+    )
+
+
+def _session_setup(hook: Callable[..., Any], session_id: str, *, repeated: bool = False) -> Callable[..., Any]:
+    """Keep single-run hook defaults, but override pinned defaults when a round remaps the session."""
+    if _accepts_session_id(hook, repeated=repeated):
+        return partial(hook, session_id=session_id)
+    return hook
+
+
 async def _arun_case(
     case: Case,
     *,
@@ -1042,10 +1111,7 @@ async def _arun_case(
         agent_id=_component_id(case) if case.agent is not None else None,
         team_id=_component_id(case) if case.team is not None else None,
         question=_input_text(case),
-        # Dedicated session per case so eval traffic doesn't pollute the agent or team's history,
-        # unless the case names the session to run in. The name is cut to fit a 128-char column and a
-        # "/" is replaced so the session route can fetch the id.
-        session_id=case.session_id or f"eval-{case.name[:100].replace('/', '-')}-{uuid4().hex[:8]}",
+        session_id=case.session_id or _new_session_id(case),
     )
     timeout = case.timeout_seconds if case.timeout_seconds is not None else default_timeout
     judge_model = cast(Optional[Model], case.judge_model or judge_model)
@@ -1061,7 +1127,7 @@ async def _arun_case(
     setup_completed = True
     if case.setup is not None:
         try:
-            context = await _call_hook(case.setup)
+            context = await _call_hook(_session_setup(case.setup, result.session_id))
         except Exception as exc:
             _append_error(result, f"setup: {type(exc).__name__}: {exc}")
             setup_completed = False
@@ -1108,6 +1174,18 @@ async def _arun_case(
     return result
 
 
+@overload
+async def arun_cases(
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: Literal[1] = 1, **kwargs: "Unpack[_CaseOptions]"
+) -> SuiteResult: ...
+
+
+@overload
+async def arun_cases(
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: int, **kwargs: "Unpack[_CaseOptions]"
+) -> "Union[SuiteResult, RepeatedResult]": ...
+
+
 async def arun_cases(
     cases: Union[EvalSuite, Sequence[Case]],
     *,
@@ -1119,11 +1197,13 @@ async def arun_cases(
     on_case_start: Optional[Callable[[Case], None]] = None,
     on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
     on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
-) -> SuiteResult:
-    """Run the selected cases sequentially and return a SuiteResult.
+    repeat: int = 1,
+) -> "Union[SuiteResult, RepeatedResult]":
+    """Run the selected cases sequentially and retain every repetition.
 
     Args:
         cases: The cases to select from, or an EvalSuite.
+        repeat: Return a RepeatedResult when greater than one. Requires unique case names.
         tag: Keep only cases with this tag.
         name: Keep only the case with this name.
         default_timeout: Per-case timeout in seconds, when Case.timeout_seconds is None.
@@ -1145,6 +1225,26 @@ async def arun_cases(
     fires on a cancelled RunOutput - a server-side cancel_run, or a KeyboardInterrupt
     agno converts into one.
     """
+    if _positive(repeat, "repeat") > 1:
+        from agno.eval.repeat import RepeatedResult
+        from agno.eval.runner import arun_evals
+
+        suite = cases if isinstance(cases, EvalSuite) else EvalSuite("cases", cases)
+        group = await arun_evals(
+            [suite],
+            repeat=repeat,
+            tag=tag,
+            name=name,
+            default_timeout=default_timeout,
+            judge_model=judge_model,
+            db=db,
+            on_case_start=on_case_start,
+            on_case_end=on_case_end,
+            on_run_event=on_run_event,
+        )
+        report = group.results[suite.id]
+        assert isinstance(report, RepeatedResult)
+        return report
     pool = cases.cases if isinstance(cases, EvalSuite) else tuple(cases)
     selected = (
         cases._resolve(tag=tag, name=name)
@@ -1223,6 +1323,18 @@ async def _arun_selected(
     return SuiteResult(results=results, manifest=manifest, sampled=sampled, _metrics=suite.metrics if suite else ())
 
 
+@overload
+def run_cases(
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: Literal[1] = 1, **kwargs: "Unpack[_CaseOptions]"
+) -> SuiteResult: ...
+
+
+@overload
+def run_cases(
+    cases: Union[EvalSuite, Sequence[Case]], *, repeat: int, **kwargs: "Unpack[_CaseOptions]"
+) -> "Union[SuiteResult, RepeatedResult]": ...
+
+
 def run_cases(
     cases: Union[EvalSuite, Sequence[Case]],
     *,
@@ -1234,11 +1346,13 @@ def run_cases(
     on_case_start: Optional[Callable[[Case], None]] = None,
     on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
     on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
-) -> SuiteResult:
+    repeat: int = 1,
+) -> "Union[SuiteResult, RepeatedResult]":
     """Sync wrapper over arun_cases. The whole suite runs on a single event loop."""
     return asyncio.run(
         arun_cases(
             cases,
+            repeat=repeat,
             tag=tag,
             name=name,
             default_timeout=default_timeout,
@@ -1407,8 +1521,10 @@ async def acli(
     elif not isinstance(cases, EvalSuite) and any(not isinstance(c, Case) for c in cases):
         group = list(cast(Sequence[Evaluation], cases))
     parser = argparse.ArgumentParser(description="Run the eval suite, or a subset with --name/--tag.")
-    if group:
+    parser.add_argument("--repeat", type=int, default=1, help="Run the same selection this many times")
+    if group or isinstance(cases, EvalSuite):
         parser.add_argument("--suite")
+    if group:
         parser.add_argument("--limit", type=int)
         parser.add_argument("--workers", type=int)
     parser.add_argument(
@@ -1438,6 +1554,9 @@ async def acli(
         return exc.code if isinstance(exc.code, int) else 2
 
     console = Console()
+    if args.repeat < 1:
+        console.print("--repeat must be a positive integer", style="red")
+        return 2
     if args.compare:
         try:
             if args.name or args.tag or args.list_cases or getattr(args, "limit", None):
@@ -1453,6 +1572,14 @@ async def acli(
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             console.print(str(exc), markup=False, style="red")
             return 2
+    if not group and ((args.repeat > 1 and not args.list_cases) or getattr(args, "suite", None)):
+        try:
+            group = [cases if isinstance(cases, EvalSuite) else EvalSuite("cases", cast(Sequence[Case], cases))]
+        except ValueError as exc:
+            console.print(str(exc), markup=False, style="red")
+            return 2
+        args.limit = args.workers = None
+        args.suite = getattr(args, "suite", None)
     selected: List[Case] = []
     registered = cases if isinstance(cases, EvalSuite) else None
     if group:
@@ -1541,7 +1668,7 @@ async def acli(
             console.print(escape(str(exc)))
             return 2
 
-    if setup is not None:
+    if setup is not None and args.repeat == 1:
         try:
             await _call_hook(setup)
         except Exception as exc:
@@ -1642,7 +1769,48 @@ async def acli(
         raise
 
     if group:
+        from agno.eval.repeat import _conversation
+
         total = sum(len(ev.select(tag=args.tag, name=args.name)) for ev in group if isinstance(ev, EvalSuite))
+        round_total = total
+        unseeded = []
+        if args.repeat > 1:
+            for ev in group:
+                if isinstance(ev, SearchEval):
+                    round_total += len(ev.select(tag=args.tag, name=args.name, limit=args.limit))
+                    continue
+                seen = set()
+                for case in ev._resolve(tag=args.tag, name=args.name):
+                    key = _conversation(case)
+                    if not case.session_id or key in seen:
+                        continue
+                    seen.add(key)
+                    if case.setup is None or not _accepts_session_id(case.setup, repeated=True):
+                        unseeded.append(case.name)
+
+        round_number = completed = 0
+
+        async def start_round() -> None:
+            nonlocal round_number, completed
+            round_number += 1
+            completed = 0
+            if round_number == 1 and unseeded:
+                console.print(
+                    f"Using fresh sessions for {', '.join(unseeded)}. Stored history is not loaded. "
+                    "Seed each conversation with a case setup(session_id) hook.",
+                    markup=False,
+                    style="yellow",
+                )
+            console.print(f"Round {round_number}/{args.repeat}", style="bold")
+            if setup is not None:
+                await _call_hook(setup)
+
+        def show_progress(case: Union[Case, SearchCase], result: Any) -> None:
+            nonlocal completed
+            completed += 1
+            name = case.name if isinstance(case, Case) else case.name or case.query
+            console.print(f"  {completed}/{round_total}  {name}", markup=False, style="dim")
+
         renderer = _CliRenderer(console=console, total=total, verbose=args.verbose)
         try:
             aggregate = await arun_evals(
@@ -1655,7 +1823,9 @@ async def acli(
                 db=db,
                 judge_model=judge_model,
                 metadata=metadata,
-                on_case_end=renderer.on_case_end,
+                on_case_end=renderer.on_case_end if args.repeat == 1 else show_progress,
+                repeat=args.repeat,
+                setup=start_round if args.repeat > 1 else None,
             )
             for report in aggregate.results.values():
                 _report(console, report, verbose=args.verbose and not (total > 1 and isinstance(report, SuiteResult)))

@@ -11,6 +11,7 @@ stopping at application construction.
 |---|---|
 | `basic.py` | Serve one SQLite- and Chroma-backed knowledge base shared with an agent. |
 | `rest_api_knowledge.py` | Upload, poll, list, search, delete, and verify knowledge content over HTTP. |
+| `refresh.py` | Preview or refresh a managed site on a running AgentOS. |
 
 ## Prerequisites
 
@@ -66,13 +67,52 @@ docs = DocsKnowledge(name="Product docs", db=db, url=environ["DOCS_URL"])
 app = AgentOS(db=db, knowledge=[docs], queue=QueueConfig(durable=True, db=db)).get_app()
 ```
 
-Startup leaves the index alone. Run `agno knowledge refresh` or set
-`AGENTOS_URL` to the running server and run
+AgentOS calls `await docs.asetup()` during startup. It creates or validates the
+storage tables and indexes, even if the collection has no pages yet. Each
+replica runs setup once per collection instance, including when several agents
+share it. PostgreSQL locks coordinate first setup across replicas.
+
+Startup also prepares `WebsiteKnowledge` and `Knowledge(page_store=...)`.
+AgentOS discovers these collections on agents and teams, even when you omit
+`AgentOS(knowledge=...)`. Ordinary and remote collections skip this step.
+
+If a pending migration can repair an older catalog, AgentOS logs a warning
+and starts. Run `POST /databases/all/migrate` to include separate Knowledge
+catalogs. After migration, `DocsKnowledge` and `WebsiteKnowledge` retry setup
+on the next read. For plain `Knowledge(page_store=...)`, call `setup()` or
+`await asetup()` again, or restart AgentOS.
+
+Other setup errors, including an unreachable database, stop startup. This
+also applies to collections discovered on agents. If a custom lifespan already
+prepared the collection, AgentOS reuses that setup for this startup. You can
+remove a hook that only calls `asetup()`. To manage all database provisioning yourself,
+pass `auto_provision_dbs=False`.
+
+Startup never fetches, refreshes, reindexes or embeds pages. Check the published
+count and preview the site before starting a refresh. Set `AGENTOS_URL` to the
+running server for the Python client.
+
+```sh
+agno knowledge status
+agno knowledge refresh --dry-run
+python cookbook/05_agent_os/10_knowledge/refresh.py --dry-run
+```
+
+The Python client also exposes `await client.get_knowledge_status()` and
+`await client.preview_knowledge_refresh(knowledge_id)`. Append `_sync` for
+synchronous callers. These use `GET /knowledge/status` and
+`POST /knowledge/refresh/preview`. Status lists collections with read access.
+Preview requires the same grants as submission and returns counts without
+starting a workflow. A matching path still needs a content check. Incomplete
+discovery leaves potential removals unknown.
+
+To publish content, run `agno knowledge refresh` or
 `python cookbook/05_agent_os/10_knowledge/refresh.py`. The client accepts an optional
 `KNOWLEDGE_ID` and uses `DEPLOYMENT_ID` as a retry key when set. Use a unique key
 per promotion. For retries across replicas, use shared PostgreSQL run storage.
 With SQLite and in-process execution, two replicas can start the same refresh.
-New and changed pages use embeddings.
+New and changed pages use embeddings. Use `agno knowledge refresh --verify`
+with read access to require at least one published page after the run.
 
 ### Control Plane and deployment clients
 
@@ -87,7 +127,9 @@ catalog can also store the runs when no AgentOS database is set.
 1. Send `POST /knowledge/refresh?knowledge_id=...` with an optional
    `Idempotency-Key` header. Omit the ID for one eligible collection. The JSON
    body is optional and accepts only `reason`, `force` and `reindex`. The two
-   flags default to false. A conflicting use of the same key returns 409.
+   flags default to false. To verify publication with status after the run,
+   include `require_read=true` in the query so AgentOS checks read access before
+   it starts any billable work. A conflicting use of the same key returns 409.
 2. Save the `run_id` in the 202 receipt. Poll `GET /knowledge/refresh/{run_id}`
    while the status is `PENDING` or `RUNNING`. Show `progress` while available.
    Require `COMPLETED` and a completed or unchanged report to pass a deployment.

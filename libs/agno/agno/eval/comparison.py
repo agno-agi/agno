@@ -7,7 +7,7 @@ from dataclasses import asdict, is_dataclass
 from statistics import mean, median
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 if TYPE_CHECKING:
     from agno.eval.suite import Case, EvalSuite
@@ -43,9 +43,21 @@ class CaseEvidence(BaseModel):
     tools_called: Optional[list[str]] = None
     duration_seconds: Optional[float] = None
     question: Optional[str] = None
+    pass_rate: Optional[float] = None
+    exclusion_reason: Optional[str] = None
     retrieval: dict[str, Any] = Field(default_factory=dict)
     timing: dict[str, Any] = Field(default_factory=dict)
     usage: dict[str, Any] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+        # Keep single-run JSON unchanged across Pydantic versions. Omit the return type to preserve OpenAPI fields.
+        data = handler(self)
+        if self.pass_rate is None:
+            data.pop("pass_rate", None)
+        if self.exclusion_reason is None:
+            data.pop("exclusion_reason", None)
+        return data
 
 
 class CaseComparison(BaseModel):
@@ -132,6 +144,8 @@ def _outcome(left: Optional[CaseEvidence], right: Optional[CaseEvidence]) -> Out
         return "skipped"
     if "ERROR" in (left.status, right.status):
         return "error"
+    if left.pass_rate is not None and right.pass_rate is not None and left.pass_rate != right.pass_rate:
+        return "improved" if right.pass_rate > left.pass_rate else "regressed"
     if left.status == right.status:
         return "unchanged"
     return "improved" if right.status == "PASS" else "regressed"
@@ -210,15 +224,14 @@ def compare_runs(
         )
         right = _evidence(b or {}, summary["status"]) if b is not None or name in current.get("cases", []) else None
         outcome = _outcome(left, right)
-        # A case that recorded a different question in each run: its verdicts do not measure the same thing.
-        if (
-            outcome in ("improved", "regressed", "unchanged")
-            and left
-            and right
-            and None not in (left.question, right.question)
-            and left.question != right.question
-        ):
-            outcome = "changed"
+        # Exclude unreliable pairs without changing the recorded verdict or completion count.
+        if outcome in ("improved", "regressed", "unchanged") and left and right:
+            if left.exclusion_reason or right.exclusion_reason:
+                outcome = "skipped"
+            elif None not in (left.question, right.question) and left.question != right.question:
+                outcome = "changed"
+            elif (a or {}).get("definition") != (b or {}).get("definition"):
+                outcome = "changed"
         pair = CaseComparison(name=name, baseline=left, candidate=right, outcome=outcome, scorers=[])
         matched = outcome in ("improved", "regressed", "unchanged")
         if matched and left and right:
@@ -227,8 +240,14 @@ def compare_runs(
             passed_after += int(right.status == "PASS")
             passed = left.status == right.status == "PASS"
             passed_both += int(passed)
-            xvals, yvals = _paired_values(left, passed), _paired_values(right, passed)
+            if left.pass_rate is not None and right.pass_rate is not None and a and b:
+                xvals, yvals = a["averages"].copy(), b["averages"].copy()
+                xvals["pass_rate"], yvals["pass_rate"] = left.pass_rate, right.pass_rate
+            else:
+                xvals, yvals = _paired_values(left, passed), _paired_values(right, passed)
             for key in sorted(xvals.keys() & yvals.keys()):
+                if key.endswith("_ms") and not passed:
+                    continue
                 pairs.setdefault(key, []).append((xvals[key], yvals[key]))
                 pair.deltas[key] = yvals[key] - xvals[key]
         first, second = _checks(a or {}), _checks(b or {})
@@ -252,7 +271,13 @@ def compare_runs(
             comparable=comparable,
             baseline_passed=passed_before,
             candidate_passed=passed_after,
-            pass_rate_delta=(passed_after - passed_before) / comparable if comparable else None,
+            pass_rate_delta=(
+                mean(y - x for x, y in pairs["pass_rate"])
+                if "pass_rate" in pairs
+                else (passed_after - passed_before) / comparable
+                if comparable
+                else None
+            ),
             counts=dict(Counter(row.outcome for row in rows)),
             passed_both=passed_both,
             paired=_paired_summary(pairs),
@@ -299,6 +324,87 @@ def _search_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _repeated_snapshot(data: dict[str, Any]) -> dict[str, Any]:
+    """Align case rates, never pair arbitrary rounds or treat errors as quality changes."""
+    summary = data["aggregate"]
+    search = data["configuration"]["type"] == "SearchEval"
+    recorded: dict[str, list[CaseEvidence]] = {}
+    incomplete_history: set[str] = set()
+    matching_rules = set()
+    for run in data["runs"]:
+        snapshot = _search_snapshot(run) if search else run
+        if search and not run.get("error"):
+            config = run["configuration"]
+            matching_rules.add((config["match_on"], config["deduplicate"]))
+            revision = run.get("corpus_revision") or run.get("metadata", {}).get("corpus_revision")
+            if revision is not None and revision != data["configuration"].get("corpus_revision"):
+                raise ValueError("inconsistent corpus revision in repeated report")
+        if snapshot["manifest"]["suite_id"] != summary["suite_id"]:
+            raise ValueError("inconsistent suite identity in repeated report")
+        broken_sessions: set[str] = set()
+        for row in snapshot["cases"]:
+            observation = _evidence(row, snapshot["summary"]["status"])
+            recorded.setdefault(row["name"], []).append(observation)
+            # Only earlier execution errors invalidate a follow-up. A failed check still leaves real history.
+            if observation.session_id:
+                if observation.session_id in broken_sessions:
+                    incomplete_history.add(row["name"])
+                if observation.status in ("ERROR", "SKIPPED"):
+                    broken_sessions.add(observation.session_id)
+    rows = []
+    for case in summary["cases"]:
+        outcomes = case["outcomes"]
+        evidence = recorded.get(case["name"], [])
+        if any(e.question is not None and e.question != case["question"] for e in evidence):
+            raise ValueError("inconsistent recorded question in repeated report")
+        if (
+            not outcomes
+            or len(outcomes) != data["configuration"]["repeat"]
+            or case["pass_rate"] != outcomes.count("PASS") / len(outcomes)
+        ):
+            raise ValueError("inconsistent pass rate in repeated report")
+        if all(o in ("PASS", "FAIL") for o in outcomes) and [e.status for e in evidence] != outcomes:
+            raise ValueError("incomplete repeated report")
+        # Compare observations only with full coverage. A cheap partial run must not appear to save money.
+        values = [_paired_values(e, True) for e in evidence]
+        common = set.intersection(*(set(v) for v in values)) if values else set()
+        definition = case["definition"]
+        exclusion = None
+        if search:
+            # The saved configuration includes the effective default, even when match_on was omitted.
+            definition = {**definition, "matching_rules": sorted(matching_rules)}
+            if any(rule == "callable" for rule, _ in matching_rules):
+                exclusion = "Cannot verify callable match_on"
+            elif len(matching_rules) != 1:
+                exclusion = "No consistent search matching rule"
+        elif case["name"] in incomplete_history:
+            exclusion = "Incomplete history from an earlier turn"
+        elif definition["checks"] is None:
+            exclusion = definition.get("unverified", "Cannot verify case inputs or scorers")
+        rows.append(
+            {
+                "name": case["name"],
+                "question": case["question"],
+                "definition": definition,
+                "exclusion_reason": exclusion,
+                "averages": {key: (median if key.endswith("_ms") else mean)(v[key] for v in values) for key in common},
+                "passed": case["pass_rate"] == 1,
+                "pass_rate": case["pass_rate"],
+                "error": "execution error" if "ERROR" in outcomes else None,
+                "skipped": "SKIPPED" in outcomes,
+                "score_reason": next((r["reason"] for r in case["reasons"]), None),
+            }
+        )
+    filtered = data["configuration"]["filtered"]
+    return {
+        "id": data["id"],
+        "manifest": {"suite_id": summary["suite_id"], "cases": [r["name"] for r in rows], "filtered": filtered},
+        "summary": {"status": summary["status"], "total": len(rows)},
+        "sampled": summary["sampled"],
+        "cases": rows,
+    }
+
+
 def compare_saved(
     candidate: dict[str, Any], baseline: dict[str, Any], *, suite_id: Optional[str] = None
 ) -> SuiteComparison:
@@ -316,6 +422,11 @@ def compare_saved(
         return data.get("configuration", {}).get("type") == "SearchEval"
 
     def snapshot(data: dict[str, Any], baseline: bool) -> dict[str, Any]:
+        if "runs" in data:
+            repeated = _repeated_snapshot(data)
+            if baseline and repeated["summary"]["status"] == "ERROR":
+                repeated["summary"]["status"] = "FAIL"
+            return repeated
         if is_search(data):
             searches = _search_snapshot(data)
             # A search baseline whose searches partly failed is completed: its failed cases compare as errors.
@@ -327,6 +438,21 @@ def compare_saved(
     current, previous = select(candidate), select(baseline)
     if is_search(current) != is_search(previous):
         raise ValueError("comparison requires reports of the same evaluation type")
+    if ("runs" in current) != ("runs" in previous):
+        raise ValueError("select two repeated reports or two single runs")
+    if "runs" in current:
+        left, right = previous["configuration"], current["configuration"]
+        pages = left.get("page_revisions", {})
+        other = right.get("page_revisions", {})
+        if (
+            current["aggregate"]["corpus_changed"]
+            or previous["aggregate"]["corpus_changed"]
+            or left.get("corpus_revision") != right.get("corpus_revision")
+            or (left.get("corpus_revisions") or [None])[0] != (right.get("corpus_revisions") or [None])[0]
+            or left.get("search_corpus_revision") != right.get("search_corpus_revision")
+            or any(pages[k] != other[k] for k in pages.keys() & other.keys())
+        ):
+            raise ValueError("cannot compare different corpus revisions")
     current, previous = snapshot(current, baseline=False), snapshot(previous, baseline=True)
     return compare_runs(
         current.get("id") or "candidate",
