@@ -67,6 +67,7 @@ class CollectionStatus(RefreshHistory):
 
 
 class RefreshPreview(PageRefreshPreview):
+    model_config = ConfigDict(extra="ignore")
     knowledge_id: str
     name: str
     source: str

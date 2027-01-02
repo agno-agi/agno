@@ -263,7 +263,11 @@ async def _discover(
             return
         elif _is_markdown_index(requested):
             # A leading section lets the reader handle flat lists as well as grouped indexes.
-            _, entries, issues = reader._parse_index("## Pages\n" + raw.decode(), current, line_offset=-1)
+            _, entries, issues = reader._parse_index(
+                "## Pages\n" + raw.decode(), current, line_offset=-1, optional_probe=optional
+            )
+            if managed and issues:
+                report.warnings.append(f"{requested}: {issues[0]}")
             if not entries:
                 if managed and optional:
                     # Some sites use llms.txt for prose. A later link still makes it required.
@@ -271,8 +275,6 @@ async def _discover(
                 elif depth or explicit_index or managed:
                     report.warnings.append(f"No links found in {requested}")
                 return
-            if managed and issues:
-                report.warnings.append(f"{requested}: {issues[0]}")
             for entry in entries:
                 add(entry.url, entry.title, entry.section, entry.description)
                 if len(pages) >= _MAX_CANDIDATES:

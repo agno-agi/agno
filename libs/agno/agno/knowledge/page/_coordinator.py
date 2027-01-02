@@ -573,7 +573,7 @@ class PageCoordinator:
         if not complete:
             errors.insert(0, "incomplete_discovery" if found else "discovery_failed")
         # A website refresh can discover more pages through navigation or an aggregate export.
-        count_known = bool(found) and not source.issue_codes.intersection({"navigation_required", "export_skipped"})
+        count_known = not source.issue_codes.intersection({"navigation_required", "export_skipped"})
         return PageRefreshPreview(
             published=len(published),
             discovered=len(found),

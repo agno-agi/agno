@@ -3186,7 +3186,7 @@ async def test_preview_discovery_without_publication(docs_site, monkeypatch):
     site[index] = ""
     failure = docs.preview_refresh(force=True)
     assert failure.discovered == 0 and not failure.complete and failure.errors == ("discovery_failed", "empty_index")
-    assert failure.potentially_removed is None and failure.shrink_blocked is None
+    assert failure.potentially_removed is None and failure.shrink_blocked is True
     assert set(fetched) == {index} and calls == embedder.calls
     assert docs.inspect_page_source() == before and await docs._apublished_page_count() == 3
 
@@ -3226,6 +3226,27 @@ def test_large_preview_preserves_valid_links_on_malformed_url(docs_site, broken)
     assert preview.issue_count == 1 and "invalid_index_entry" in preview.errors
     assert preview.potentially_removed is None and not docs.vector_db.embedder.calls
     assert "secret" not in preview.model_dump_json()
+
+
+@pytest.mark.parametrize("broken", ["//[bad/secret", "https://[bad/secret"])
+def test_malformed_website_index_cannot_prune_pages_on_restart(website_site, broken):
+    from agno.knowledge import WebsiteKnowledge
+
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = f"- [Broken]({broken})"
+    site["/pricing"] = "<main>Pricing</main>"
+    del site["/start.md"]
+    # The sitemap still supplies two pages. Read their published metadata without setup.
+    restarted = WebsiteKnowledge(db=website.db, url=website.url, embedder=RecordingEmbedder())
+    preview = restarted.preview_refresh()
+    assert (preview.published, preview.discovered, preview.needs_inspection) == (3, 2, 2)
+    assert not restarted.vector_db.embedder.calls
+    report = restarted.refresh()
+    assert report.status == "partial" and report.deleted == 0
+    assert "Installation instructions" in restarted.read_tool().invoke(path="/start.md").content
+    assert not preview.complete and preview.issue_count and preview.potentially_removed is None
+    assert "website_discovery_issue" in preview.errors
 
 
 def test_website_preview_does_not_count_unchecked_export_as_removals(website_site):

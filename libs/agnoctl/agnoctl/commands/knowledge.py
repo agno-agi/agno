@@ -136,7 +136,7 @@ def _run_summary(run: Optional[Dict[str, Any]]) -> str:
 
 def _print_collection(item: Dict[str, Any]) -> None:
     print_heading(f"{item['name']} ({item['knowledge_id']})")
-    print_info(f"Source          {item['source'] or 'No public URL'}")
+    print_info(f"Source          {item['source'] or 'Local development source'}")
     count = item["page_count"]
     print_info("Published       " + ("Unavailable" if count is None else f"{count:,} pages"))
     attempt = item.get("last_attempt")
@@ -188,7 +188,7 @@ def status(
 
 def _print_preview(data: Dict[str, Any]) -> None:
     print_heading(f"Dry run   {data['name']} ({data['knowledge_id']})")
-    print_info(f"Source                 {data['source'] or 'No public URL'}")
+    print_info(f"Source                 {data['source'] or 'Local development source'}")
     print_info(f"Published              {data['published']:,}")
     print_info(f"Discovered             {data['discovered']:,}")
     print_info(f"New paths              {data['new']:,}")
@@ -218,13 +218,13 @@ def refresh(
     json_output: bool = typer.Option(False, "--json", help="Emit a single JSON document."),
 ) -> None:
     """Refresh the configured site and wait for publication."""
+    if dry_run and verify:
+        raise handle_cli_error(CLIError("--verify requires a real refresh. Remove --verify to preview."), json_output)
     payload: Dict[str, Any] = {}
     with _connection(payload, json_output) as client:
         params = {"knowledge_id": knowledge_id} if knowledge_id is not None else None
         options = {"force": force, "reindex": reindex}
         if dry_run:
-            if verify:
-                raise CLIError("--verify requires a real refresh. Remove --verify to preview.")
             preview = _data(
                 client.post(
                     "/knowledge/refresh/preview",
@@ -300,6 +300,10 @@ def refresh(
             raise CLIError(str(result.get("error") or detail))
         if verify:
             count = _collections(client, receipt["knowledge_id"])[0]["page_count"]
+            if count is None:
+                # A busy reader can reject the count. Retry only the read, never the refresh.
+                time.sleep(POLL_SECONDS)
+                count = _collections(client, receipt["knowledge_id"])[0]["page_count"]
             payload["page_count"] = count
             if count is None:
                 raise CLIError("Refresh finished but the published count is unavailable.")
