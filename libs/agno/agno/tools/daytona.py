@@ -169,14 +169,18 @@ class DaytonaTools(Toolkit):
         """Get existing sandbox or create new one"""
         try:
             sandbox = None
+            lookup_description = "no sandbox id configured"
+            lookup_error = None
 
             # Use explicit sandbox
             if self.sandbox_id:
+                lookup_description = f"explicit sandbox_id={self.sandbox_id!r}"
                 try:
                     sandbox = self.daytona.get(self.sandbox_id)
                     log_debug(f"Using explicit sandbox: {self.sandbox_id}")
                 except Exception as e:
                     log_debug(f"Failed to get sandbox {self.sandbox_id}: {e}")
+                    lookup_error = e
                     sandbox = None
 
             # Use persistent sandbox
@@ -186,17 +190,24 @@ class DaytonaTools(Toolkit):
 
                 sandbox_id = agent.session_state.get("sandbox_id")
                 if sandbox_id:
+                    lookup_description = f"persistent session sandbox_id={sandbox_id!r}"
                     try:
                         sandbox = self.daytona.get(sandbox_id)
                         log_debug(f"Using persistent sandbox: {sandbox_id}")
                     except Exception as e:
                         log_debug(f"Failed to get sandbox {sandbox_id}: {e}")
+                        lookup_error = e
                         sandbox = None
+                else:
+                    lookup_description = "persistent session sandbox_id is not set"
 
             # Create new sandbox if none found
             if sandbox is None:
                 if not self.auto_create_sandbox:
-                    raise RuntimeError("No existing sandbox found and auto_create_sandbox is False")
+                    message = f"No existing sandbox found ({lookup_description}) and auto_create_sandbox is False"
+                    if lookup_error is not None:
+                        message += f": {lookup_error}"
+                    raise RuntimeError(message) from lookup_error
                 sandbox = self._create_new_sandbox(agent)
                 # Store sandbox ID for persistent sandboxes
                 if self.persistent and hasattr(agent, "session_state"):

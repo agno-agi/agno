@@ -416,6 +416,23 @@ class TestDaytonaTools:
 
         with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
             tools = DaytonaTools(sandbox_id="missing-id", auto_create_sandbox=False)
-            with pytest.raises(RuntimeError, match="auto_create_sandbox is False"):
+            with pytest.raises(RuntimeError, match="missing-id.*auto_create_sandbox is False.*not found"):
                 tools._get_or_create_sandbox(mock_agent)
             mock_client.create.assert_not_called()
+
+    def test_auto_create_sandbox_false_reports_stale_persistent_id(self, mock_daytona, mock_agent):
+        """A stale persistent sandbox ID should be actionable instead of silently replaced."""
+        mock_client, _, _, _ = mock_daytona
+        mock_client.get.side_effect = RuntimeError("not found")
+        mock_agent.session_state["sandbox_id"] = "stale-session-id"
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(persistent=True, auto_create_sandbox=False)
+            with pytest.raises(
+                RuntimeError,
+                match="stale-session-id.*auto_create_sandbox is False.*not found",
+            ):
+                tools._get_or_create_sandbox(mock_agent)
+
+        assert mock_agent.session_state["sandbox_id"] == "stale-session-id"
+        mock_client.create.assert_not_called()
