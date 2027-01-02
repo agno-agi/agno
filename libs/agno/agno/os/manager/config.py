@@ -2,7 +2,7 @@
 
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, List, Literal, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from agno.compaction import Compaction
@@ -92,7 +92,8 @@ class OSManager:
             notes. Super Agent's tools for it are named with the prefix ``notes_``, and follow
             the FileSystem's ``read_only``, ``allow_delete`` and ``include_tools``.
         learning: Learning machine for remembering users across sessions.
-        history_review: Enable private, one-shot API reviews of persisted runs. Enable only for
+        review_history: Allow signed-in maintainers to review runs. False disables review, "public"
+            limits evidence to public sessions, True includes private runs. Enable only for
             run stores exclusive to this deployment and a model approved for private inputs.
         manage_knowledge: Enable shared knowledge inspection, background ingestion and refresh, and confirmed deletion.
         root: Directory or WorkspaceContextProvider for the manager to read.
@@ -157,11 +158,11 @@ class OSManager:
     manage_evals: bool = False
     # Accept the old keyword only to explain how to migrate without granting write access.
     knowledge: InitVar[Optional[Any]] = None
-    history_review: bool = False
+    review_history: Union[bool, Literal["public"]] = False
 
     def __post_init__(self, knowledge: Optional[Any] = None) -> None:
-        if type(self.history_review) is not bool:
-            raise TypeError("OSManager.history_review must be a bool.")
+        if type(self.review_history) is not bool and self.review_history != "public":
+            raise TypeError("OSManager.review_history must be False, 'public' or True.")
         if type(self.manage_knowledge) is not bool:
             raise TypeError("OSManager.manage_knowledge must be a bool. Register knowledge on AgentOS.")
         if knowledge is not None:

@@ -990,3 +990,17 @@ provider calls were made.
 **Result:** The offline model counted two conversations, searched their original inputs and inspected one answer through the private Super Agent endpoint. No external model calls were made.
 
 ---
+
+## Public history in streaming chat
+
+### manager_history.py
+
+**Status** PASS
+
+**Description** Used offline synthetic Docs Agent sessions with SQLite. Exercised scripted approval and interactive discard.
+
+**Result** The preview covered two public turns and excluded the private session. Approval produced a Backlog proposal and a suggested eval. Discard resumed without a proposal.
+
+---
+
+**Live check** A separate synthetic SQLite exercise used OpenAI Responses with `gpt-6-luna`. The status question returned a band of 5–9 for seven eligible sessions. An open-ended question paused for one edited approval, then proposed a Backlog Task and suggested an eval. The synthetic instruction marker was absent from the parent model requests and SSE responses.

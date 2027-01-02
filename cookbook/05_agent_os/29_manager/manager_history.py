@@ -1,9 +1,10 @@
-"""Review reader questions in a private Super Agent request.
+"""Stream a Docs Agent investigation and release one batch into the same chat.
 
-Run locally with no model credentials. The scripted model chooses the three
-review tools, then builds its answer from their actual results.
+The default test scripts the maintainer's choice using known synthetic data.
+Run with --interactive to review the batch yourself. No provider calls.
 """
 
+import argparse
 import json
 import secrets
 import time
@@ -18,45 +19,81 @@ from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
 from agno.os import AgentOS, Authorization, OSManager
 from agno.session import AgentSession
+from agno.tools.company import CompanyTools
 from fastapi.testclient import TestClient
 
+GAP = "The Docs Agent sends readers to the homepage for PostgreSQL session persistence."
 
-class OfflineReviewer(Model):
+
+def answer(text):
+    return ModelResponse(
+        role="assistant", content=text, response_usage=MessageMetrics()
+    )
+
+
+def call(name, **args):
+    return ModelResponse(
+        role="assistant",
+        tool_calls=[
+            {
+                "id": name,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
+        ],
+        response_usage=MessageMetrics(),
+    )
+
+
+class OfflineModel(Model):
     def invoke(self, messages, **kwargs):
-        results = [json.loads(m.content) for m in messages if m.role == "tool"]
+        names = {t["function"]["name"] for t in kwargs.get("tools") or []}
+        results = [m.content for m in messages if m.role == "tool"]
+        if "analyze_runs" in names:
+            if not results:
+                return call("analyze_runs", group_by="question")
+            group = json.loads(results[0])["groups"][0]
+            if len(results) == 1:
+                return call("search_runs", query=group["group"])
+            first = json.loads(results[1])["runs"][0]
+            if len(results) == 2:
+                return call("read_run", run_id=first["run_id"])
+            turn = json.loads(results[2])["runs"][0]
+            assert turn["output"] == "Visit the homepage."
+            return answer(
+                json.dumps(
+                    [
+                        {
+                            "problem": GAP,
+                            "basis": "observed",
+                            "frequency": f"{group['sessions']} conversations, one answer checked.",
+                            "example": "How can I store sessions in PostgreSQL?",
+                            "recommendation": "Check the persistence guide.",
+                        }
+                    ]
+                )
+            )
         if not results:
-            name, arguments = "analyze_runs", {"group_by": "question"}
-        elif len(results) == 1:
-            name, arguments = "search_runs", {"query": results[0]["groups"][0]["group"]}
-        elif len(results) == 2:
-            name, arguments = "read_run", {"run_id": results[1]["runs"][0]["run_id"]}
-        else:
-            question = results[0]["groups"][0]
-            turn = results[2]["runs"][0]
-            finding = (
-                "The answer omitted the return window."
-                if turn["output"] == "Visit the returns page."
-                else "Verify the return window."
+            return call(
+                "review_history",
+                objective="Identify gaps in Docs Agent answers.",
+                component_type="agent",
+                component_id="docs-agent",
             )
-            return ModelResponse(
-                role="assistant",
-                content=(
-                    f"Over the last week, {question['sessions']} conversations asked about returns. "
-                    f"I inspected run {turn['run_id']}. {finding} "
-                    "Check the published policy before proposing a change."
-                ),
-                response_usage=MessageMetrics(),
+        if "approved_findings" not in results[0]:
+            return answer("No findings shared. No Task proposed.")
+        if len(results) == 1:
+            finding = json.loads(results[0])["approved_findings"][0]
+            return call(
+                "propose_company_task",
+                goal_id=None,
+                title="Check the session persistence guide",
+                brief=finding["problem"],
             )
-        return ModelResponse(
-            role="assistant",
-            tool_calls=[
-                {
-                    "id": name,
-                    "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(arguments)},
-                }
-            ],
-            response_usage=MessageMetrics(),
+        task = json.loads(results[1])
+        assert task["status"] == "backlog"
+        return answer(
+            f"Backlog proposal — {task['title']}. Suggested eval — ask how to persist sessions in PostgreSQL and check for a specific guide."
         )
 
     async def ainvoke(self, *args, **kwargs):
@@ -75,75 +112,119 @@ class OfflineReviewer(Model):
         return response
 
 
-def review(db: SqliteDb) -> str:
+def stream(client, path, **form):
+    with client.stream("POST", path, data=form) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if line.startswith("data:"):
+                event = json.loads(line[5:])
+                if event["event"] in ("TeamRunPaused", "TeamRunCompleted"):
+                    return event
+    raise RuntimeError("No pause or completion received.")
+
+
+def review(db: SqliteDb, interactive=False) -> str:
     now = int(time.time())
-    for reader in ("reader-one", "reader-two"):
+    # Fixture only. In production AgentOS derives the origin from PublicSurface admission.
+    for i in range(3):
+        sid = f"synthetic-{i}"
         db.upsert_session(
             AgentSession(
-                session_id=reader,
-                user_id=reader,
-                agent_id="support",
+                session_id=sid,
+                user_id=sid,
+                agent_id="docs-agent",
                 created_at=now,
                 updated_at=now,
             )
         )
         db.upsert_run(
             {
-                "run_id": f"return-{reader}",
-                "agent_id": "support",
-                "input": {"input_content": "When can I return a purchase?"},
-                "content": "Visit the returns page.",
-                "status": "COMPLETED",
+                "run_id": sid,
+                "agent_id": "docs-agent",
                 "created_at": now,
+                "origin": "public" if i < 2 else "private",
+                "input": {"input_content": "How do I persist sessions in PostgreSQL?"},
+                "content": "Visit the homepage.",
+                "status": "COMPLETED",
             },
-            session_id=reader,
-            user_id=reader,
+            session_id=sid,
+            user_id=sid,
             run_index=0,
         )
 
-    # Use your normal identity provider in a deployment. This key lives for one example.
     secret = secrets.token_hex(32)
     token = jwt.encode(
         {
-            "aud": "store",
+            "aud": "demo",
             "sub": "maintainer",
             "exp": now + 300,
             "scopes": [
                 "teams:superagent:run",
-                "agents:support:read",
-                "agents:support:read_history",
+                "agents:docs-agent:read",
+                "agents:docs-agent:read-history",
+                "tasks:write",
             ],
         },
         secret,
         algorithm="HS256",
     )
-    model = OfflineReviewer(id="offline", provider="demo")
-    app = AgentOS(
-        id="store",
+    model = OfflineModel(id="offline", provider="demo")
+    server = AgentOS(
+        id="demo",
         db=db,
-        agents=[Agent(id="support", model=model)],
-        manager=OSManager(model=model, history_review=True, access_docs=False),
+        agents=[Agent(id="docs-agent", model=model)],
+        manager=OSManager(model=model, review_history="public", access_docs=False),
         user_isolation=True,
         authorization=Authorization(
-            verification_keys=[secret], algorithm="HS256", audience="store"
+            verification_keys=[secret], algorithm="HS256", audience="demo"
         ),
         goals=False,
         telemetry=False,
     )
-    with TestClient(app.get_app()) as client:
-        response = client.post(
-            "/teams/superagent/runs",
-            headers={"Authorization": f"Bearer {token}"},
-            data={
-                "message": "Which question did readers repeat this week? Inspect one answer.",
-                "history_review": "true",
-                "stream": "false",
-            },
+    # Expose just the ordinary proposal tool in this standalone demo.
+    server.manager.tools = [
+        *(server.manager.tools or []),
+        CompanyTools(db, include_tools=["propose_company_task"]),
+    ]
+    with TestClient(
+        server.get_app(), headers={"Authorization": f"Bearer {token}"}
+    ) as client:
+        path = "/teams/superagent/runs"
+        turn = stream(
+            client,
+            path,
+            message="Review last week's Docs Agent conversations and propose a Task and an eval.",
         )
-        response.raise_for_status()
-        return response.json()["content"]
+        requirements = turn["requirements"]
+        tool = requirements[0]["tool_execution"]
+        url = tool["url_requests"][0]["url"]
+        # A client renders this as untrusted plain text outside the transcript.
+        preview = client.get(url)
+        preview.raise_for_status()
+        batch = preview.json()
+        print(json.dumps(batch, indent=2))
+        assert batch["coverage"]["inspected_runs"] == 2
+        assert batch["findings"][0]["problem"] == GAP
+        choice = input("Approve this batch? [y/N] ") if interactive else "y"
+        selected = [0] if choice.lower() == "y" else []
+        client.post(url, json={"include": selected}).raise_for_status()
+        tool["confirmed"] = bool(selected)
+        result = stream(
+            client,
+            path + "/" + turn["run_id"] + "/continue",
+            session_id=turn["session_id"],
+            requirements=json.dumps(requirements),
+        )
+        return result["content"]
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--interactive", action="store_true")
     with TemporaryDirectory() as directory:
-        print(review(SqliteDb(db_file=str(Path(directory) / "history.db"))))
+        print(
+            review(
+                SqliteDb(db_file=str(Path(directory) / "history.db")),
+                parser.parse_args().interactive,
+            )
+        )

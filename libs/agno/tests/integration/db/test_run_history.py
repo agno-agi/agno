@@ -136,3 +136,42 @@ async def test_cross_user_history(db):
     assert "hidden" not in str(failure)
     assert failure["runs"][0]["input"] == "publish this"
     assert [s["name"] for s in failure["runs"][0]["steps"]] == ["store", "db"]
+
+
+@pytest.mark.asyncio
+async def test_public_review_classifies_sessions_before_search_and_counts(db):
+    allowed = {"agent": ["docs"], "team": ["research"], "workflow": ["publish"]}
+    for kind, cls in [("agent", AgentSession), ("team", TeamSession), ("workflow", WorkflowSession)]:
+        fields = {kind + "_id": allowed[kind][0]}
+        for label, origins in [
+            ("public", ["public", "public"]),
+            ("mixed", ["private", "public"]),
+            ("legacy", [None]),
+            ("private", ["private"]),
+        ]:
+            sid = kind + "-" + label
+            await _call(db.upsert_session, cls(session_id=sid, user_id="same", created_at=1, updated_at=1, **fields))
+            for index, origin in enumerate(origins):
+                row = {
+                    "run_id": sid + str(index),
+                    "created_at": 50 if label == "mixed" and not index else 110 + index,
+                    "input": {"input_content": "question"},
+                    "status": "COMPLETED",
+                    "metadata": {"origin": "public"},
+                    **fields,
+                }
+                if origin:
+                    row["origin"] = origin
+                await _call(db.upsert_run, row, session_id=sid, user_id="same", run_index=index)
+
+    async def query(**kwargs):
+        return await _call(db._query_run_history, allowed, HistoryQuery(100, 200, public_only=True, **kwargs))
+
+    result = await query(group_by="component")
+    assert (result["total_runs"], result["total_sessions"]) == (6, 3)
+    assert len(result["groups"]) == 3
+    assert all("-public" in row["run_id"] for row in (await query(query="question"))["runs"])
+    for kind in allowed:
+        for label in ["mixed1", "legacy0", "private0"]:
+            assert not (await query(run_id=kind + "-" + label, before=1))["runs"]
+        assert len((await query(run_id=kind + "-public1", before=1))["runs"]) == 2

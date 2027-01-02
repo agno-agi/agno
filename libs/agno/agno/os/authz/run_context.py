@@ -13,6 +13,7 @@ from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER
 from agno.os._public_context import _public_request
 from agno.os.authz.provider import AuthorizationContext
 from agno.run.authorization import AUTHORIZATION_HEADER, RunAuthorization, authorization_scope
+from agno.run.origin import _admission
 from agno.run.schedule import schedule_dispatch
 
 # A JWT can bind sessions and tenant inputs even when the deployment does not
@@ -229,7 +230,11 @@ class RunAuthorizationMiddleware:
         # A nested AgentOS request may bypass public admission or have no public surface.
         token = _public_request.set(None)
         try:
-            with schedule_dispatch(dispatched_by), authorization_scope(lambda: request_authorization(request)):
+            with (
+                _admission(None),
+                schedule_dispatch(dispatched_by),
+                authorization_scope(lambda: request_authorization(request)),
+            ):
                 await self.app(scope, receive, send)
         finally:
             _public_request.reset(token)
