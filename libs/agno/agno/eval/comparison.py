@@ -221,6 +221,11 @@ def compare_runs(
         )
         right = _evidence(b or {}, summary["status"]) if b is not None or name in current.get("cases", []) else None
         outcome = _outcome(left, right)
+        # Keep the recorded verdict and completion count, but skip the pair if its history was incomplete.
+        if outcome in ("improved", "regressed", "unchanged") and (
+            (a or {}).get("incomplete_history") or (b or {}).get("incomplete_history")
+        ):
+            outcome = "skipped"
         # A case that recorded a different question in each run: its verdicts do not measure the same thing.
         if (
             outcome in ("improved", "regressed", "unchanged")
@@ -330,16 +335,28 @@ def _repeated_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     summary = data["aggregate"]
     search = data["configuration"]["type"] == "SearchEval"
     recorded: dict[str, list[CaseEvidence]] = {}
+    incomplete_history: set[str] = set()
+    matching_rules = set()
     for run in data["runs"]:
         snapshot = _search_snapshot(run) if search else run
         if search and not run.get("error"):
+            config = run["configuration"]
+            matching_rules.add((config["match_on"], config["deduplicate"]))
             revision = run.get("corpus_revision") or run.get("metadata", {}).get("corpus_revision")
             if revision is not None and revision != data["configuration"].get("corpus_revision"):
                 raise ValueError("inconsistent corpus revision in repeated report")
         if snapshot["manifest"]["suite_id"] != summary["suite_id"]:
             raise ValueError("inconsistent suite identity in repeated report")
+        broken_sessions: set[str] = set()
         for row in snapshot["cases"]:
-            recorded.setdefault(row["name"], []).append(_evidence(row, snapshot["summary"]["status"]))
+            observation = _evidence(row, snapshot["summary"]["status"])
+            recorded.setdefault(row["name"], []).append(observation)
+            # Only earlier execution errors invalidate a follow-up. A failed check still leaves real history.
+            if observation.session_id:
+                if observation.session_id in broken_sessions:
+                    incomplete_history.add(row["name"])
+                if observation.status in ("ERROR", "SKIPPED"):
+                    broken_sessions.add(observation.session_id)
     rows = []
     for case in summary["cases"]:
         outcomes = case["outcomes"]
@@ -357,18 +374,29 @@ def _repeated_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         # Compare observations only with full coverage. A cheap partial run must not appear to save money.
         values = [_paired_values(e, True) for e in evidence]
         common = set.intersection(*(set(v) for v in values)) if values else set()
+        definition = case["definition"]
+        if search:
+            # The saved configuration includes the effective default, even when match_on was omitted.
+            definition = {**definition, "matching_rules": sorted(matching_rules)}
+            unverified = len(matching_rules) != 1 or any(rule == "callable" for rule, _ in matching_rules)
+        else:
+            unverified = definition["checks"] is None
+        missing_history = case["name"] in incomplete_history
         rows.append(
             {
                 "name": case["name"],
                 "question": case["question"],
-                "definition": case["definition"],
-                "unverified": not search and case["definition"]["checks"] is None,
+                "definition": definition,
+                "unverified": unverified,
                 "averages": {key: (median if key.endswith("_ms") else mean)(v[key] for v in values) for key in common},
                 "passed": case["pass_rate"] == 1,
                 "pass_rate": case["pass_rate"],
                 "error": "execution error" if "ERROR" in outcomes else None,
                 "skipped": "SKIPPED" in outcomes,
-                "score_reason": next((r["reason"] for r in case["reasons"]), None),
+                "incomplete_history": missing_history,
+                "score_reason": "Incomplete history from an earlier turn"
+                if missing_history
+                else next((r["reason"] for r in case["reasons"]), None),
             }
         )
     filtered = data["configuration"]["filtered"]

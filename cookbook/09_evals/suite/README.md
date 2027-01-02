@@ -94,7 +94,10 @@ Each independent case gets a fresh session. Within one suite and round,
 turns share history when they use the same target instance, user and explicit
 `session_id`. To seed history, accept `session_id` in your setup hook. Repeated
 runs supply the fresh ID even when the parameter has a default. A single
-run preserves the default. Avoid hard-coding a session ID inside the hook. Use
+run preserves the default. Stored history for a pinned ID is never loaded by
+a repeated run. The CLI names the affected cases before the first round, and
+the aggregate marks each one with `session_remapped`. Use a case setup hook
+to seed that session. A suite-wide setup hook has no case session ID. Use
 `result.session_id` for cleanup as in [suite_session.py](suite_session.py).
 Case setup runs on every attempt. Teardown runs whenever setup completed,
 including after timeouts. A CLI setup hook runs once per round. External
@@ -122,7 +125,15 @@ even when the repetition counts differ. The summary delta is the mean change
 across comparable cases. Pass counts require every round to pass. Errors,
 skips, changed questions, changed checks and changed retrieval labels are
 excluded. Changes to session state or an earlier turn also exclude affected
-follow-ups. For custom scorers, provide a stable `digest()` or use a dataclass
+follow-ups. If an earlier turn errored or was skipped, the comparison skips
+dependent follow-ups and preserves their individual results. A completed
+turn that failed a check still contributes history. Rate changes describe
+the observed samples and can be noisy when there are few repetitions.
+
+Search comparisons require the same identifier field and deduplication
+setting. A callable `match_on` cannot be verified from a saved report and
+is excluded from paired results. For custom scorers, provide a stable
+`digest()` or use a dataclass
 with JSON-serializable settings. Cases with unverifiable settings are excluded.
 Use a new case name when external fixtures or values captured by a callback
 change. Compare two single runs as before, or select an individual run from
@@ -131,7 +142,8 @@ change. Compare two single runs as before, or select an individual run from
 Search records the validation corpus revision when available. Use
 `metadata={"corpus_revision": revision}` on `SearchEval` to identify the index
 serving queries. You can also pass metadata to `run_evals` or `cli`. During
-repetition, a metadata callback runs after setup in each round. A change in
+repetition, a metadata callback runs after setup in each round. The report
+keeps metadata from the first successful setup and metadata lookup. A change in
 the corpus, index or an observed page revision invalidates pooled ranking
 metrics. Comparisons reject conflicting revisions. With no revision on either
 side, verify the corpus independently. Listing and comparison do not invoke
