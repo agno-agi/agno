@@ -942,16 +942,23 @@ def test_partially_priced_followups_and_judge_are_not_totals():
 @pytest.mark.parametrize("storage", ["shared", "separate", "none"])
 @pytest.mark.parametrize("use_async", [True, False])
 @pytest.mark.asyncio
-async def test_workflow_tool_owns_step_usage(storage, use_async, store_outputs):
+@pytest.mark.parametrize("function_step", [False, True])
+async def test_workflow_tool_owns_step_usage(storage, use_async, store_outputs, function_step):
     from agno.db.in_memory import InMemoryDb
     from agno.tools.workflow import WorkflowTools
-    from agno.workflow import Step, Workflow
+    from agno.workflow import Step, StepOutput, Workflow
 
     db = InMemoryDb()
+    reader = Agent(model=model(answer(0.05)), telemetry=False)
+
+    def read(step_input):
+        run = reader.run("read")
+        return StepOutput(content=run.content, metrics=run.metrics)
+
     workflow = Workflow(
         name="Consult",
         store_executor_outputs=store_outputs,
-        steps=[Step(name="step", agent=Agent(model=model(answer(0.05)), telemetry=False))],
+        steps=[Step(name="step", executor=read) if function_step else Step(name="step", agent=reader)],
         db=db if storage == "shared" else InMemoryDb() if storage == "separate" else None,
         telemetry=False,
     )
@@ -1432,7 +1439,7 @@ async def test_workflow_termination_after_confirmation(use_async, decision):
 @pytest.mark.parametrize("sqlite", [True, False])
 @pytest.mark.parametrize("store_outputs", [True, False])
 @pytest.mark.parametrize("nested", [True, False])
-@pytest.mark.parametrize("store_reader", [True, False])
+@pytest.mark.parametrize("store_reader", ["explicit", "implicit", None])
 def test_mixed_function_steps_bill_each_model_once(tmp_path, sqlite, store_outputs, nested, store_reader):
     from agno.db.in_memory import InMemoryDb
     from agno.db.sqlite import SqliteDb
@@ -1444,7 +1451,9 @@ def test_mixed_function_steps_bill_each_model_once(tmp_path, sqlite, store_outpu
     def read(step_input):
         result = reader.run("read")
         return StepOutput(
-            content=result.content, metrics=result.metrics, step_run_id=result.run_id if store_reader else None
+            content=result.content,
+            metrics=result.metrics,
+            step_run_id=result.run_id if store_reader == "explicit" else None,
         )
 
     workflow = Workflow(
@@ -1471,3 +1480,133 @@ def test_mixed_function_steps_bill_each_model_once(tmp_path, sqlite, store_outpu
     assert daily["token_metrics"]["cost"] == pytest.approx(0.07)
     assert daily["token_metrics"]["priced_calls"] == 2 and daily["token_metrics"]["total_tokens"] == 24
     assert sum(m["cost"] for m in daily["model_metrics"]) == pytest.approx(0.07)
+
+
+async def _run_workflow(workflow, use_async, stream, paused=None):
+    if paused:
+        fn = workflow.acontinue_run if use_async else workflow.continue_run
+        result = fn(paused, stream=stream)
+        if use_async:
+            result = await result
+    else:
+        fn = workflow.arun if use_async else workflow.run
+        result = fn("hi", session_id="s", run_id="r", stream=stream)
+    if stream:
+        if use_async:
+            async for _ in result:
+                pass
+        else:
+            list(result)
+    elif use_async and not paused:
+        await result
+    return workflow.get_run("r", session_id="s")
+
+
+def _check_workflow_cost(workflow, run, expected, calls):
+    for metrics in (run.metrics.totals, workflow.get_session_metrics("s")):
+        assert metrics.cost == pytest.approx(expected)
+        assert metrics.priced_calls == calls
+    daily = workflow.db.calculate_metrics()[0]["token_metrics"]
+    assert daily["cost"] == pytest.approx(expected)
+    assert daily["priced_calls"] == calls and daily["total_tokens"] == 12 * calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("store_outputs", [True, False])
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("retry", [True, False])
+@pytest.mark.parametrize("sqlite", [False, True])
+async def test_nested_workflow_attempt_costs(tmp_path, sqlite, use_async, stream, store_outputs, shared, retry):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow import Step, StepOutput, Workflow
+    from agno.workflow.types import HumanReview, OnError
+
+    db = SqliteDb(db_file=str(tmp_path / "attempts.db")) if sqlite else InMemoryDb()
+    attempts = 0
+
+    def publish(step_input):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("publish failed")
+        return StepOutput(content="published")
+
+    fail = HumanReview(on_error=OnError.fail)
+    inner = Workflow(
+        name="inner",
+        db=db if shared else None,
+        telemetry=False,
+        store_executor_outputs=store_outputs,
+        steps=[
+            Step(name="draft", agent=Agent(model=model(answer(0.05), answer(0.03)), telemetry=False)),
+            Step(name="publish", executor=publish, max_retries=0, human_review=fail),
+        ],
+    )
+    workflow = Workflow(
+        name="outer",
+        db=db,
+        telemetry=False,
+        store_executor_outputs=store_outputs,
+        steps=[
+            Step(name="read", agent=Agent(model=model(answer(0.02)), telemetry=False)),
+            Step(name="write", workflow=inner, max_retries=int(retry), human_review=fail),
+        ],
+    )
+    if retry:
+        run = await _run_workflow(workflow, use_async, stream)
+    else:
+        with pytest.raises(RuntimeError, match="publish failed"):
+            await _run_workflow(workflow, use_async, stream)
+        run = workflow.get_run("r", session_id="s")
+    assert attempts == (2 if retry else 1)
+    _check_workflow_cost(workflow, run, 0.10 if retry else 0.07, 3 if retry else 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("store_outputs", [True, False])
+@pytest.mark.parametrize("decision", ["skip", "retry", "cancel", "approve"])
+@pytest.mark.parametrize("sqlite", [False, True])
+async def test_output_review_costs(tmp_path, sqlite, use_async, stream, store_outputs, decision):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow import Step, Workflow
+    from agno.workflow.types import HumanReview, OnReject
+
+    review = HumanReview(
+        requires_output_review=True, on_reject=OnReject.cancel if decision == "approve" else OnReject(decision)
+    )
+    workflow = Workflow(
+        name="review",
+        db=SqliteDb(db_file=str(tmp_path / "review.db")) if sqlite else InMemoryDb(),
+        telemetry=False,
+        store_executor_outputs=store_outputs,
+        steps=[
+            Step(
+                name="draft", agent=Agent(model=model(answer(0.05), answer(0.03)), telemetry=False), human_review=review
+            ),
+            Step(name="check", agent=Agent(model=model(answer(0.02)), telemetry=False)),
+        ],
+    )
+    paused = await _run_workflow(workflow, use_async, stream)
+    _check_workflow_cost(workflow, paused, 0.05, 1)
+    requirement = paused.steps_requiring_output_review[0]
+    if decision == "approve":
+        requirement.confirm()
+    else:
+        requirement.reject()
+    run = await _run_workflow(workflow, use_async, stream, paused)
+    if decision == "retry":
+        _check_workflow_cost(workflow, run, 0.08, 2)
+        run.steps_requiring_output_review[0].confirm()
+        run = await _run_workflow(workflow, use_async, stream, run)
+    if decision == "cancel":
+        _check_workflow_cost(workflow, run, 0.05, 1)
+    elif decision == "retry":
+        _check_workflow_cost(workflow, run, 0.10, 3)
+    else:
+        _check_workflow_cost(workflow, run, 0.07, 2)

@@ -89,11 +89,13 @@ including an explicit zero, takes precedence over any estimate.
   members, and workflow totals include the leaf steps. Adding them again would overcount.
   Repeated workflow step names use keys such as `read` and `read (2)`.
   AgentOS counts a tool's child run separately when it has its own stored row.
-  Completed steps keep their charges if a later step fails or is rejected.
+  Workflow costs include completed work while paused, failed nested attempts
+  and generated answers that a reviewer skips or retries.
   With `store_executor_outputs=False`, daily totals use the saved step metrics.
-  When a function step wraps an agent run, return
-  `StepOutput(content=run.content, metrics=run.metrics, step_run_id=run.run_id)`
-  so AgentOS can match the charge to a separately stored run.
+  A function step can return `StepOutput(content=run.content, metrics=run.metrics)`.
+  Agno uses the live agent or team run ID to count its charges once.
+  For metrics restored from storage, also pass `step_run_id=run.run_id` to
+  match a separately stored run.
 - Gemini input includes tool-use prompt tokens. Total tokens include thoughts.
   Audio usage without provider pricing stays unknown.
 - Tracing creates an `embedding.usage` span for each embedding request.

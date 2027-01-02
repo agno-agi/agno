@@ -2122,8 +2122,7 @@ def run_dispatch(
         run_response.model_provider = team.model.provider if team.model is not None else None
 
         # Start the run metrics timer, to calculate the run duration
-        run_response.metrics = RunMetrics()
-        run_response.metrics.start_timer()
+        run_response.metrics = RunMetrics._start(run_response.run_id)
     except Exception:
         cleanup_run(run_id)
         raise
@@ -4361,8 +4360,7 @@ def arun_dispatch(  # type: ignore
     run_response.model_provider = team.model.provider if team.model is not None else None
 
     # Start the run metrics timer, to calculate the run duration
-    run_response.metrics = RunMetrics()
-    run_response.metrics.start_timer()
+    run_response.metrics = RunMetrics._start(run_response.run_id)
 
     # Background execution: return immediately with PENDING status
     if background:
@@ -7341,12 +7339,7 @@ def _fork_team_run(run_response: "TeamRunOutput", message_index: int) -> "TeamRu
     forked.forked_from_message_index = message_index
     # A new run of this session, counted here: only runs copied from the session it was forked from are counted there
     forked.forked_from_session_id = None
-    forked.metrics = RunMetrics()
-    # Start the fork's duration timer now (dispatch-level, same granularity as
-    # the run path). The fresh RunMetrics has no timer and the continue path
-    # never starts one, so without this the fork's RunCompleted event has no
-    # duration (stop_timer only sets duration when a timer was started).
-    forked.metrics.start_timer()
+    forked.metrics = RunMetrics._start(forked.run_id)
     forked.created_at = int(_time())
     # Fork is a new run — don't inherit the parent's events. With
     # store_events=True the new run's events would otherwise be the parent's
@@ -7383,8 +7376,7 @@ def _apply_continue_modifiers_team(
     if run_response.forked_from_session_id:
         run_response.forked_from_session_id = None
         run_response.forked_from_message_index = len(run_response.messages or [])
-        run_response.metrics = RunMetrics()
-        run_response.metrics.start_timer()
+        run_response.metrics = RunMetrics._start(run_response.run_id)
     return run_response
 
 

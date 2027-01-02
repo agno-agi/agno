@@ -366,6 +366,18 @@ class RunMetrics(BaseMetrics):
     # Member rows already included in a completed team run, including nested teams.
     member_run_ids: Optional[List[str]] = None
 
+    def __post_init__(self) -> None:
+        # A function step can pass through a live run's metrics without its
+        # output. Aggregated and serialized metrics have no implicit owner.
+        self._run_id: Optional[str] = None
+
+    @classmethod
+    def _start(cls, run_id: Optional[str]) -> "RunMetrics":
+        metrics = cls()
+        metrics._run_id = run_id
+        metrics.start_timer()
+        return metrics
+
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
         metrics_dict.pop("timer", None)

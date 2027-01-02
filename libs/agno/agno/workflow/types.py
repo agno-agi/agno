@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -741,6 +741,24 @@ class WorkflowMetrics:
     timer: Optional[Timer] = None
     # Total workflow execution time
     duration: Optional[float] = None
+
+    # A pause can be saved twice. Only new steps contribute to the session.
+    _session_step_count = 0
+
+    def _add_steps(self, steps: Iterable[StepMetrics]) -> None:
+        """Retain completed attempts even when their outputs are later discarded."""
+        seen = {s.step_run_id for s in self.steps.values() if s.step_run_id}
+        for step in steps:
+            if step.step_run_id:
+                if step.step_run_id in seen:
+                    continue
+                seen.add(step.step_run_id)
+            key = step.step_name
+            index = 1
+            while key in self.steps:
+                index += 1
+                key = f"{step.step_name} ({index})"
+            self.steps[key] = step
 
     @property
     def totals(self) -> RunMetrics:
