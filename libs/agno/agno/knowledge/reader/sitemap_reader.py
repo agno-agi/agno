@@ -21,8 +21,9 @@ import httpx
 from agno.knowledge.chunking.fixed import FixedSizeChunking
 from agno.knowledge.chunking.strategy import ChunkingStrategy, ChunkingStrategyType
 from agno.knowledge.document.base import Document
+from agno.knowledge.fetcher.base import FetchedPage, PageFetcher
+from agno.knowledge.fetcher.parallel import ParallelPageFetcher
 from agno.knowledge.reader.base import Reader
-from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher, ParallelPageFetcher
 from agno.knowledge.reader.utils.url_validation import (
     is_host_allowed,
     make_async_redirect_guard,

@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import json
-from typing import Literal, Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from pydantic.json_schema import SkipJsonSchema
+
+
+@dataclass(frozen=True)
+class _PageCountGuard:
+    """A discovery check that can also run on the remaining pages before pruning."""
+
+    check: Callable[[int, int], None]
+
+    def __call__(self, discovered: int, published: int) -> None:
+        self.check(discovered, published)
 
 
 class PageSearchConfig(BaseModel):
@@ -99,7 +110,8 @@ class PageCommandResult(PageResult):
     # In-process status only. Keep the existing command JSON, byte budget and MCP schema.
     empty_index: SkipJsonSchema[bool] = Field(default=False, exclude=True)
     # Private, not fields: a dict field would make this frozen result unhashable.
-    _read_revisions: dict[str, str] = PrivateAttr(default_factory=dict)
+    # Minimum visible prefix and pinned revision for each contributing page.
+    _sources: dict[str, tuple[int, str]] = PrivateAttr(default_factory=dict)
     _first_file_error: Optional[str] = PrivateAttr(default=None)
     is_error: bool = False
     errors: Tuple[str, ...] = ()
@@ -107,6 +119,13 @@ class PageCommandResult(PageResult):
     truncated: bool = False
     continuation: Optional[str] = None
     stop_reason: Optional[str] = None
+
+    @property
+    def _read_revisions(self) -> dict[str, str]:
+        return self._visible_revisions(len(self.text))
+
+    def _visible_revisions(self, length: int) -> dict[str, str]:
+        return {path: revision for path, (required, revision) in self._sources.items() if required <= length}
 
     def bounded(self, max_bytes: int) -> "PageCommandResult":
         """Bound the complete UTF-8 JSON value without slicing a code point."""
@@ -209,6 +228,9 @@ class PageSyncProgress(PageResult):
 class SyncReport(PageResult):
     status: Literal["unchanged", "completed", "partial"]
     discovered: int = 0
+    # updated remains the total number of publications, including new pages.
+    indexed: int = 0
+    changed: int = 0
     updated: int = 0
     deleted: int = 0
     failed: int = 0

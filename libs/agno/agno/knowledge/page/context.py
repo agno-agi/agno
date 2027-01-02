@@ -8,7 +8,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from html import escape
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, Optional, Union
 
 from agno.knowledge.page.search import (
     PageSearchResult,
@@ -79,6 +79,31 @@ class PageEvidence:
         return "\n\n".join(blocks)
 
 
+# Charge for the UTF-8 identifiers and a fixed allowance per dictionary entry
+# so many short paths cannot consume disproportionate memory.
+_MAX_REVISION_BYTES = 1024 * 1024
+
+
+class _PageRevisions(dict[str, set[str]]):
+    used = 0
+    overflowed = False
+
+    def record(self, path: str, revision: Optional[str]) -> None:
+        seen = self.get(path)
+        if not revision or (seen and (revision in seen or len(seen) == 2)):
+            return  # Two distinct revisions already establish a conflict.
+        if self.overflowed and seen is None:
+            return  # A later read cannot recover a discarded observation.
+        cost = len(revision.encode()) + (256 + len(path.encode()) if seen is None else 0)
+        if self.used + cost > _MAX_REVISION_BYTES:
+            self.overflowed = True
+            # If the second revision did not fit, the first alone is unsafe.
+            self.pop(path, None)
+            return
+        self.used += cost
+        self.setdefault(path, set()).add(revision)
+
+
 @dataclass
 class _PageObservation:
     """Transient, private to one turn. Neither the evidence nor the rendered text goes into session metadata."""
@@ -86,11 +111,7 @@ class _PageObservation:
     evidence: Optional[PageEvidence] = None
     rendered: Optional[str] = None
     duration_ms: Optional[float] = None
-    revisions: dict[str, set[str]] = field(default_factory=dict)
-
-    def record(self, path: str, revision: Optional[str]) -> None:
-        if revision and (path in self.revisions or len(self.revisions) < 256):
-            self.revisions.setdefault(path, set()).add(revision)
+    revisions: _PageRevisions = field(default_factory=_PageRevisions)
 
 
 # A child task inherits the scope, but never the parent's observation.
@@ -104,24 +125,24 @@ def _observation(run_context: Any) -> Optional[_PageObservation]:
     return observations.setdefault(run_context.run_id, _PageObservation())
 
 
-def _record_revisions(run_context: Any, revisions: Iterator[tuple[str, Optional[str]]]) -> None:
-    """Keep only revision identifiers on the live output, even outside an evaluation scope."""
+def _record_revisions(run_context: Any, revisions: Iterable[tuple[str, Optional[str]]] = ()) -> None:
+    """Even an empty tracker requires pinned evidence after a failed lookup."""
     output = run_context._reference_output() if hasattr(run_context, "_reference_output") else None
     observation = _observation(run_context)
     if output is None and observation is None:
         return
-    # An empty mapping distinguishes observed but unversioned pages from an unpinned answer.
-    live = vars(output).setdefault("_page_revisions", {}) if output is not None else None
+    tracker = observation.revisions if observation is not None else _PageRevisions()
+    if output is not None:
+        tracker = vars(output).setdefault("_page_revisions", tracker)
     for path, revision in revisions:
-        if observation is not None:
-            observation.record(path, revision)
-        if live is not None and revision and (path in live or len(live) < 256):
-            live.setdefault(path, set()).add(revision)
+        tracker.record(path, revision)
+        if observation is not None and observation.revisions is not tracker:
+            observation.revisions.record(path, revision)
 
 
-def _group(result: PageSearchResult) -> PageEvidence:
+def _group(result: PageSearchResult, hits: Optional[Iterable[Union[CompactHit, ConfidenceHit]]] = None) -> PageEvidence:
     groups: dict[tuple[str, Optional[str]], list[Union[CompactHit, ConfidenceHit]]] = {}
-    for hit in result["results"]:
+    for hit in result["results"] if hits is None else hits:
         groups.setdefault((hit["path"], hit.get("revision")), []).append(hit)
     pages = tuple(
         EvidencePage(
@@ -134,6 +155,85 @@ def _group(result: PageSearchResult) -> PageEvidence:
         for (path, revision), sections in groups.items()
     )
     return PageEvidence(result, pages)
+
+
+def _fit(evidence: PageEvidence, renderer: Callable[[PageEvidence], str], max_chars: int) -> tuple[PageEvidence, str]:
+    """Fit the wrapped message, retaining the exact ranked search for evaluation."""
+    from agno.run._context import _format_context
+
+    def remaining(text: str) -> int:
+        return max_chars - len(_format_context(text) or "")
+
+    text = renderer(evidence)
+    if remaining(text) >= 0:
+        return evidence, text
+
+    result = evidence.search
+    # A user renderer may be stateful or serialize the entire search. Never retry or slice it.
+    if renderer is not PageEvidence.render or result is None or not evidence.pages:
+        log_debug("Omitting page context that exceeds max_tokens")
+        return PageEvidence(search=result, error=evidence.error), ""
+
+    # Give each path a turn before taking more sections from the same page.
+    seen: set[str] = set()
+    first: list[Union[CompactHit, ConfidenceHit]] = []
+    rest: list[Union[CompactHit, ConfidenceHit]] = []
+    for hit in result["results"]:
+        (rest if hit["path"] in seen else first).append(hit)
+        seen.add(hit["path"])
+
+    reads = {(p.path, p.revision): p for p in evidence.pages if p.coverage == "full" or p.unavailable}
+
+    def page_size(page: EvidencePage) -> int:
+        return len(_format_context(PageEvidence(result, (page,)).render()) or "")
+
+    def pack(hits: list[Union[CompactHit, ConfidenceHit]]) -> PageEvidence:
+        packed = _group(result, hits)
+        if not reads:
+            return packed
+        for page in packed.pages:
+            read = reads.get((page.path, page.revision))
+            if read is None:
+                continue
+            # Reserve warnings before trimming. Indexed excerpts can repeat titles and
+            # introductions, so the full page may already be the smaller choice.
+            if read.unavailable:
+                page.unavailable = True
+            elif page_size(read) <= page_size(page):
+                page.body, page.coverage = read.body, "full"
+        return packed
+
+    selected: list[Union[CompactHit, ConfidenceHit]] = []
+    for hit in first + rest:
+        if remaining(pack([*selected, hit]).render()) >= 0:
+            selected.append(hit)
+            continue
+
+        # Reserve the citation and ellipsis. Escaping literal delimiters can take extra space.
+        partial = hit.copy()
+        partial["content"] = " …"
+        size = min(len(hit["content"]), remaining(pack([*selected, partial]).render()))
+        while size >= 192:  # Keep at least 48 estimated tokens of a shortened section.
+            partial["content"] = hit["content"][:size] + " …"
+            space = remaining(pack([*selected, partial]).render())
+            if space >= 0:
+                selected.append(partial)
+                break
+            size += space
+        else:
+            continue  # A shorter citation on the next page may fit.
+        break
+
+    packed = pack(selected)
+    # Use any remaining space for larger full pages, in rank order.
+    for page in packed.pages:
+        read = reads.get((page.path, page.revision))
+        if read and read.coverage == "full" and page.coverage == "excerpts":
+            original = page.body
+            page.body, page.coverage = read.body, "full"
+            if remaining(packed.render()) < 0:
+                page.body, page.coverage = original, "excerpts"
+    return packed, packed.render() if packed.pages else ""
 
 
 def _text(content: Any) -> str:
@@ -215,6 +315,11 @@ class PageContext:
     max_page_chars: int
     expansion_timeout: Optional[float]
     renderer: Callable[[PageEvidence], str]
+    max_tokens: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if self.max_tokens is not None and (type(self.max_tokens) is not int or self.max_tokens <= 0):
+            raise ValueError("max_tokens must be a positive integer or None")
 
     def _query(
         self, run_input: Any, session: Any, run_context: Optional[RunContext]
@@ -286,7 +391,10 @@ class PageContext:
         return evidence
 
     def _render(self, evidence: PageEvidence, run_context: Optional[RunContext], started: float) -> str:
-        text = self.renderer(evidence)
+        if self.max_tokens is None:
+            text = self.renderer(evidence)
+        else:
+            evidence, text = _fit(evidence, self.renderer, self.max_tokens * 4)
         observation = _observation(run_context)
         if observation is not None and observation.evidence is None:
             observation.duration_ms = (time.perf_counter() - started) * 1000

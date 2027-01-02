@@ -116,3 +116,23 @@ Compared two separate 25-page collections using the same extraction, embedding a
 | How do agents and teams differ? | [Agents](https://docs.agno.com/agents/overview) and [teams](https://docs.agno.com/teams/overview) covered delegation | Components overview |
 
 Two further 15-page selections for multi-agent teams and workflows versus embeddings and retrieval had no URLs in common. These are qualitative checks from one run. Selection and answers can vary.
+
+### 07_select_pages.py
+
+**Status:** PASS
+
+**Description:** Run exact selection and collection refresh against a local three-page fixture with network access disabled, SQLite, LanceDB and deterministic embeddings.
+
+**Result:** Indexed three pages and skipped all three on refresh. The first fixture omitted the root page. That run recorded two successes and one failed page. Including the root in the fixture verified the successful case.
+
+---
+
+### server.py and 08_multiple_knowledge_bases.py
+
+**Status:** PASS
+
+**Description:** Construct both AgentOS apps with network access disabled and inspect the Super Agent inventory.
+
+**Result:** The first server exposed Product Docs. The second exposed Product Docs and Website. Neither added management tools to the product agent. The SDK integration test used a scripted model to submit background ingestion through the chat route and verified retrieval by the product agent.
+
+---

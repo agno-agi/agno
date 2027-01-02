@@ -79,6 +79,13 @@ class TestWriteStampsOwner:
 class TestSearchScope:
     """Test that a scoped search matches the caller's own chunks or the shared bucket."""
 
+    def test_management_scope(self, upstash_db):
+        from agno.vectordb.base import strict_search
+
+        with strict_search(exact_owner=True):
+            assert upstash_db._user_scope_filter_str("alice") == 'user_id = "alice"'
+            assert upstash_db._user_scope_filter_str(None) == "HAS NOT FIELD user_id"
+
     def test_scoped_search_builds_own_or_shared_filter(self, upstash_db):
         upstash_db.search("q", user_id="alice")
         sent_filter = upstash_db.index.query.call_args.kwargs["filter"]

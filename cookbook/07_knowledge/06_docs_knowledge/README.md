@@ -38,7 +38,7 @@ Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.
 | [07_full_page.py](07_full_page.py) | Read the exact revision that produced a hit. |
 | [08_filesystem.py](08_filesystem.py) | Browse files and give an agent read-only tools. |
 | [09_local.py](09_local.py) | Index a development server and cite its browser URL. |
-| [10_page_context.py](10_page_context.py) | Share compact search between a tool and conversation-aware context. |
+| [10_page_context.py](10_page_context.py) | Start each turn with excerpts and use tools for more detail. |
 | [11_shared_tools.py](11_shared_tools.py) | Register the same search and filesystem tools with an Agent and MCP. |
 
 ## PostgreSQL connections
@@ -203,7 +203,7 @@ docs = DocsKnowledge(
         strip_trailing_slash=True,
     ),
 )
-context = docs.context(include_previous_query=True)
+context = docs.context()
 search = docs.search_tool(name="search_docs")
 ```
 
@@ -230,10 +230,12 @@ matching pages without another search, use the context provider's format.
 ```python
 result = docs.search_pages("How do I add memory?", alternatives=["agent memory"])
 sections = context.search_result_format.format(result)
-print(context.expand(sections).render())
+reader = docs.context(expand_pages=True)
+print(reader.expand(sections).render())
 ```
 
-Use `await context.aexpand(sections)` for asynchronous reads.
+Use `await reader.aexpand(sections)` for asynchronous reads. These direct calls
+return evidence for inspection. The token limit applies when Agno builds the automatic message.
 `to_site_path("/foo.md.md")` returns `"/foo.md"` and `to_page_path("/foo.md")` reverses it.
 Both helpers live in `agno.knowledge.page`. Cite the returned URL, which includes the public site's prefix.
 
@@ -247,23 +249,34 @@ section had a non-finite score or a path that could not safely identify a page. 
 sections count toward `omitted_count` and leave other results in rank order.
 For clients that call the retrieval score `confidence`, set `score_field="confidence"`. This score measures relevance.
 
-Pass `context` to an Agent or Team to retrieve evidence once per turn. The previous question
-and both questions together become alternatives when `include_previous_query=True`.
-Agno uses the previous run's original input so dependencies added to the model message
-stay out of the search query.
-Give the agent a database for conversation history. Leave automatic knowledge retrieval off
-when using this provider. The [example](10_page_context.py) adds a tool for further searches.
+## Automatic context
 
-By default each page is read once at its search revision, in order of first appearance.
-Changed, missing or unavailable pages keep their retrieved sections. Each complete page
-or excerpt group consumes its body length from `max_page_chars` (24,000 by default).
-Later excerpts remain even when the budget runs out, so the prompt can be longer.
-Use `expand_pages=False` for excerpts alone or set `expansion_timeout` in seconds to
-share a deadline across reads. Individual reads still have a two-second limit.
+Pass `context=docs.context()` to an Agent or Team. Each turn searches the current
+question once. When space is tight, the first section from each distinct page
+gets priority over additional sections from the same page. The [example](10_page_context.py)
+adds search and read tools for details the excerpts leave out.
+
+The default `max_tokens=4000` includes the wrapper, citations and warnings. It
+excludes the question, history and later tool replies. Agno budgets four
+characters per estimated token, so the default allows 16,000 characters.
+Actual token counts vary by model, language and formatting.
+
+To search with the previous question and both questions combined as alternatives,
+use `docs.context(include_previous_query=True)`. Agno uses the original user
+input so dependencies added to the model message stay out of the query.
+
+Full-page reads are opt-in. Use `docs.context(expand_pages=True)` to read pages
+at their search revisions. Changed, missing and oversized pages keep their excerpts.
+Setting `max_page_chars` (24,000 by default for reads) or `expansion_timeout`
+also enables reads unless you set `expand_pages=False`. Each read has a two-second
+limit within the shared timeout. Use `docs.context(expand_pages=True, max_tokens=None)`
+to restore the previous behavior.
 
 Pass `renderer=` a function that receives `PageEvidence` and returns text. It can inspect
 `error`, the original compact `search`, and each page's `coverage`, `unavailable` flag and
-`body`. Call `evidence.render()` for the default format. Direct search raises
+`body`. Call `evidence.render()` for the default format. A custom renderer runs
+once. Agno omits its output if it exceeds the limit. Use `max_tokens=None` if
+the renderer handles its own budget. Direct search raises
 `SearchUnavailable` on an outage. Set `unavailable_message` on `SearchResultFormat` to customize
 the safe message used by context, chat and MCP.
 

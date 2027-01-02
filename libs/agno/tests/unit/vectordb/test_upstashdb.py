@@ -185,7 +185,7 @@ def test_search_with_upstash_embeddings(upstash_db):
     mock_result = Mock()
     mock_result.id = "doc_1"
     mock_result.data = "Tom Kha Gai is a Thai coconut soup"
-    mock_result.metadata = {"cuisine": "Thai"}
+    mock_result.metadata = {"cuisine": "Thai", "content_id": "source_1"}
     mock_result.vector = [0.1] * 384
     upstash_db.index.query.return_value = [mock_result]
 
@@ -193,6 +193,7 @@ def test_search_with_upstash_embeddings(upstash_db):
 
     assert len(results) == 1
     assert results[0].id == "doc_1"
+    assert results[0].content_id == "source_1"
     assert results[0].content == "Tom Kha Gai is a Thai coconut soup"
     assert results[0].meta_data["cuisine"] == "Thai"
 

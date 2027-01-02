@@ -665,6 +665,9 @@ class BackgroundRunTools(StudioRunnerTools):
     def _app(self) -> Any:
         return getattr(self._agent_os(), "_manager_app", None)
 
+    def _queue_worker(self) -> Any:
+        return getattr(getattr(self._app(), "state", None), "queue_worker", None)
+
     def _run_stores(self, db_id: Any) -> List[Any]:
         """The databases that may store a component's runs, or the OS database when none is served.
 
@@ -780,7 +783,7 @@ class BackgroundRunTools(StudioRunnerTools):
         error: Optional[BaseException] = None
         try:
             for entry in self._going(run_context, session_id):
-                row = get_stored_run(self._run_stores(entry.get("db_id")), entry["id"])
+                row = get_stored_run(self._run_stores(entry.get("db_id")), entry["id"], self._queue_worker())
                 refusal = self._held_by(run_context, entry, row)
                 if refusal is not None:
                     break
@@ -804,7 +807,7 @@ class BackgroundRunTools(StudioRunnerTools):
 
     async def _aheld(self, run_context: Any, session_id: str) -> Optional[str]:
         for entry in self._going(run_context, session_id):
-            row = await aget_stored_run(self._run_stores(entry.get("db_id")), entry["id"])
+            row = await self._aget_run(entry)
             refusal = self._held_by(run_context, entry, row)
             if refusal is not None:
                 return refusal
@@ -902,7 +905,7 @@ class BackgroundRunTools(StudioRunnerTools):
             self._release(session_id)
 
     async def _aget_run(self, entry: Dict[str, Any]) -> Any:
-        return await aget_stored_run(self._run_stores(entry.get("db_id")), entry["id"])
+        return await aget_stored_run(self._run_stores(entry.get("db_id")), entry["id"], self._queue_worker())
 
     @requires_permission()
     def start_background_run(
@@ -1115,6 +1118,10 @@ class BackgroundRunTools(StudioRunnerTools):
                 "session_id": row.get("session_id"),
                 "status": status,
             }
+            if kind == "workflow" and status in ("PENDING", "RUNNING"):
+                progress = _run_data(row).get("knowledge_progress")
+                if progress:
+                    payload["progress"] = progress
         else:
             run_output = deserialize_run(row.get("run_type"), row["run_data"])
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))
@@ -1173,7 +1180,7 @@ class BackgroundRunTools(StudioRunnerTools):
             stores = self._run_stores(entry.get("db_id"))
             if not stores or all(isinstance(store, AsyncBaseDb) for store in stores):
                 return json.dumps({"error": "Reading this run needs an asynchronous run."})
-            row = get_stored_run(stores, run_id)
+            row = get_stored_run(stores, run_id, self._queue_worker())
             if row is _UNREAD:
                 return json.dumps({"error": "Reading this run needs an asynchronous run."})
             return self._checked(_agno_run_context, run_id, row, offset)

@@ -10,16 +10,17 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import deque
+from copy import copy
 from dataclasses import dataclass, field
 from typing import List, Optional
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from agno.knowledge.fetcher.base import _TEXT_CONTENT_TYPES, FetchedPage, PageFetcher
 from agno.knowledge.ingestion import Candidate
 from agno.knowledge.page._source import PageSource, is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
-from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
 from agno.knowledge.reader.sitemap_reader import SitemapReader
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
 from agno.knowledge.reader.utils.public_fetch import (
@@ -130,7 +131,7 @@ async def _managed_fetch(
     )
     if not root_redirect and canonical_page_url(final) != canonical_page_url(url):
         raise PublicRedirectError("Website redirected to a different page")
-    return final, body, mime
+    return final, body, mime.partition(";")[0].strip().lower()
 
 
 async def _discover(
@@ -414,30 +415,52 @@ def _html(page: Candidate, text: str) -> FetchedPage:
     return FetchedPage(page.url, main.get_text(separator="\n", strip=True), title[:256])
 
 
-async def _fetch(page: Candidate) -> FetchedPage:
+async def _fetch(page: Candidate, *, use_httpx: bool = False) -> FetchedPage:
+    from agno.knowledge.reader.utils.public_fetch import _fetch as fetch
+
+    async def download(url: str) -> tuple[str, bytes, str]:
+        return await asyncio.wait_for(fetch(url, _MAX_BYTES), timeout=15)
+
     target = page.fetch_url or page.url
     try:
         try:
-            final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+            final, raw, content_type = await download(target)
         except httpx.HTTPStatusError as exc:
             # A missing Markdown export can still have a working rendered page.
             # Only discovery establishes a fallback. Direct requests stay exact.
             if exc.response.status_code not in (404, 410) or not page.fallback_url or not page.alternate_url:
                 raise
             target = page.fallback_url
-            final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+            final, raw, content_type = await download(target)
             page.fetch_url = target
         final = _validate(final, None)
         if canonical_page_url(final) not in (canonical_page_url(target), page.url):
             return FetchedPage(page.url, error=f"Redirected to a different page. Use {final} directly.")
-        text = raw.decode()
+        mime = content_type.partition(";")[0].strip().lower()
+        if mime == "application/json" or mime.endswith("+json"):
+            return FetchedPage(page.url, error=f"not-html ({mime})")
+        if use_httpx:
+            # Preserve the fetcher's PDF and charset support on the bounded
+            # transport. HTML still goes through the website sign-in checks.
+            from agno.knowledge.fetcher.httpx import _is_html, _pdf_page_text
+
+            if mime == "application/pdf" or raw.startswith(b"%PDF-"):
+                return await asyncio.to_thread(_pdf_page_text, page.url, raw)
+            response = httpx.Response(200, content=raw, headers={"content-type": content_type})
+            text = raw.decode(response.encoding or "utf-8")
+            if mime not in _TEXT_CONTENT_TYPES and not _is_html(mime, text):
+                return FetchedPage(page.url, error=f"not-html ({mime or 'unknown content type'})")
+        else:
+            text = raw.decode()
         if "\x00" in text:
             return FetchedPage(page.url, error="binary content")
-        if page.markdown_url and not _looks_like_html(text):
+        if (page.markdown_url or mime in _TEXT_CONTENT_TYPES) and not _looks_like_html(text):
             if len(text) > _MAX_CHARS:
                 return FetchedPage(page.url, error="page exceeds character limit")
             if "<form" in text.lower() and await asyncio.to_thread(_markdown_has_sign_in_form, text):
                 return FetchedPage(page.url, error="Page requires sign-in")
+            if not page.markdown_url:
+                return FetchedPage(page.url, text, page.title)
             content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)
             from agno.knowledge.chunking.page import clean_heading
 
@@ -462,13 +485,50 @@ async def _extract(
         hosts = [urlsplit(pages[0].url).hostname or ""]
     urls = [_validate(page.fetch_url or page.url, hosts) for page in pages]
     if page_fetcher is not None:
-        # Explicitly supplied providers own their transport. Do not trust them to
-        # introduce new URLs or associate content with a different source.
-        try:
-            results = await asyncio.wait_for(page_fetcher.afetch_many(urls, allowed_hosts=hosts), timeout=60)
-        except Exception as exc:
-            return [FetchedPage(url, error=_error(exc)) for url in urls]
-        by_url = {page.url: page for page in results}
+        from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+        from agno.knowledge.fetcher.parallel import ParallelPageFetcher
+
+        # Keep the built-in HTTP path on the bounded website transport, even
+        # when Parallel is unavailable. Explicit proxies and custom fetchers
+        # own their transport. Never mutate a provider shared between runs.
+        http = page_fetcher.fallback if type(page_fetcher) is ParallelPageFetcher else page_fetcher
+        if type(http) is HttpxPageFetcher and http.proxy is None:
+            candidates = dict(zip(urls, pages))
+            semaphore = asyncio.Semaphore(http.concurrency)
+            timeout = http.timeout
+
+            async def read_url(url: str) -> FetchedPage:
+                async with semaphore:
+                    try:
+                        result = await asyncio.wait_for(_fetch(candidates[url], use_httpx=True), timeout=timeout)
+                    except asyncio.TimeoutError:
+                        return FetchedPage(url, error="timeout")
+                    # Match the exact submitted address before canonicalization.
+                    result.url = url
+                    return result
+
+            async def fallback(batch: List[str]) -> List[FetchedPage]:
+                return list(await asyncio.gather(*(read_url(url) for url in batch)))
+
+            # HTTP has a deadline per page, and Parallel bounds each backend
+            # call. A single deadline here would discard earlier successes.
+            if type(page_fetcher) is ParallelPageFetcher:
+                results = await page_fetcher._afetch_many(urls, hosts, fallback, timeout=60)
+            else:
+                results = await fallback(urls)
+        else:
+            results = []
+            for start in range(0, len(urls), 10):
+                batch = urls[start : start + 10]
+                try:
+                    request = page_fetcher.afetch_many(batch, allowed_hosts=hosts)
+                    batch_pages = await asyncio.wait_for(request, timeout=60)
+                    results.extend(p for p in batch_pages if p.url in batch)
+                except Exception as exc:
+                    results.extend(FetchedPage(url, error=_error(exc)) for url in batch)
+        # Providers may reuse cached objects. Normalizing a citation and title
+        # must not change the fetch URL on a subsequent refresh.
+        by_url = {page.url: copy(page) for page in results}
         fetched = [by_url.get(url, FetchedPage(url, error="not fetched")) for url in urls]
     else:
         limit = asyncio.Semaphore(4)

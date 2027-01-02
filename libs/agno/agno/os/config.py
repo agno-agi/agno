@@ -562,6 +562,7 @@ class KnowledgeInstanceConfig(BaseModel):
     description: Optional[str] = None
     db_id: str
     table: str
+    refresh_actions: List[str] = Field(default_factory=list)
 
 
 class MetricsDomainConfig(BaseModel):

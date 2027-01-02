@@ -122,6 +122,10 @@ class TestScopeHelpers:
         assert get_privileged_scopes(["sessions:*:delete"]) == ["sessions:*:delete"]
         assert get_privileged_scopes(["agents:my-agent:run"]) == []
 
+    def test_knowledge_refresh_scopes_are_privileged(self):
+        scopes = ["knowledge:refresh", "knowledge:docs:force", "knowledge:docs:reindex"]
+        assert get_privileged_scopes([*scopes, "knowledge:docs:read"]) == scopes
+
     def test_admin_scope_is_privileged(self):
         assert get_privileged_scopes(["agent_os:admin"]) == ["agent_os:admin"]
 
