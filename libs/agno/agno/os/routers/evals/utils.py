@@ -762,13 +762,16 @@ async def arun_queued_eval_suite(
             {"component_type": "agent" if target.agent is not None else "team", "component_id": component.id},
         )
         ctx = replace(authority.context, resource_type=None, resource_id=None, action="write")
-        if not await authority.provider.aauthorize_route(ctx, ["evals:write"]):
+        required = ["evals:write"]
+        if "suite_revision" in (eval_run.get("eval_input") or {}):
+            required.append("evals:read")
+        if not await authority.provider.aauthorize_route(ctx, required):
             raise InputCheckError("Service account no longer authorized to run evals")
     selected = eval_suite._resolve(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
         raise EvalError("No cases match the given tag or name")
     selected = apply_case_overrides(selected, payload.get("overrides") or {})
-    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else None
+    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else saved.get("manifest")
     if len(selected) < len(eval_suite.cases):
         manifest = {**(manifest or {}), "sampled": True}
     if any(row.get("cancelled") for row in saved.get("cases", [])):

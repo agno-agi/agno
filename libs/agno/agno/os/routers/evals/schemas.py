@@ -11,6 +11,7 @@ from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.comparison import SuiteComparison as SuiteComparison
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
+from agno.eval.search import _tags
 from agno.eval.suite import EvalSuite, SuiteResult
 from agno.os.utils import to_utc_datetime
 
@@ -245,6 +246,7 @@ class _EvalCaseChecks(BaseModel):
 
     @model_validator(mode="after")
     def validate_checks(self) -> "_EvalCaseChecks":
+        _tags(self.tags)
         if bool(self.judge_model_id) != bool(self.judge_model_provider):
             raise ValueError("judge_model_id and judge_model_provider must be set together")
         if self.criteria and not self.criteria.strip():
@@ -315,7 +317,9 @@ class SavedEvalSuite(SavedEvalSuiteDefinition):
 class SavedEvalSuiteRunInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    revision: int = Field(ge=1, strict=True, description="Run only if this is still the current suite revision")
+    revision: int = Field(
+        ge=1, le=2**31 - 1, strict=True, description="Run only if this is still the current suite revision"
+    )
     agent_id: Optional[str] = Field(None, min_length=1)
     team_id: Optional[str] = Field(None, min_length=1)
     version: Optional[int] = Field(

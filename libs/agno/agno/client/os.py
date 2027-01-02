@@ -2922,7 +2922,7 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
-            suite_id: Filter by registered suite ID
+            suite_id: Filter by registered or saved suite ID
             status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
 
         Returns:
@@ -3305,7 +3305,7 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> None:
-        """Delete one revision without deleting its historical runs."""
+        """Delete the suite if its revision matches. Keep historical runs."""
         await self._arequest(
             "DELETE",
             f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
@@ -3322,7 +3322,7 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> None:
-        """Delete one revision without deleting its historical runs."""
+        """Delete the suite if its revision matches. Keep historical runs."""
         self._request(
             "DELETE",
             f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
@@ -3338,18 +3338,19 @@ class AgentOSClient:
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
         version: Optional[int] = None,
+        background: bool = False,
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> EvalSchema:
-        """Run a saved revision against exactly one agent or team."""
+        """Run a saved revision against one agent or team. With background=True, poll the returned run ID."""
         data = await self._arequest(
             "POST",
             f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}/runs",
             data=SavedEvalSuiteRunInput(
                 revision=revision, agent_id=agent_id, team_id=team_id, version=version
             ).model_dump(exclude_none=True),
-            params=_saved_suite_params(db_id=db_id, table=table),
+            params=_saved_suite_params(db_id=db_id, table=table, background=background or None),
             headers=headers,
         )
         return EvalSchema.model_validate(data)
@@ -3362,18 +3363,19 @@ class AgentOSClient:
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
         version: Optional[int] = None,
+        background: bool = False,
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> EvalSchema:
-        """Run a saved revision against exactly one agent or team."""
+        """Run a saved revision against one agent or team. With background=True, poll the returned run ID."""
         data = self._request(
             "POST",
             f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}/runs",
             data=SavedEvalSuiteRunInput(
                 revision=revision, agent_id=agent_id, team_id=team_id, version=version
             ).model_dump(exclude_none=True),
-            params=_saved_suite_params(db_id=db_id, table=table),
+            params=_saved_suite_params(db_id=db_id, table=table, background=background or None),
             headers=headers,
         )
         return EvalSchema.model_validate(data)

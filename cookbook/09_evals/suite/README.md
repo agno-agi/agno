@@ -96,7 +96,9 @@ and reads the exact original check from the completed run.
   with `GET /saved-eval-suites/{id}`.
 - `POST /saved-eval-suites/{id}/runs` accepts a revision and one `agent_id` or
   `team_id`. The response is a normal eval run. It includes the definition
-  and revision in `eval_input`. Executing a suite requires `evals:read`,
+  and revision in `eval_input`. Add `?background=true` for long suites and
+  poll `GET /eval-runs/{id}` using the ID from the 202 response.
+  Executing a suite requires `evals:read`,
   `evals:write` and permission to run the target.
 - Replace the full definition with `PUT` or remove it with `DELETE` at
   `/saved-eval-suites/{id}?expected_revision=1`. Stale edits and runs return
@@ -107,3 +109,35 @@ does not prevent the target from writing memories or calling external tools.
 AgentOSClient offers `create_saved_eval_suite`, `list_saved_eval_suites`,
 `get_saved_eval_suite`, `update_saved_eval_suite`, `delete_saved_eval_suite`
 and `run_saved_eval_suite`. Append `_sync` for the synchronous methods.
+
+With an AgentOS server running, use the Python client to rerun a saved suite.
+The server assigns fresh sessions on each run.
+
+```python
+import asyncio
+
+from agno.client import AgentOSClient
+
+
+async def rerun(suite_id: str, agent_id: str):
+    client = AgentOSClient(base_url="http://localhost:8000")
+    suite = await client.get_saved_eval_suite(suite_id)
+    run = await client.run_saved_eval_suite(
+        suite.id, revision=suite.revision, agent_id=agent_id, background=True
+    )
+    while run.eval_data["summary"]["status"] == "RUNNING":
+        await asyncio.sleep(1)
+        run = await client.get_eval_run(run.id)
+    return run
+```
+
+For a saved run, `eval_input.suite_id` identifies the saved suite and
+`eval_input.suite_revision` identifies the checks it ran. To repeat that
+revision, pass those values and the target to `run_saved_eval_suite`.
+If the suite has since changed, review the latest definition before rerunning.
+
+Compare two runs of the same suite with
+`await client.get_eval_run_comparison(candidate.id, baseline_run_id=baseline.id)`.
+A suite rename or a change to tags or sources keeps the cases comparable.
+A different question, check, timeout or earlier prompt in the conversation
+marks the affected case as `changed` and excludes it from the pass rate delta.

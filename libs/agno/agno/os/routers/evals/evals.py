@@ -37,7 +37,7 @@ from agno.os.middleware.user_scope import (
     caller_is_admin,
     get_scoped_user_id,
 )
-from agno.os.routers.evals.saved import attach_saved_eval_routes, suite_run_input_snapshot
+from agno.os.routers.evals.saved import attach_saved_eval_routes, saved_case_fingerprints, suite_run_input_snapshot
 from agno.os.routers.evals.schemas import (
     DeleteEvalRunsRequest,
     EvalRunInput,
@@ -249,7 +249,7 @@ def attach_routes(
         model_id: Optional[str] = Query(default=None, description="Model ID"),
         filter_type: Optional[EvalFilterType] = Query(default=None, description="Filter type", alias="type"),
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
-        suite_id: Optional[str] = Query(default=None, description="Filter by registered suite ID"),
+        suite_id: Optional[str] = Query(default=None, description="Filter by registered or saved suite ID"),
         status: Optional[EvalRunStatus] = Query(
             default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
         ),
@@ -426,11 +426,9 @@ def attach_routes(
             or not baseline_id
             or baseline_id == candidate_run_id
         ):
-            raise HTTPException(status_code=400, detail="Select two distinct registered suite runs")
+            raise HTTPException(status_code=400, detail="Select two distinct suite runs")
         baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
         try:
-            if inputs.get("suite_revision") != baseline["eval_input"].get("suite_revision"):
-                raise ValueError("Comparison requires the same saved suite revision")
             return compare_runs(
                 candidate_run_id,
                 candidate["eval_data"],
@@ -964,10 +962,10 @@ def attach_routes(
     ) -> EvalSchema:
         """Run the selected cases of a suite and store the result as one eval run of type suite.
 
-        Shared by the registered-suite and the body-defined routes, so both gate, run and persist
-        the same way; eval_input is the request a client reruns: the posted body, or the suite_id with
-        the body posted to its run route. queue_payload is what a durable queue worker rebuilds the
-        suite from: its db and the suite_id, or the posted body.
+        A saved run carries suite_revision. Rerun it through /saved-eval-suites/{suite_id}/runs
+        with the revision and target. Its eval_input is a historical snapshot. A registered run
+        uses /eval-suites/{suite_id}/runs and an ad hoc run uses POST /eval-suites.
+        The queue worker executes the bound cases for a saved run, even after an edit.
         """
         # Resolved before the run: get_scoped_user_id raises 403 and the suite below makes real model calls.
         # The scheduler sentinel identifies the caller, not the owner: a scheduled run takes the forwarded
@@ -1001,6 +999,9 @@ def attach_routes(
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
         manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
+        if manifest is not None and "suite_revision" in eval_input:
+            manifest["suite_revision"] = eval_input["suite_revision"]
+            manifest["case_fingerprints"] = saved_case_fingerprints(eval_input["suite_definition"])
         if len(selected) < len(eval_suite.cases):
             manifest = {**(manifest or {}), "sampled": True}
         # A case pinned to a session must not write into another user's session, as on the run routes.
