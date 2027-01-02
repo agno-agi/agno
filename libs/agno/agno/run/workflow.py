@@ -820,6 +820,9 @@ class WorkflowRunOutput:
     # Kind of pause currently active: "step" or "executor". None when not paused.
     pause_kind: Optional[Union[PauseKind, str]] = None
 
+    # Run-scoped data passed to steps, retained for continuation after a pause.
+    additional_data: Optional[Dict[str, Any]] = None
+
     @property
     def failed_steps(self) -> List[StepOutput]:
         """Explicit failures in the returned step tree, including tolerated failures.
