@@ -26,6 +26,10 @@ from agno.os.routers.evals.schemas import (
     EvalSuiteInput,
     EvalSuiteRunInput,
     EvalSuiteSchema,
+    SavedEvalSuite,
+    SavedEvalSuiteDefinition,
+    SavedEvalSuiteRunInput,
+    SavedEvalSuiteSummary,
     SuiteComparison,
     UpdateEvalRunRequest,
 )
@@ -223,6 +227,10 @@ def _identifier(value: Any, name: str) -> str:
 
 def _segment(value: str, name: str) -> str:
     return quote(_identifier(value, name), safe="")
+
+
+def _saved_suite_params(**params: Any) -> Dict[str, Any]:
+    return {key: value for key, value in params.items() if value is not None}
 
 
 def _edit_form(message: str, session_id: Optional[str]) -> Dict[str, Any]:
@@ -2922,7 +2930,7 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
-            suite_id: Filter by registered suite ID
+            suite_id: Filter by registered or saved suite ID
             status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
 
         Returns:
@@ -3148,6 +3156,244 @@ class AgentOSClient:
         )
         if data is None:
             return None
+        return EvalSchema.model_validate(data)
+
+    async def create_saved_eval_suite(
+        self,
+        definition: SavedEvalSuiteDefinition,
+        *,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SavedEvalSuite:
+        """Save reusable checks without selecting or running a target."""
+        data = await self._arequest(
+            "POST",
+            "/saved-eval-suites",
+            data=definition._definition_payload(),
+            params=_saved_suite_params(db_id=db_id, table=table),
+            headers=headers,
+        )
+        return SavedEvalSuite.model_validate(data)
+
+    def create_saved_eval_suite_sync(
+        self,
+        definition: SavedEvalSuiteDefinition,
+        *,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SavedEvalSuite:
+        """Save reusable checks without selecting or running a target."""
+        data = self._request(
+            "POST",
+            "/saved-eval-suites",
+            data=definition._definition_payload(),
+            params=_saved_suite_params(db_id=db_id, table=table),
+            headers=headers,
+        )
+        return SavedEvalSuite.model_validate(data)
+
+    async def list_saved_eval_suites(
+        self,
+        *,
+        page: int = 1,
+        limit: int = 20,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> PaginatedResponse[SavedEvalSuiteSummary]:
+        """List saved suite summaries without loading the cases."""
+        data = await self._arequest(
+            "GET",
+            "/saved-eval-suites",
+            params=_saved_suite_params(db_id=db_id, table=table, page=page, limit=limit),
+            headers=headers,
+        )
+        return PaginatedResponse[SavedEvalSuiteSummary].model_validate(data)
+
+    def list_saved_eval_suites_sync(
+        self,
+        *,
+        page: int = 1,
+        limit: int = 20,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> PaginatedResponse[SavedEvalSuiteSummary]:
+        """List saved suite summaries without loading the cases."""
+        data = self._request(
+            "GET",
+            "/saved-eval-suites",
+            params=_saved_suite_params(db_id=db_id, table=table, page=page, limit=limit),
+            headers=headers,
+        )
+        return PaginatedResponse[SavedEvalSuiteSummary].model_validate(data)
+
+    async def get_saved_eval_suite(
+        self,
+        suite_id: str,
+        *,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SavedEvalSuite:
+        """Get the saved cases and their current revision."""
+        data = await self._arequest(
+            "GET",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
+            params=_saved_suite_params(db_id=db_id, table=table),
+            headers=headers,
+        )
+        return SavedEvalSuite.model_validate(data)
+
+    def get_saved_eval_suite_sync(
+        self,
+        suite_id: str,
+        *,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SavedEvalSuite:
+        """Get the saved cases and their current revision."""
+        data = self._request(
+            "GET",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
+            params=_saved_suite_params(db_id=db_id, table=table),
+            headers=headers,
+        )
+        return SavedEvalSuite.model_validate(data)
+
+    async def update_saved_eval_suite(
+        self,
+        suite_id: str,
+        definition: SavedEvalSuiteDefinition,
+        *,
+        expected_revision: int,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SavedEvalSuite:
+        """Replace the entire definition if its revision still matches."""
+        data = await self._arequest(
+            "PUT",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
+            data=definition._definition_payload(),
+            params=_saved_suite_params(db_id=db_id, table=table, expected_revision=expected_revision),
+            headers=headers,
+        )
+        return SavedEvalSuite.model_validate(data)
+
+    def update_saved_eval_suite_sync(
+        self,
+        suite_id: str,
+        definition: SavedEvalSuiteDefinition,
+        *,
+        expected_revision: int,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SavedEvalSuite:
+        """Replace the entire definition if its revision still matches."""
+        data = self._request(
+            "PUT",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
+            data=definition._definition_payload(),
+            params=_saved_suite_params(db_id=db_id, table=table, expected_revision=expected_revision),
+            headers=headers,
+        )
+        return SavedEvalSuite.model_validate(data)
+
+    async def delete_saved_eval_suite(
+        self,
+        suite_id: str,
+        *,
+        expected_revision: int,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Delete the suite if its revision matches. Keep historical runs."""
+        await self._arequest(
+            "DELETE",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
+            params=_saved_suite_params(db_id=db_id, table=table, expected_revision=expected_revision),
+            headers=headers,
+        )
+
+    def delete_saved_eval_suite_sync(
+        self,
+        suite_id: str,
+        *,
+        expected_revision: int,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Delete the suite if its revision matches. Keep historical runs."""
+        self._request(
+            "DELETE",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}",
+            params=_saved_suite_params(db_id=db_id, table=table, expected_revision=expected_revision),
+            headers=headers,
+        )
+
+    async def run_saved_eval_suite(
+        self,
+        suite_id: str,
+        *,
+        revision: int,
+        agent_id: Optional[str] = None,
+        team_id: Optional[str] = None,
+        version: Optional[int] = None,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
+        background: bool = False,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> EvalSchema:
+        """Run a saved revision. Selecting by tag or case_name includes earlier turns in each
+        matching conversation. With background=True, poll the returned run ID.
+        """
+        data = await self._arequest(
+            "POST",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}/runs",
+            data=SavedEvalSuiteRunInput(
+                revision=revision, agent_id=agent_id, team_id=team_id, version=version, tag=tag, case_name=case_name
+            ).model_dump(exclude_none=True),
+            params=_saved_suite_params(db_id=db_id, table=table, background=background or None),
+            headers=headers,
+        )
+        return EvalSchema.model_validate(data)
+
+    def run_saved_eval_suite_sync(
+        self,
+        suite_id: str,
+        *,
+        revision: int,
+        agent_id: Optional[str] = None,
+        team_id: Optional[str] = None,
+        version: Optional[int] = None,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
+        background: bool = False,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> EvalSchema:
+        """Run a saved revision. Selecting by tag or case_name includes earlier turns in each
+        matching conversation. With background=True, poll the returned run ID.
+        """
+        data = self._request(
+            "POST",
+            f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}/runs",
+            data=SavedEvalSuiteRunInput(
+                revision=revision, agent_id=agent_id, team_id=team_id, version=version, tag=tag, case_name=case_name
+            ).model_dump(exclude_none=True),
+            params=_saved_suite_params(db_id=db_id, table=table, background=background or None),
+            headers=headers,
+        )
         return EvalSchema.model_validate(data)
 
     async def list_eval_suites(self, headers: Optional[Dict[str, str]] = None) -> List[EvalSuiteSchema]:

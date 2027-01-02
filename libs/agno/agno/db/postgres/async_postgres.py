@@ -410,6 +410,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             (self.aggregate_metrics_table_name, "aggregate_metrics"),
             (self.metrics_refreshes_table_name, "metrics_refreshes"),
             (self.eval_table_name, "evals"),
+            (self.eval_suites_table_name, "eval_suites"),
             (self.knowledge_table_name, "knowledge"),
             (self.learnings_table_name, "learnings"),
             (self.schedules_table_name, "schedules"),
@@ -664,6 +665,13 @@ class AsyncPostgresDb(AsyncBaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.metrics_refreshes_table
+
+        if table_type == "eval_suites":
+            return await self._get_or_create_table(
+                table_name=self.eval_suites_table_name,
+                table_type="eval_suites",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         if table_type == "evals":
             self.eval_table = await self._get_or_create_table(
@@ -4047,6 +4055,56 @@ class AsyncPostgresDb(AsyncBaseDb):
         except Exception as e:
             log_error(f"Error upserting knowledge row: {str(e)}")
             raise e
+
+    # -- Saved eval suites --
+    async def create_eval_suite(self, definition: Dict[str, Any], user_id: Optional[str] = None) -> Dict[str, Any]:
+        from agno.db.sql.eval_suites import insert_suite
+
+        table = await self._get_table_on_first_use("eval_suites", self.eval_suites_table_name)
+        if table is None:
+            raise ValueError("Evaluation suites table unavailable")
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(insert_suite, table, definition, user_id)
+
+    async def get_eval_suite(self, suite_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.eval_suites import read_suite
+
+        table = await self._get_table("eval_suites")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(read_suite, table, suite_id, user_id)
+
+    async def get_eval_suites(
+        self, *, user_id: Optional[str] = None, limit: int = 20, page: int = 1
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.eval_suites import list_suites
+
+        table = await self._get_table("eval_suites")
+        if table is None:
+            return [], 0
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(list_suites, table, user_id, limit, page)
+
+    async def update_eval_suite(
+        self, suite_id: str, definition: Dict[str, Any], *, expected_revision: int, user_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.eval_suites import change_suite
+
+        table = await self._get_table("eval_suites")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(change_suite, table, suite_id, expected_revision, user_id, definition)
+
+    async def delete_eval_suite(self, suite_id: str, *, expected_revision: int, user_id: Optional[str] = None) -> bool:
+        from agno.db.sql.eval_suites import change_suite
+
+        table = await self._get_table("eval_suites")
+        if table is None:
+            return False
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(change_suite, table, suite_id, expected_revision, user_id) is not None
 
     # -- Eval methods --
     async def create_eval_run(self, eval_run: EvalRunRecord) -> Optional[EvalRunRecord]:

@@ -56,3 +56,7 @@ def _eval_write_conflict(saved: Dict[str, Any], incoming: Dict[str, Any], attemp
     if status in ("PASS", "FAIL", "CANCELLED", "ERROR"):
         return RunPersistOutcome.TERMINAL_REFUSED
     return None
+
+
+class EvalSuiteConflict(Exception):
+    """A saved suite changed after the caller read it."""
