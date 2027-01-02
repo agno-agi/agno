@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 from functools import partial
+from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -14,6 +15,7 @@ from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.page import PageSyncProgress, SyncReport
 from agno.knowledge.page.types import _PageCountGuard
+from agno.knowledge.utils import _knowledge_catalog_key
 from agno.run import RunContext
 from agno.run.cancel import araise_if_cancelled
 from agno.run.concurrency import get_worker_ownership
@@ -53,13 +55,62 @@ class _Request(BaseModel):
         return self
 
 
+def _database_location(store: Any) -> Optional[tuple]:
+    """Identify the configured database without connecting or including credentials."""
+    from agno.fs._place import database_place
+
+    engine = getattr(store, "db_engine", None)
+    url = getattr(engine, "url", None)
+    if url is None or not isinstance(getattr(url, "database", None), str):
+        return None
+    return database_place(engine) or (url.get_backend_name(), url.host, url.port, url.database)
+
+
 def _target(kb: Knowledge) -> str:
-    # The public knowledge ID covers catalog, table and name. Those can
-    # stay the same across a deployment that replaces the managed site.
+    # Neither a name-based nor an explicit ID identifies the storage a job
+    # was submitted against. A managed site can be renamed without moving it.
     if isinstance(kb, _PageKnowledge):
-        assert kb.page_store is not None
-        return generate_id(json.dumps([type(kb).__name__, kb.index_url, kb.public_url, kb.page_store.namespace]))
-    return "ordinary"
+        from agno.knowledge.page._coordinator import _index_fingerprint
+
+        assert kb.db is not None and kb.page_store is not None and kb.vector_db is not None
+        target = [
+            type(kb).__name__,
+            kb.index_url,
+            kb.public_url,
+            kb.page_store.namespace,
+            kb.db.id,
+            _database_location(kb.db),
+            _index_fingerprint(kb.vector_db, kb.index_version),
+            getattr(kb.db, "db_schema", None),
+            kb.db.knowledge_table_name,
+            kb.page_store.backend.table.fullname,
+            kb.vector_db.table.fullname,
+        ]
+        return generate_id(json.dumps(target))
+    # Ordinary collections may share a catalog while writing different vector
+    # indexes. PgVector's default ID includes the table, but omits its schema.
+    vector = kb.vector_db
+    storage = {
+        key: value
+        for key in ("id", "schema", "table_name", "collection_name", "index_name", "namespace")
+        if isinstance(value := getattr(vector, key, None), str)
+    }
+    # A LanceDB table name is local to its directory, even with an explicit vector ID.
+    uri = getattr(vector, "uri", None)
+    if isinstance(uri, (str, Path)):
+        storage["uri"] = str(uri)
+    return generate_id(
+        json.dumps(
+            [
+                _knowledge_catalog_key(kb),
+                _database_location(kb.db),
+                getattr(kb.db, "db_schema", None),
+                type(vector).__name__,
+                _database_location(vector),
+                storage,
+            ]
+        )
+    )
 
 
 def _validate_discovery(discovered: int, published: int, *, force: bool = False) -> None:

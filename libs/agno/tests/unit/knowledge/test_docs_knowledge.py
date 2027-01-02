@@ -38,10 +38,15 @@ def test_configuration_and_identity(db):
     assert docs.filesystem is docs.filesystem
     for url in (SITE + "/", SITE + "/llms.txt", "HTTPS://DOCS.example.org:443/guide/llms.txt/"):
         other = DocsKnowledge(db=db, url=url, name="Renamed")
-        assert other.id == docs.id and other.vector_db.table_name == vector.table_name
+        assert other.id != docs.id and other.vector_db.table_name == vector.table_name
         assert other.page_store.namespace == store.namespace and other.index_url == docs.index_url
     assert DocsKnowledge(db=db, url=SITE + "2").id != docs.id
-    risky = DocsKnowledge(db=db, url=SITE, id="Mixed / '; DROP TABLE docs; --" * 50)
+    legacy = DocsKnowledge(db=db, url=SITE, id="Mixed / '; DROP TABLE docs; --" * 50)
+    assert re.fullmatch("[a-z_][a-z0-9_]{0,62}", legacy.vector_db.table_name)
+    assert legacy.id == legacy.id.strip() and "/" not in legacy.id
+    with pytest.raises(ValueError, match="id"):
+        DocsKnowledge(db=db, url=SITE, id="  ")
+    risky = DocsKnowledge(db=db, url=SITE, id="Manual.V2-Docs")
     assert re.fullmatch("[a-z_][a-z0-9_]{0,62}", risky.vector_db.table_name)
     assert risky.page_store.namespace != store.namespace
     assert risky._pages().lock_key != docs._pages().lock_key
@@ -121,11 +126,12 @@ async def test_search_format_inheritance_and_overrides(db, async_mode):
 
 
 def test_effective_normalization_version(db, monkeypatch):
+    from agno.knowledge.page._coordinator import _index_fingerprint
     from agno.knowledge.reader.utils import mdx
 
     def version(**kwargs):
         docs = DocsKnowledge(db=db, url=SITE, transform=DocumentationMarkdown(**kwargs))
-        return docs._pages()._fingerprint(docs.index_version)
+        return _index_fingerprint(docs.vector_db, docs.index_version)
 
     initial = version(profile="fumadocs")
     markdown = version()

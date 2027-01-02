@@ -31,13 +31,14 @@ from agno.os.routers.knowledge.refresh_schemas import (
     RefreshRun,
 )
 from agno.os.services.knowledge import _Request, _run_operation, _target
+from agno.os.utils import _knowledge_by_id
 from agno.run import RunContext
 from agno.run.authorization import authorization_scope, current_authorization
 from agno.run.base import RunStatus
 from agno.run.cancel import acancel_run, acleanup_run
 from agno.run.workflow import WorkflowRunOutput
 from agno.session.workflow import WorkflowSession
-from agno.tools.knowledge.management import _knowledge_id, _ToolInputError
+from agno.tools.knowledge.management import _ToolInputError
 from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -58,11 +59,11 @@ class _Job(BaseModel):
     submitted: float
 
 
-def _inventory(os: Any) -> Dict[str, _PageKnowledge]:
+def _inventory(os: Any, key: Optional[str] = None) -> Dict[str, _PageKnowledge]:
     return {
-        _knowledge_id(kb): kb
-        for kb in os.knowledge_instances
-        if isinstance(kb, _PageKnowledge) and kb.db is not None and kb.db.id
+        ident: kb
+        for ident, kb in _knowledge_by_id(os.knowledge_instances, key).items()
+        if isinstance(kb, _PageKnowledge)
     }
 
 
@@ -116,7 +117,7 @@ async def _actions(os: Any, key: str) -> List[str]:
 
 
 async def _resolve(os: Any, key: Optional[str], options: RefreshRequest) -> _PageKnowledge:
-    inventory = _inventory(os)
+    inventory = _inventory(os, key)
     eligible = {k: kb for k, kb in inventory.items() if (key is None or k == key) and await _allowed(os, k, "refresh")}
     if not inventory or (key is not None and key not in inventory):
         raise HTTPException(404, "No matching DocsKnowledge or WebsiteKnowledge collection.")
@@ -291,7 +292,8 @@ def _result(row: Dict[str, Any]) -> RefreshRun:
 async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
     if not isinstance(kb, _PageKnowledge):
         return None
-    key = _knowledge_id(kb)
+    key = kb.id
+    assert key is not None
     if not await _allowed(os, key, "read"):
         return None
     db = _history_db(os)
@@ -332,7 +334,7 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
         raise HTTPException(404, "Refresh run not found.")
     job = _job(row)
     key = job.knowledge_id
-    if key not in _inventory(os):
+    if key not in _inventory(os, key):
         raise HTTPException(404, "Refresh collection not found.")
     can_refresh = await _allowed(os, key, "refresh")
     if cancel and not can_refresh:
@@ -398,7 +400,8 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
                 if previous:
                     return previous
             kb = await _resolve(os, knowledge_id, options)
-            key = _knowledge_id(kb)
+            key = kb.id
+            assert key is not None
             work = _Job(
                 knowledge_id=key,
                 target=_target(kb),

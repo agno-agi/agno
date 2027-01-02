@@ -124,9 +124,9 @@ class StubVectorDb(VectorDb):
         return ["vector"]
 
 
-def _make_kb():
+def _make_kb(collection_id=None):
     db_file = os.path.join(tempfile.mkdtemp(), "contents.db")
-    kb = Knowledge(name="t", vector_db=StubVectorDb(), contents_db=SqliteDb(db_file=db_file))
+    kb = Knowledge(id=collection_id, name="t", vector_db=StubVectorDb(), contents_db=SqliteDb(db_file=db_file))
     return kb, db_file
 
 
@@ -274,10 +274,10 @@ async def test_multiple_collections_and_explicit_budgets(scope):
     from agno.knowledge import IngestionReport
 
     first, _ = _make_kb()
-    second, _ = _make_kb()
+    second, _ = _make_kb(collection_id="second")
     tools = KnowledgeManagementTools([first, second], scope=scope, max_pages=2)
     ids = [item["id"] for item in json.loads(tools.list_knowledge_bases(_ctx()))["knowledge_bases"]]
-    assert len(set(ids)) == 2
+    assert ids == ["t", "second"]
     with patch.object(second, "aingest", return_value=IngestionReport()) as ingest:
         assert not json.loads(tools.ingest_url(_ctx(), SITE_URL))["ok"]
         assert not json.loads(tools.ingest_pages(_ctx(), [PAGE_A] * 3, ids[1]))["ok"]
@@ -1225,7 +1225,7 @@ def test_light_rag_sync_uploads(tmp_path):
 
 def test_reject_same_name_on_shared_vector_store():
     first, _ = _make_kb()
-    second, _ = _make_kb()
+    second, _ = _make_kb(collection_id="second")
     second.vector_db = first.vector_db
     with pytest.raises(ValueError, match="distinct names"):
         KnowledgeManagementTools([first, second])
@@ -1255,7 +1255,7 @@ def test_inventory_shows_each_collections_remaining_page_budget():
     from agno.knowledge import IngestionReport
 
     first, _ = _make_kb()
-    second, _ = _make_kb()
+    second, _ = _make_kb(collection_id="second")
     tools = KnowledgeManagementTools([first, second], max_pages=5)
     ctx = _ctx()
     bases = json.loads(tools.list_knowledge_bases(ctx))["knowledge_bases"]

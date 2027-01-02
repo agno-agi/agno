@@ -936,7 +936,6 @@ def test_native_refresh_stays_private_on_public_surface(runtime):
     from agno.knowledge import DocsKnowledge
     from agno.knowledge.page import SyncReport
     from agno.os.service_accounts import ServiceAccountVerifier
-    from agno.tools.knowledge.management import _knowledge_id
 
     docs = DocsKnowledge(name="Guide", db=runtime.os.db, url="https://docs.example.org")
     docs.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
@@ -948,7 +947,7 @@ def test_native_refresh_stays_private_on_public_surface(runtime):
     url = "/knowledge/refresh"
     assert api.post(url).status_code in (401, 404)
     assert api.post(url, headers=auth(token(["agents:docs:run"]))).status_code == 403
-    headers = auth(_mint_token(runtime.db, [f"knowledge:{_knowledge_id(docs)}:refresh"]))
+    headers = auth(_mint_token(runtime.db, [f"knowledge:{docs.id}:refresh"]))
     assert api.post(url, json={"force": True}, headers=headers).status_code == 403
     assert api.get("/config", headers=headers).status_code in (403, 404)
     result = api.post(url, headers=headers)

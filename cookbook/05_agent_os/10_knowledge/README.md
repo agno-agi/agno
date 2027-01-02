@@ -74,6 +74,110 @@ per promotion. For retries across replicas, use shared PostgreSQL run storage.
 With SQLite and in-process execution, two replicas can start the same refresh.
 New and changed pages use embeddings.
 
+### Give a service account access to one collection
+
+Use `docs.id` when declaring the role, before creating AgentOS. Reading the ID
+requires no database connection or network request.
+
+```python
+from agno.os.authz import Authorization, Role, ServiceAccount
+
+docs_sync = Role("docs-sync", scopes=[f"knowledge:{docs.id}:refresh"])
+worker = ServiceAccount("docs-sync-worker", role=docs_sync)
+authorization = Authorization(roles=[docs_sync], service_accounts=[worker])
+```
+
+Include these declarations in your server's authorization configuration.
+The worker can refresh this collection and inspect or cancel its own runs.
+
+### Choose a collection ID
+
+`Knowledge`, `DocsKnowledge` and `WebsiteKnowledge` generate IDs from names
+just like agents, teams and workflows. Both `Product docs` and `PRODUCT_DOCS`
+become `product-docs`. AgentOS publishes that ID in `/config`. Use
+`agno knowledge refresh product-docs` or pass `knowledge_id=docs.id` to the
+Python client.
+
+If two names generate the same ID, pass a distinct `id=` to disambiguate
+them, even across databases. AgentOS starts, logs the conflict and keeps
+unaffected collections available in `/config`, routes and management tools.
+Requests for a conflicting ID return HTTP 409. Agents can still search their
+own collections. The same rules apply when a lifespan adds a collection
+and calls `resync()`. Standalone `KnowledgeManagementTools` also excludes
+conflicting IDs. Give each collection a unique ID before using it in a role.
+
+```python
+docs = DocsKnowledge(id="public-docs", name="Product docs", db=db, url=environ["DOCS_URL"])
+```
+
+IDs start with an ASCII letter or digit and allow up to 128 ASCII letters,
+digits, dots, underscores or hyphens. When the name produces an unsafe
+ID, such as `Docs (v2)`, AgentOS keeps the original catalog-derived ID.
+Unnamed ordinary collections use the same fallback. With no usable name,
+explicit ID or catalog, `Knowledge.id` is `None`.
+
+### Upgrade an existing collection
+
+Keep the original `name` of an ordinary collection, even if it was unnamed.
+To give an unnamed collection a readable ID, use `Knowledge(id="manual", db=db)`.
+Adding or changing `name` selects a different set of catalog rows. Reads by
+ID, status and deletion now respect that boundary too. To access older rows,
+open the collection with its original name and catalog.
+
+Ordinary collections sharing a catalog table need distinct names. One may be
+unnamed. Set `isolate_vector_search=True` on each collection sharing a vector
+store to limit search to its own documents. New file uploads with the same
+filename have separate IDs across collections. Re-uploading a file preserves
+its legacy ID when the existing row belongs to that collection and user.
+
+Managed sites can share a display name on AgentOS routes when their IDs and
+storage namespaces differ. Saved components still resolve knowledge by name
+in the registry.
+
+### Reuse an existing managed index
+
+Managed sites use the URL to seed the default name and storage unless you
+pass `id=`. A legacy ID such as `"agno docs"` still opens the original
+storage. Agno generates a safe public ID for permissions.
+To switch to an explicit public ID while retaining storage, read the existing
+settings locally before building the replacement.
+
+```python
+old = DocsKnowledge(id="agno docs", db=db, url=environ["DOCS_URL"])
+docs = DocsKnowledge(
+    id="public-docs",
+    name="Product docs",
+    db=db,
+    url=environ["DOCS_URL"],
+    namespace=old.page_store.namespace,
+    files_table=old.page_store.backend.table_name,
+    vectors_table=old.vector_db.table_name,
+)
+```
+
+Use `docs.id` in clients and grants that previously used the catalog hash.
+An explicit public ID keeps managed refresh history across display name
+changes. Changing the database, index or `index_version` starts a separate
+history. Use a fresh idempotency key for the new target.
+
+### Update an existing service account role
+
+Changing the Python role declaration only affects newly seeded roles.
+If the role already exists, replace the old catalog hash in its stored
+grant through the admin API or run a one-time update after AgentOS binds
+`authorization` to the deployment database. For the dedicated role above,
+which has only one grant, use the following code.
+
+```python
+scopes = [f"knowledge:{docs.id}:refresh"]
+authorization.set_role_scopes("docs-sync", scopes)
+assert authorization.get_role_scopes("docs-sync") == scopes
+```
+
+`set_role_scopes` replaces the entire list. For a role with other grants or
+denials, preserve them in the updated list. With an async database, await
+`aset_role_scopes` and `aget_role_scopes`.
+
 ### Control Plane and deployment clients
 
 Read `GET /config` for `knowledge.knowledge_instances[].id` and caller-specific

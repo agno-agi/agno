@@ -4182,7 +4182,10 @@ class AsyncSqliteDb(AsyncBaseDb):
                 stmt = select(table)
 
                 # Apply linked_to filter if provided
-                if linked_to is not None:
+                if linked_to == "":
+                    # Legacy unnamed rows use NULL. None as a filter means all collections.
+                    stmt = stmt.where((table.c.linked_to == "") | table.c.linked_to.is_(None))
+                elif linked_to is not None:
                     stmt = stmt.where(table.c.linked_to == linked_to)
 
                 # Apply owner scoping if provided

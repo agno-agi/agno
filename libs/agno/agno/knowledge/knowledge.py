@@ -5,7 +5,7 @@ import json
 import math
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from io import BytesIO
 from os.path import basename
@@ -61,7 +61,10 @@ from agno.knowledge.remote_knowledge import RemoteKnowledge
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
 from agno.knowledge.utils import (
+    _generate_knowledge_id,
     _is_managed_page,
+    _knowledge_catalog_key,
+    _valid_knowledge_id,
     get_agno_metadata,
     merge_user_metadata,
     set_agno_metadata,
@@ -71,7 +74,7 @@ from agno.tools._mocks import check_search
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.utils.string import generate_id
+from agno.utils.string import generate_id, generate_id_from_name
 
 if TYPE_CHECKING:
     from agno.knowledge.fetcher.base import PageFetcher
@@ -82,7 +85,7 @@ ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
 _MAX_PAGE_SEARCH_LIMIT = 20
 _DEFAULT_MAX_PAGE_CHARS = 24_000
-_DATABASE_UNSET = object()
+_UNSET = object()
 
 
 def _validate_full_page_read(max_chars: int, timeout: float) -> None:
@@ -104,6 +107,7 @@ class KnowledgeContentOrigin(Enum):
 class Knowledge(RemoteKnowledge):
     """Knowledge class"""
 
+    _id: Optional[str] = field(default=None, repr=False)
     name: Optional[str] = None
     description: Optional[str] = None
     vector_db: Optional[Any] = None
@@ -141,7 +145,8 @@ class Knowledge(RemoteKnowledge):
     def __init__(
         self,
         *,
-        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        id: Optional[str] = cast(Any, _UNSET),
         name: Optional[str] = None,
         description: Optional[str] = None,
         vector_db: Optional[Any] = None,
@@ -158,20 +163,23 @@ class Knowledge(RemoteKnowledge):
         embedding_retry_backoff: float = 1.0,
         reranker: Optional[Reranker] = None,
         query_transformer: Optional[QueryTransformer] = None,
-        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
-        contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        _id: Optional[str] = None,
     ):
         """Configure Knowledge using keyword arguments.
 
+        The name generates the AgentOS ID just as it does for agents, teams and
+        workflows. Pass id to disambiguate collections or keep an ID across renames.
         Use db for content records and vector_db for vector storage.
         content_db and contents_db remain supported read/write aliases for db.
         Dataclass fields, serialization and replace retain the contents_db spelling.
         Multiple database aliases must refer to the same object, including explicit None.
         """
         for alias in (content_db, contents_db):
-            if alias is _DATABASE_UNSET:
+            if alias is _UNSET:
                 continue
-            if db is not _DATABASE_UNSET and db is not alias:
+            if db is not _UNSET and db is not alias:
                 raise ValueError("db, content_db and contents_db must refer to the same database object")
             db = alias
 
@@ -180,10 +188,18 @@ class Knowledge(RemoteKnowledge):
         self._discovered_pages: Dict[Tuple[Optional[str], str], Candidate] = {}
         self.fetcher = fetcher
         self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
+        # asdict() and replace() pass the stored override. Never pin a generated
+        # ID when replacing the name or database on a copy.
+        self._id = _id if id is _UNSET else id
+        if self._id is not None and not _valid_knowledge_id(self._id):
+            raise ValueError(
+                "Knowledge id must start with an ASCII letter or digit and contain up to "
+                "128 ASCII letters, digits, dots, underscores or hyphens."
+            )
         self.name = name
         self.description = description
         self.vector_db = vector_db
-        self.contents_db = None if db is _DATABASE_UNSET else db
+        self.contents_db = None if db is _UNSET else db
         self.max_results = max_results
         self.readers = readers
         self.content_sources = content_sources
@@ -214,6 +230,24 @@ class Knowledge(RemoteKnowledge):
                 "so remove it and keep the reranker on Knowledge."
             )
         self.__post_init__()
+
+    @property
+    def id(self) -> Optional[str]:
+        """Collection ID for AgentOS routes, tools and permission scopes.
+
+        Resolved locally from the current configuration, before AgentOS starts.
+        If the name cannot form a safe ID, use the original catalog ID.
+        Without a usable name, explicit ID or catalog there is no collection ID.
+        """
+        if self._id is not None:
+            return self._id
+        if self.name:
+            ident = generate_id_from_name(self.name)
+            if _valid_knowledge_id(ident):
+                return ident
+        if self.db is None or not self.db.id:
+            return None
+        return _generate_knowledge_id(*_knowledge_catalog_key(self))
 
     @property
     def db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:
@@ -908,7 +942,7 @@ class Knowledge(RemoteKnowledge):
                 self.page_store is not None
                 or (
                     (row.linked_to or "") == (self.name or "")
-                    and not self._other_website_collection(row)
+                    and not self._other_collection(row)
                     and not _is_managed_page(row.type, row.metadata)
                 )
             )
@@ -1566,15 +1600,16 @@ class Knowledge(RemoteKnowledge):
         Returns a new filter object. ``user_id`` is not part of the filter DSL — it travels
         separately to ``vector_db.search()``, where each backend applies its own primitive.
         """
-        if not (self.isolate_vector_search and self.name):
+        if not self.isolate_vector_search:
             return search_filters
 
+        owner = self.name or ""
         if search_filters is None:
-            return {"linked_to": self.name}
+            return {"linked_to": owner}
         if isinstance(search_filters, dict):
-            return {**search_filters, "linked_to": self.name}
+            return {**search_filters, "linked_to": owner}
         if isinstance(search_filters, list):
-            return [EQ("linked_to", self.name), *search_filters]
+            return [EQ("linked_to", owner), *search_filters]
         return search_filters
 
     def search(
@@ -1749,7 +1784,7 @@ class Knowledge(RemoteKnowledge):
     # ==========================================
 
     def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
-        return {"linked_to": self.name} if listing else {}
+        return {"linked_to": self.name or ""} if listing else {}
 
     def get_content(
         self,
@@ -1832,18 +1867,24 @@ class Knowledge(RemoteKnowledge):
             return await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         return await self._catalog_io(self.contents_db.get_knowledge_content, content_id, user_id=user_id, **filters)
 
-    def _other_website_collection(self, row: KnowledgeRow) -> bool:
+    def _other_collection(self, row: KnowledgeRow) -> bool:
+        # Apply the same ownership rule to individual reads and mutations as
+        # to listings. Managed page ownership is checked by namespace instead.
+        if self.page_store is None and (
+            (row.linked_to or "") != (self.name or "") or _is_managed_page(row.type, row.metadata)
+        ):
+            return True
         return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
             row.metadata, "knowledge_name"
         ) != (self.name or "")
 
     def get_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
         row = self._catalog_row(content_id, user_id)
-        return self._content_row_to_content(row) if row and not self._other_website_collection(row) else None
+        return self._content_row_to_content(row) if row and not self._other_collection(row) else None
 
     async def aget_content_by_id(self, content_id: str, user_id: Optional[str] = None) -> Optional[Content]:
         row = await self._acatalog_row(content_id, user_id)
-        return self._content_row_to_content(row) if row and not self._other_website_collection(row) else None
+        return self._content_row_to_content(row) if row and not self._other_collection(row) else None
 
     def get_content_status(
         self, content_id: str, user_id: Optional[str] = None
@@ -1860,7 +1901,7 @@ class Knowledge(RemoteKnowledge):
         return self._catalog_status(await self._acatalog_row(content_id, user_id))
 
     def _catalog_status(self, row: Optional[KnowledgeRow]) -> Tuple[Optional[ContentStatus], Optional[str]]:
-        if row is None or self._other_website_collection(row):
+        if row is None or self._other_collection(row):
             return None, "Content not found"
         message = row.status_message
         if get_agno_metadata(row.metadata, "source_type") == "website_ingest":
@@ -4608,22 +4649,21 @@ class Knowledge(RemoteKnowledge):
 
     def _scopes_upload(self, content: Content) -> bool:
         return bool(
-            self.name
-            and self.contents_db is not None
+            self.contents_db is not None
             and not content.file_type
-            and (content.path or (content.name and content.file_data and content.file_data.type == "Text"))
+            and (content.path or (content.file_data and content.file_data.content is not None))
         )
 
     def _owns_upload(self, row: Optional[KnowledgeRow], content: Content, parent_id: Optional[str] = None) -> bool:
         return bool(
             row
-            and row.linked_to == self.name
+            and (row.linked_to or "") == (self.name or "")
             and row.user_id == content.user_id
             and get_agno_metadata(row.metadata, "parent_id") == parent_id
         )
 
     def _insert_hash(self, content: Content) -> str:
-        # SDK uploads made before collection scoping must update their original row.
+        # Uploads made before collection scoping must update their original row.
         if self._scopes_upload(content):
             original = self._build_content_hash(content, scoped=False)
             row = self._catalog_row(generate_id(original), user_id=content.user_id)
@@ -4716,7 +4756,7 @@ class Knowledge(RemoteKnowledge):
 
         hash_input = ":".join(hash_parts)
         if scoped and self._scopes_upload(content):
-            hash_input = json.dumps([self.name, hash_input])
+            hash_input = json.dumps([self.name or "", hash_input])
         return hashlib.sha256(hash_input.encode()).hexdigest()
 
     def _build_document_content_hash(self, document: Document, content: Content) -> str:
@@ -5291,7 +5331,7 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
-            if self._other_website_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
+            if self._other_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # Shared content is readable by a scoped caller but not theirs to change
@@ -5349,7 +5389,7 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
-            if self._other_website_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
+            if self._other_collection(content_row) or _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # See the matching guard in ``_update_content``.

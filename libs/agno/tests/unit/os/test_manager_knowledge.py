@@ -506,3 +506,114 @@ async def test_check_progress_and_stop_during_a_silent_fetch(tmp_path, monkeypat
     assert kb.get_status().content_count == 0
     assert "progress" not in json.loads(await runner.acheck_background_run(run_id, _agno_run_context=ctx))
     db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schema, table, moved", [("ai", "docs", False), ("ai", "new_docs", True), ("new", "docs", True)]
+)
+async def test_queued_refresh_stays_on_the_original_vector_table(tmp_path, monkeypatch, schema, table, moved):
+    from agno.vectordb.pgvector import PgVector
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    monkeypatch.setattr(PgVector, "exists", lambda self: True)
+
+    def collection(schema, table):
+        vector = PgVector(id="stable", db_url="postgresql+psycopg://localhost/offline", schema=schema, table_name=table)
+        kb = Knowledge(name="Docs", db=db, vector_db=vector)
+        kb.arefresh = AsyncMock(return_value=IngestionReport())
+        return kb
+
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore(), max_attempts=1)
+    server = AgentOS(db=db, knowledge=[collection("ai", "docs")], manager=_manager(), queue=queue, telemetry=False)
+    app = server.get_app()
+    server._manager_app = app
+    ctx = RunContext(run_id="test", user_id="alice", session_id="s", session_state={})
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    async with queue_lifespan(app, server):
+        worker = app.state.queue_worker
+        run_id = json.loads(await _tools(server).arefresh_knowledge(ctx))["run_id"]
+        replacement = collection(schema, table)
+        server.knowledge = [replacement]
+        server.resync(app)
+        job = await worker.store.claim_job(worker.worker_id, queue.lock_grace_seconds)
+        await worker._execute_claimed(job)
+        if moved:
+            replacement.arefresh.assert_not_awaited()
+            assert (await worker.store.get_job(run_id))["status"] == "failed"
+        else:
+            replacement.arefresh.assert_awaited_once()
+
+
+def test_conflicting_collections_keep_agentos_available_without_manager_tools(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    docs = Knowledge(name="Agno Docs", db=db)
+    notes = Knowledge(name="AGNO_Docs", db=db)
+    server = AgentOS(db=db, knowledge=[docs, notes], manager=_manager(), telemetry=False)
+    app = server.get_app()
+    assert not any(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools)
+    server.knowledge = [docs, Knowledge(name=notes.name, db=db, id="notes")]
+    server.resync(app)
+    assert _tools(server)._resolve("notes", "list_content") is server.knowledge[1]
+
+
+def test_failed_manager_resync_preserves_live_inventory(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    other = SqliteDb(db_file=str(tmp_path / "other.db"))
+    vector = MagicMock()
+    docs = Knowledge(name="Docs", db=db, vector_db=vector)
+    server = AgentOS(db=db, knowledge=[docs], manager=_manager(), telemetry=False)
+    app = server.get_app()
+    server.knowledge = [docs, Knowledge(id="archive", name="Docs", db=other, vector_db=vector)]
+    with pytest.raises(ValueError, match="sharing a vector store"):
+        server.resync(app)
+    assert server.knowledge_instances == [docs]
+    assert [kb.id for kb in server._get_knowledge_config().knowledge_instances] == ["docs"]
+    assert _tools(server)._resolve("docs", "list_content") is docs
+
+
+@pytest.mark.parametrize("enable_manager", [False, True])
+def test_lifespan_can_add_agent_with_colliding_knowledge(tmp_path, enable_manager):
+    from contextlib import asynccontextmanager
+
+    from fastapi.testclient import TestClient
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    other = SqliteDb(db_file=str(tmp_path / "catalog.db"), knowledge_table="archive")
+    handbook = Knowledge(name="Handbook", db=db)
+    archive = Agent(id="archive", model=MODEL, knowledge=Knowledge(name="kb", db=other))
+
+    @asynccontextmanager
+    async def lifespan(app, agent_os):
+        agent_os.agents = [archive]
+        agent_os.resync(app)
+        yield
+
+    server = AgentOS(
+        db=db,
+        knowledge=[Knowledge(name="KB", db=db), handbook],
+        manager=_manager() if enable_manager else None,
+        lifespan=lifespan,
+        telemetry=False,
+    )
+    with TestClient(server.get_app()) as client:
+        assert client.get("/agents").status_code == 200
+        entries = client.get("/config").json()["knowledge"]["knowledge_instances"]
+        assert [item["id"] for item in entries] == ["handbook"]
+        assert client.get("/knowledge/content", params={"knowledge_id": "kb"}).status_code == 409
+        assert client.get("/knowledge/content", params={"knowledge_id": "handbook"}).status_code == 200
+        if enable_manager:
+            assert _tools(server)._resolve("handbook", "list_content") is handbook
+
+
+def test_explicit_vector_id_cannot_hide_lancedb_directory_change(tmp_path):
+    from agno.os.services.knowledge import _target
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+
+    def target(directory):
+        vector = MagicMock(id="stable", table_name="pages", uri=directory)
+        return _target(Knowledge(name="Docs", db=db, vector_db=vector))
+
+    assert target(tmp_path / "blue") == target(str(tmp_path / "blue"))
+    assert target(tmp_path / "blue") != target(tmp_path / "green")

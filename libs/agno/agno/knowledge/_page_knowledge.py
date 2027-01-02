@@ -26,6 +26,7 @@ from agno.knowledge.page import (
 )
 from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reranker.base import Reranker
+from agno.knowledge.utils import _valid_knowledge_id
 
 if TYPE_CHECKING:
     from agno.db.postgres import PostgresDb
@@ -157,8 +158,14 @@ class _PageKnowledge(Knowledge):
             raise ValueError("index_version must be a non-empty string")
         self.index_version = index_version
 
-        self.id = id or self._prefix + "-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
-        key = hashlib.sha256(self.id.encode()).hexdigest()[:32]
+        # The display name determines the public ID, but renaming a site
+        # must not move its default namespace or vector table.
+        storage_seed = id or self._prefix + "-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
+        key = hashlib.sha256(storage_seed.encode()).hexdigest()[:32]
+        if id is not None and not _valid_knowledge_id(id):
+            # Older sites accepted any nonblank storage seed. Keep using it
+            # for storage, but never put an unsafe value in a permission scope.
+            id = None
         if page_store is None:
             page_store = FileSystem(
                 DbFileSystem(
@@ -183,7 +190,8 @@ class _PageKnowledge(Knowledge):
             )
         super().__init__(
             content_db=db,
-            name=name or self.id,
+            id=id,
+            name=name or storage_seed,
             description=description,
             vector_db=vector_db,
             page_store=page_store,

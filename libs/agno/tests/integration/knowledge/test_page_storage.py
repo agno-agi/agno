@@ -3188,7 +3188,10 @@ async def test_docs_knowledge_refresh_and_revision_reads(docs_site):
 
 
 def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
+    from fastapi.testclient import TestClient
+
     from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS
 
     first, site = docs_site
     first.refresh()
@@ -3199,6 +3202,12 @@ def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
     assert {hit.path for hit in other.search_pages("Agent").results} == {"/other.md"}
     assert {page.path for page in first.list_pages().pages} == {"/agent.md", "/tools.md"}
     assert first.get_content(limit=1)[1] == 3 and other.get_content()[1] == 2
+    # An explicit ID disambiguates equal display names without sharing content.
+    with TestClient(AgentOS(knowledge=[first, other], telemetry=False).get_app()) as client:
+        for kb, count in ((first, 3), (other, 2)):
+            response = client.get("/knowledge/content", params={"knowledge_id": kb.id})
+            assert response.status_code == 200, response.text
+            assert response.json()["meta"]["total_count"] == count
     foreign_id = first.list_pages().pages[0].content_id
     assert other.get_content_by_id(foreign_id) is None
     assert other.get_content_status(foreign_id)[0] is None
@@ -3249,15 +3258,34 @@ async def test_docs_knowledge_shared_catalog_mutations(docs_site):
     rows, count = docs.get_content()
     assert count == 3
     ordinary = Knowledge(content_db=docs.content_db)
+    assert ordinary.get_content() == ([], 0)
+    assert await ordinary.aget_content() == ([], 0)
+    research = Knowledge(name="Research", db=docs.content_db)
+    shared = FastAPI()
+    shared.include_router(get_knowledge_router([ordinary, research, docs]))
+    with TestClient(shared) as client:
+        for collection, expected in [(ordinary, 0), (research, 0), (docs, 3)]:
+            response = client.get("/knowledge/content", params={"knowledge_id": collection.id})
+            assert response.status_code == 200
+            assert len(response.json()["data"]) == expected
+            for row in rows:
+                path = "/knowledge/content/" + row.id
+                for suffix in ("", "/status"):
+                    result = client.get(path + suffix, params={"knowledge_id": collection.id})
+                    assert result.status_code == (200 if collection is docs else 404)
+                if collection is not docs:
+                    assert collection.get_content_by_id(row.id) is None
+                    assert collection.get_content_status(row.id)[0] is None
+
     app = FastAPI()
     app.include_router(get_knowledge_router([ordinary]))
 
     with TestClient(app) as client:
         for row in rows:
             path = "/knowledge/content/" + row.id
-            assert client.delete(path).status_code == 400
-            assert client.patch(path, data={"name": "changed"}).status_code == 400
-            assert client.post(path + "/refresh").status_code == 400
+            assert client.delete(path).status_code == 404
+            assert client.patch(path, data={"name": "changed"}).status_code == 404
+            assert client.post(path + "/refresh").status_code == 404
             assert not ordinary.remove_content_by_id(row.id)
             assert not await ordinary.aremove_content_by_id(row.id)
             assert ordinary.patch_content(Content(id=row.id, name="changed")) is None
@@ -3265,6 +3293,7 @@ async def test_docs_knowledge_shared_catalog_mutations(docs_site):
 
         plain = KnowledgeRow(name="Ordinary", description="Uploaded file", type="text")
         docs.content_db.upsert_knowledge_content(plain)
+        assert [row.id for row in ordinary.get_content()[0]] == [plain.id]
         assert client.delete("/knowledge/content").status_code == 200
         assert ordinary.get_content_by_id(plain.id) is None
         docs.content_db.upsert_knowledge_content(plain)
@@ -3494,7 +3523,6 @@ async def test_docs_knowledge_first_catalog_reads_during_refreshes(docs_site):
 
     from agno.knowledge import DocsKnowledge
     from agno.os.routers.knowledge import get_knowledge_router
-    from agno.os.utils import _generate_knowledge_id
 
     docs, _ = docs_site
     db = docs.content_db
@@ -3521,7 +3549,7 @@ async def test_docs_knowledge_first_catalog_reads_during_refreshes(docs_site):
         async with AsyncClient(
             transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
         ) as client:
-            ids = [_generate_knowledge_id(reader.name, db.id, db.knowledge_table_name) for reader in readers]
+            ids = [reader.id for reader in readers]
             responses = await asyncio.gather(
                 *(client.get("/knowledge/content", params={"knowledge_id": key}) for key in ids)
             )
@@ -3622,7 +3650,11 @@ def test_docs_knowledge_running_reader_rechecks_binding(docs_site, initially_emp
         reader.refresh()
         assert "Use Agent" in reader.read_full_page("/agent")
     other = DocsKnowledge(
-        db=reader.content_db, url="https://new.example.org/guide", id=reader.id, embedder=RecordingEmbedder()
+        db=reader.content_db,
+        url="https://new.example.org/guide",
+        namespace=reader.page_store.namespace,
+        vectors_table=reader.vector_db.table_name,
+        embedder=RecordingEmbedder(),
     )
     if not initially_empty:
         reader.migrate_page_source(expected_source=reader.index_url, target_source=other.index_url, dry_run=False)
@@ -4999,3 +5031,43 @@ async def test_concurrent_refresh_idempotency_across_app_instances(engine, monke
             await asyncio.sleep(0.05)
         assert result.json()["status"] == "COMPLETED", result.text
         kb.arefresh.assert_awaited_once()
+
+
+def test_http_file_uploads_with_the_same_name_keep_separate_rows_and_vectors(engine):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    class UploadEmbedder(RecordingEmbedder):
+        def get_embedding_and_usage(self, text):
+            return self.get_embedding(text), None
+
+        async def async_get_embedding_and_usage(self, text):
+            return self.get_embedding_and_usage(text)
+
+    db = PostgresDb(db_engine=engine, knowledge_table="file_uploads")
+    vector = PgVector(db_engine=engine, table_name="file_vectors", embedder=UploadEmbedder())
+    collections = [
+        Knowledge(name=name, db=db, vector_db=vector, isolate_vector_search=True) for name in ("Docs", "Manual", None)
+    ]
+    app = FastAPI()
+    app.include_router(get_knowledge_router(collections))
+    path = "/knowledge/content"
+    with TestClient(app) as client:
+        ids = []
+        for kb, text in zip(collections, ("Alpha", "Beta", "Gamma")):
+            response = client.post(
+                path, params={"knowledge_id": kb.id}, files={"file": ("guide.txt", text, "text/plain")}
+            )
+            assert response.status_code == 202
+            ids.append(response.json()["id"])
+        assert len(set(ids)) == 3
+        for kb, content_id, expected in zip(collections, ids, ("Alpha", "Beta", "Gamma")):
+            assert [row.id for row in kb.get_content()[0]] == [content_id]
+            assert [doc.content.strip() for doc in kb.search("guide")] == [expected]
+        docs, manual, unnamed = collections
+        assert client.delete(path + "/" + ids[1], params={"knowledge_id": manual.id}).status_code == 200
+        assert manual.search("guide") == []
+        assert [doc.content.strip() for doc in docs.search("guide")] == ["Alpha"]
+        assert [doc.content.strip() for doc in unnamed.search("guide")] == ["Gamma"]
