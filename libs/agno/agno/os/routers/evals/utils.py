@@ -319,6 +319,20 @@ def _target_fingerprint(db: BaseDb, row: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
+def _resolved_member_versions(team: Team) -> List[Tuple[str, int]]:
+    """Include the versions actually loaded, even when a member had no link at team creation."""
+    versions: List[Tuple[str, int]] = []
+    if not isinstance(team.members, list):
+        return versions
+    for member in team.members:
+        version = getattr(member, "_version", None)
+        if member.id and version is not None:
+            versions.append((member.id, version))
+        if isinstance(member, Team):
+            versions.extend(_resolved_member_versions(member))
+    return versions
+
+
 def _resolve_studio_target(
     agent_os: Optional["AgentOS"],
     agent_id: Optional[str],
@@ -377,6 +391,9 @@ def _resolve_studio_target(
         apply_filesystem_user_isolation(target, user_isolation)
     elif isinstance(target, Team):
         target.store_member_responses = True
+        # Unlinked members follow the published version, which can move while queued.
+        versions = _resolved_member_versions(target)
+        fingerprint = hashlib.sha256(json.dumps([fingerprint, versions]).encode()).hexdigest()
     else:
         raise HTTPException(status_code=501, detail="Eval suites require a local agent or team")
     return target, fingerprint

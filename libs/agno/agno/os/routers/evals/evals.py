@@ -159,11 +159,33 @@ def _comparison_data(row: Dict[str, Any]) -> Dict[str, Any]:
     return {**data, "manifest": manifest}
 
 
+def _check_comparison_sessions(baseline: Dict[str, Any], candidate: Dict[str, Any]) -> None:
+    """Check the sessions actually used after middleware overrides, including partial runs."""
+
+    def sessions(run: Dict[str, Any]) -> Dict[str, str]:
+        return {case["name"]: case["session_id"] for case in run["cases"] if case.get("session_id")}
+
+    before, after = sessions(baseline), sessions(candidate)
+    if set(before.values()).intersection(after.values()):
+        raise HTTPException(status_code=400, detail="Use fresh session IDs for each comparison run")
+
+    # A live candidate may have completed only a subset of the baseline's turns.
+    common = [name for name in before if name in after]
+
+    def groups(ids: Dict[str, str]) -> Dict[str, str]:
+        first: Dict[str, str] = {}
+        return {name: first.setdefault(ids[name], name) for name in common}
+
+    if groups(before) != groups(after):
+        raise HTTPException(status_code=400, detail="Both runs must group the same turns into conversations")
+
+
 def _suite_submission(payload: Dict[str, Any]) -> Dict[str, Any]:
     """A retry must match the requested pin even if the live version has moved."""
     inputs = payload["record"]["eval_input"]
-    if "requested_version" in payload:
-        return {**inputs, "version": payload["requested_version"]}
+    if "cases" in inputs:
+        # Tickets created before version support omitted the field entirely.
+        return {**inputs, "version": payload.get("requested_version", inputs.get("version"))}
     return inputs
 
 
@@ -461,6 +483,8 @@ def attach_routes(
         ):
             raise HTTPException(status_code=400, detail="Select two distinct suite runs")
         baseline = await _baseline(request, db, baseline_id, inputs)
+        if "cases" in inputs:
+            _check_comparison_sessions(baseline["eval_data"], candidate["eval_data"])
         try:
             return compare_runs(
                 candidate_run_id,
