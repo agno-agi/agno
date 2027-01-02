@@ -169,3 +169,77 @@ def test_permissions_and_limit_precede_execution(server):
         tools.save_eval_suite("Denied", CASES, _agno_run_context=actor(grants=[]))
     assert not json.loads(EvalTools(server, max_cases=0).run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
     assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0
+
+
+def test_inspection_keeps_the_original_question_and_reason_after_edit(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    failing = [{**CASES[0], "expected_tool_calls": ["different_tool"]}]
+    sid = json.loads(tools.save_eval_suite("Guide", failing, _agno_run_context=ctx))["suite_id"]
+    run = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+    assert run["summary"]["failed"] == 1
+    edited = [{**CASES[0], "input": "Changed the question"}]
+    assert json.loads(tools.save_eval_suite("Changed", edited, sid, 1, ctx))["revision"] == 2
+    detail = json.loads(tools.get_evals(run_id=run["run_id"], _agno_run_context=ctx))
+    assert detail["cases"][0]["question"] == "Find the guide"
+    assert "different_tool" in detail["cases"][0]["reason"]
+
+
+@pytest.mark.parametrize("claim", ["session_id", "bound_chat"])
+def test_bound_session_cannot_start_fresh_eval_sessions(server, claim):
+    from agno.os.middleware.jwt import JWTValidator
+
+    tools = EvalTools(server)
+    ctx = actor()
+    server._manager_app.state.jwt_validator = JWTValidator(
+        verification_keys=["local-fixture-key-of-at-least-32-bytes"], algorithm="HS256", session_id_claim=claim
+    )
+    ctx.authorization.context.claims[claim] = "chat"
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    with pytest.raises(PermissionError, match="fresh sessions"):
+        tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx)
+    assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0
+
+
+def test_report_survives_a_failed_write(server, monkeypatch):
+    tools = EvalTools(server)
+    ctx = actor()
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+
+    def fail(record):
+        raise RuntimeError("temporary write failure")
+
+    monkeypatch.setattr(server.db, "create_eval_run", fail)
+    run = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+    assert run["ok"] and run["summary"]["passed"] == 1
+    assert "Do not retry" in run["warning"]
+
+
+def test_only_configured_claims_reach_cases(server, monkeypatch):
+    from starlette.middleware import Middleware
+
+    from agno.os.middleware.jwt import JWTMiddleware
+
+    monkeypatch.setattr(
+        server._manager_app,
+        "user_middleware",
+        [Middleware(JWTMiddleware, dependencies_claims=["tenant"], session_state_claims=["org"])],
+    )
+    tools = EvalTools(server)
+    ctx = actor()
+    ctx.authorization.context.claims.update(tenant="A", org="B", extra="ignored")
+    ctx.dependencies = {"tenant": "user supplied"}
+    captured = []
+    from agno.os.routers.evals import evals
+
+    original = evals.arun_cases
+
+    async def capture(cases, **kwargs):
+        captured.extend(cases)
+        return await original(cases, **kwargs)
+
+    monkeypatch.setattr(evals, "arun_cases", capture)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    assert json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
+    assert captured[0].dependencies == {"tenant": "A"}
+    assert captured[0].session_state == {"org": "B"}

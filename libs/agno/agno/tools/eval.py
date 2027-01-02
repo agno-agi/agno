@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 
 from agno.db.schemas.evals import EvalType
-from agno.eval.comparison import compare_runs
+from agno.eval.comparison import _evidence, compare_runs
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.evals.saved import _call, _suite
 from agno.os.routers.evals.schemas import SavedEvalCase, SavedEvalSuiteDefinition, SavedEvalSuiteRunInput
@@ -37,6 +37,27 @@ class _Access:
         if not row or row["eval_type"] != EvalType.SUITE:
             raise ValueError("Suite run not found.")
         return row
+
+
+def _apply_claims(request: Request) -> None:
+    """Forward only overrides from trusted claims, never the conversation's session or dependencies."""
+    from agno.os.middleware.jwt import JWTMiddleware
+    from agno.os.utils import resolve_ws_jwt_config
+
+    claims = request.state.claims
+    if not claims:
+        return
+    validator = resolve_ws_jwt_config(request.app)["validator"]
+    session_claim = getattr(validator, "session_id_claim", "session_id")
+    if claims.get(session_claim) is not None:
+        raise PermissionError("Saved suites require fresh sessions.")
+    for entry in request.app.user_middleware:
+        if entry.cls is JWTMiddleware:
+            for field in ("dependencies", "session_state"):
+                keys = entry.kwargs.get(field + "_claims") or []
+                values = {key: claims[key] for key in keys if key in claims}
+                if values:
+                    setattr(request.state, field, values)
 
 
 def _summary(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -183,9 +204,21 @@ class EvalTools(Toolkit):
             result = _summary(row)
             result["cases"] = [
                 {
-                    k: c[k]
-                    for k in ("name", "passed", "error", "output", "reason", "tools_called", "timed_out", "skipped")
-                    if k in c
+                    **{
+                        k: c[k]
+                        for k in (
+                            "name",
+                            "passed",
+                            "error",
+                            "question",
+                            "output",
+                            "tools_called",
+                            "timed_out",
+                            "skipped",
+                        )
+                        if k in c
+                    },
+                    "reason": _evidence(c, result["summary"]["status"]).reason,
                 }
                 for c in row["eval_data"]["cases"]
             ]
@@ -304,6 +337,7 @@ class EvalTools(Toolkit):
         from agno.registry._reserved import RESERVED_MANAGER_IDS
 
         access = await self._access(ctx, "POST", f"/saved-eval-suites/{suite_id}/runs", "read", "write")
+        _apply_claims(access.request)
         target = SavedEvalSuiteRunInput(agent_id=agent_id, team_id=team_id, revision=revision, version=version)
         if (agent_id or team_id) in RESERVED_MANAGER_IDS:
             raise ValueError("Choose a user agent or team.")
@@ -322,8 +356,16 @@ class EvalTools(Toolkit):
                 break
         else:
             raise ValueError("Saved eval runs are unavailable on this AgentOS.")
-        row = await access.run(report.id)
+        # The route returns the completed report even when saving it failed. Never discard
+        # that result or prompt the caller to repeat a run with real side effects.
+        row = {**report.model_dump(), "run_id": report.id}
         result = _summary(row)
+        try:
+            await access.run(report.id)
+        except PermissionError:
+            raise
+        except Exception:
+            result["warning"] = "The target ran, but the saved report is unavailable. Do not retry automatically."
         result["cases"] = [{"name": c["name"], "passed": c.get("passed")} for c in row["eval_data"]["cases"]]
         if baseline:
             result["comparison"] = _compare(row, baseline)
