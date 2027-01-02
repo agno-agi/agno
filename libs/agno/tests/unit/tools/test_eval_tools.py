@@ -443,5 +443,8 @@ def test_history_demo_uses_one_private_decision(monkeypatch, capsys):
     assert demo["review_selection"](preview, True) == []
     assert demo["review_selection"](preview, True) == [0, 1]
     assert demo["review_selection"](preview, True) == [1]
-    assert demo["review_selection"]({"findings": []}, True) == []
-    assert "second" in capsys.readouterr().out
+    empty = {"findings": [], "coverage": {"partial": True, "inspected_sessions": 175}}
+    assert demo["review_selection"](empty, True) == []
+    output = capsys.readouterr().out
+    assert "second" in output and "No findings to share" in output
+    assert '"inspected_sessions": 175' in output

@@ -6,7 +6,7 @@
 
 **Description** Used live GPT-6 Terra with synthetic data to save and run tool-choice checks after broad reviews. Opened fresh Super Agent chats against the saved PostgreSQL results.
 
-**Result** One six-case suite allowed additional calls. A separate eight-case suite rejected them. Both follow-ups called the history and memory guides on the same turn. The first passed and the second failed as configured. The fresh chats explained the difference without another target run. An invalid Python sample in a passing answer illustrates the limits of tool-only checks.
+**Result** One six-case suite allowed additional calls. A separate eight-case suite rejected them. Both follow-ups called the history and memory guides on the same turn. The first passed and the second failed as configured. The fresh chats explained the difference without another target run. An invalid Python sample in a passing answer illustrates the limits of tool-only checks. The demo also shows coverage privately for empty previews without prompting for approval.
 
 ---
 
