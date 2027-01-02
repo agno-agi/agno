@@ -1,5 +1,6 @@
 """Collect usage produced inside a tool, including tools executed concurrently."""
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, AsyncIterator, Dict, Iterator, List, Optional, Tuple, TypeVar, Union
 
@@ -31,13 +32,31 @@ class _ToolUsage:
         for response, model in self.requests.values():
             accumulate_model_metrics(response, model, "tool_model", target)
         for child in self.children.values():
-            # Delegated members are owned by TeamRunOutput._include_member_metrics.
-            if not child.parent_run_id and child.metrics is not target:
-                accumulate_eval_metrics(child.metrics, target, prefix="tool", tool_run_id=child.run_id)
+            # Teams already include their members. Workflow steps are collected here
+            # and belong to the workflow row, which may live in another database.
+            if child.metrics is target or (child.parent_run_id and not child.workflow_step_id):
+                continue
+            owner = child.parent_run_id or child.run_id
+            accumulate_eval_metrics(child.metrics, target, prefix="tool", child_run_id=owner)
         merge_background_metrics(target, self.embeddings)
 
 
 _active: ContextVar[Optional[_ToolUsage]] = ContextVar("tool_usage", default=None)
+
+
+@contextmanager
+def _track_retrieval(metrics: Optional[RunMetrics]) -> Iterator[None]:
+    """Bill context retrieval to its own run, including when nested inside a tool."""
+    if metrics is None:
+        yield
+        return
+    usage = _ToolUsage()
+    token = _active.set(usage)
+    try:
+        yield
+    finally:
+        _active.reset(token)
+        usage.merge(metrics)
 
 
 def _track_tool_calls(calls: Iterator[_T], metrics: Optional[RunMetrics]) -> Iterator[_T]:

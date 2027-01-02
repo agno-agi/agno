@@ -567,7 +567,7 @@ class SuiteResult:
 
     @property
     def metrics(self) -> Optional[RunMetrics]:
-        """The cases' metrics summed, as a parallel step sums its steps'; None when no case has any."""
+        """Sum recorded metrics, including known spend. See spend for complete-case coverage."""
         case_metrics = [result.metrics for result in self.results if result.metrics is not None]
         if not case_metrics:
             return None
@@ -577,9 +577,6 @@ class SuiteResult:
         # The sum keeps the fastest case's time to first token, which says nothing for cases run one after
         # another, so it is dropped, as a workflow run's session metrics drop it.
         total.time_to_first_token = None
-        # A failed or missing case can lack metrics altogether. Keep the known subtotal.
-        if any(row.usage.get("total_cost") is None for row in self.results):
-            total.cost = None
         return total
 
     @property

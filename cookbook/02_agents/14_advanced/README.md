@@ -91,12 +91,16 @@ including an explicit zero, takes precedence over any estimate.
 - Gemini input includes tool-use prompt tokens. Total tokens include thoughts.
   Audio usage without provider pricing stays unknown.
 - Tracing creates an `embedding.usage` span for each embedding request.
-- For an evaluation, `result.spend` shows case coverage and the subtotal for fully
+- Daily AgentOS `token_metrics` include `priced_calls` and `unpriced_calls`
+  when recorded. Older records have no call counts.
+- For an evaluation, `result.metrics.cost` sums known charges.
+  `result.spend` shows case coverage and the subtotal for fully
   priced cases. `call_subtotal` also includes priced calls from incomplete cases.
   Reader cost includes follow-ups. Total cost adds the judge to the reader.
 - An embedding batch reports its usage in the first slot. The other slots are
   `None` because the provider only reports the batch total. Embeddings created
-  during a tool call appear under `embedding` in the run details.
+  during a tool call or knowledge context retrieval appear under `embedding`
+  in the run details.
 
 Agno ships a [dated catalog](../../../libs/agno/agno/pricing.py) with selected
 standard text and embedding rates from [OpenAI](https://developers.openai.com/api/docs/pricing),
@@ -106,8 +110,8 @@ Storage, hosted tools, taxes, regional adjustments and account credits can chang
 OpenAI cache writes default to 30 minutes and Anthropic writes to 5 minutes
 when the provider omits the lifetime breakdown. An explicit 12-hour OpenAI
 cache lifetime overrides the default. Character counts alone cannot price
-token-based embeddings. Vertex AI and unsupported service tiers need an explicit
-rate or a provider amount.
+token-based embeddings. Custom OpenAI-compatible endpoints, Vertex AI and unsupported
+service tiers need an explicit rate or a provider amount.
 
 A local response cache hit keeps the original token metadata on the cached
 response and adds no new usage to the run. A judge that returns an invalid

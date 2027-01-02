@@ -35,6 +35,7 @@ def priced(provider="OpenAI", model="gpt-6.1-terra", **kwargs):
 @pytest.mark.parametrize(
     "provider,model,expected",
     [
+        ("Google", "gemini-3.1-flash-lite", 80 * 0.25 + 20 * 0.025 + 15 * 1.50),
         ("OpenAI Responses", "gpt-6.1-terra", 80 + 20 * 0.05 + 50),
         ("OpenAI Chat", "gpt-5.6", 80 * 5 + 20 * 0.50 + 300),
         ("OpenAI", "gpt-5.4-mini-2026-03-17", 80 * 0.75 + 20 * 0.075 + 45),
@@ -508,6 +509,7 @@ def test_failed_judge_keeps_only_reader_subtotal(monkeypatch):
     case = result.results[0]
     assert "judge failed" in case.error
     assert case.usage["total_cost"] is None and case.metrics.cost == 0.01
+    assert result.metrics.cost == 0.01 and result.metrics.unpriced_calls == 1
     assert result.spend["total_cost"]["call_subtotal"] == 0.01
     assert result.spend["total_cost"]["unpriced_calls"] == 1
 
@@ -753,15 +755,19 @@ def reasoning_model(monkeypatch):
     return OpenAIResponses(id="gpt-5.6-luna")
 
 
-def test_streamed_reasoning_gates_evaluation_spend(reasoning_model):
+def cost_suite(limit, **target):
     from agno.eval import Case, EvalSuite
     from agno.eval.metrics import Cost
     from agno.scorer import OutputScorer
 
+    return EvalSuite(
+        "cost", [Case("reader", "question")], **target, scorers=[OutputScorer()], metrics=[Cost(max_cost=limit)]
+    )
+
+
+def test_streamed_reasoning_gates_evaluation_spend(reasoning_model):
     agent = Agent(model=model(answer(0.03)), reasoning_model=reasoning_model, telemetry=False)
-    report = EvalSuite(
-        "cost", [Case("reader", "question")], agent=agent, scorers=[OutputScorer()], metrics=[Cost(max_cost=0.04)]
-    ).run()
+    report = cost_suite(0.04, agent=agent).run()
     assert report.results[0].error is None
     assert report.results[0].usage["reader_cost"] == pytest.approx(0.05)
     assert report.metrics.priced_calls == 2
@@ -881,24 +887,23 @@ def test_tool_child_charged_once_in_daily_rollup(shared_db):
     assert daily["agent_runs_count"] == (2 if shared_db else 1)
 
 
-def test_known_spend_survives_legacy_history_and_unpriced_embedding():
+@pytest.mark.parametrize("sqlite", [True, False])
+def test_known_spend_survives_legacy_history_and_unpriced_embedding(tmp_path, sqlite):
     from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
     from agno.knowledge.embedder.openai import OpenAIEmbedder
 
-    client = MagicMock()
-    client.embeddings.create.return_value = NS(
-        data=[NS(embedding=[1.0])], usage=NS(model_dump=lambda: {"prompt_tokens": 20})
-    )
-    embedder = OpenAIEmbedder(id="unknown", openai_client=client)
+    embedder = OpenAIEmbedder(id="unknown", openai_client=embedding_client())
 
     def wait() -> str:
         """Look up a document."""
         embedder.get_embedding("hi")
         return "done"
 
-    db = InMemoryDb()
+    db = SqliteDb(db_file=str(tmp_path / "cost.db")) if sqlite else InMemoryDb()
     agent = Agent(
         id="reader",
+        user_id="u",
         model=model(_tool_call(MessageMetrics(cost=0.1)), answer(0.2)),
         tools=[wait],
         db=db,
@@ -906,7 +911,11 @@ def test_known_spend_survives_legacy_history_and_unpriced_embedding():
     )
     run = agent.run("hi")
     assert run.metrics.cost == pytest.approx(0.3) and run.metrics.unpriced_calls == 1
-    assert db.calculate_metrics()[0]["token_metrics"]["cost"] == pytest.approx(0.3)
+    daily = db.calculate_metrics()[0]["token_metrics"]
+    assert daily["cost"] == pytest.approx(0.3)
+    assert daily["priced_calls"] == 2 and daily["unpriced_calls"] == 1
+    by_owner = db.get_metrics(user_id="u")[0][0]["token_metrics"]
+    assert by_owner["priced_calls"] == 2 and by_owner["unpriced_calls"] == 1
     session = SessionMetrics.from_dict({"input_tokens": 10, "total_tokens": 10})
     session.accumulate_from_run(run.metrics)
     assert session.cost == pytest.approx(0.3) and session.unpriced_calls == 2
@@ -927,3 +936,228 @@ def test_partially_priced_followups_and_judge_are_not_totals():
     spend = SuiteResult(results=[CaseResult(name="case", tags=(), usage=usage)]).spend
     assert spend["total_cost"]["call_subtotal"] == pytest.approx(0.7)
     assert spend["total_cost"]["unpriced_calls"] == 2
+
+
+@pytest.mark.parametrize("storage", ["shared", "separate", "none"])
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.asyncio
+async def test_workflow_tool_owns_step_usage(storage, use_async):
+    from agno.db.in_memory import InMemoryDb
+    from agno.tools.workflow import WorkflowTools
+    from agno.workflow import Step, Workflow
+
+    db = InMemoryDb()
+    workflow = Workflow(
+        name="Consult",
+        steps=[Step(name="step", agent=Agent(model=model(answer(0.05)), telemetry=False))],
+        db=db if storage == "shared" else InMemoryDb() if storage == "separate" else None,
+        telemetry=False,
+    )
+    call = _tool_call(MessageMetrics(input_tokens=10, output_tokens=2, total_tokens=12, cost=0.01))
+    call.tool_calls[0]["function"].update(name="run_workflow", arguments='{"input":{"input_data":"hello"}}')
+    agent = Agent(
+        model=model(call, answer(0.03)), tools=[WorkflowTools(workflow, async_mode=use_async)], db=db, telemetry=False
+    )
+    if use_async:
+        report = await cost_suite(0.06, agent=agent).arun()
+        assert report.results[0].error is None and report.measurements[0].passed is False
+        assert report.results[0].usage["reader_cost"] == pytest.approx(0.09)
+        run = report.results[0]
+    else:
+        run = agent.run("hi")
+    assert run.metrics.cost == pytest.approx(0.09) and run.metrics.priced_calls == 3
+    daily = db.calculate_metrics()[0]["token_metrics"]
+    assert daily["cost"] == pytest.approx(0.09) and daily["input_tokens"] == 30
+    assert daily["priced_calls"] == 3
+
+
+def embedding_client():
+    client = MagicMock()
+    client.embeddings.create.return_value = NS(
+        data=[NS(embedding=[1.0])], usage=NS(model_dump=lambda: {"prompt_tokens": 20, "total_tokens": 20})
+    )
+    return client
+
+
+@pytest.mark.parametrize("as_team", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.asyncio
+async def test_knowledge_context_bills_embedding(as_team, use_async):
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.team import Team
+
+    embedder = OpenAIEmbedder(id="text-embedding-ada-002", openai_client=embedding_client())
+
+    def retrieve(query, **kwargs):
+        embedder.get_embedding(query)
+        return [{"content": "context"}]
+
+    opts = dict(model=model(answer(0.03)), knowledge_retriever=retrieve, add_knowledge_to_context=True, telemetry=False)
+    target = Team(members=[], **opts) if as_team else Agent(**opts)
+    run = await target.arun("hi") if use_async else target.run("hi")
+    assert run.references
+    assert run.metrics.cost == pytest.approx(0.030002)
+    assert run.metrics.details["embedding"][0].priced_calls == 1
+
+
+def test_unpriced_context_blocks_gate_but_preserves_suite_spend():
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    embedder = OpenAIEmbedder(id="uncatalogued", openai_client=embedding_client())
+
+    async def retrieve(query, **kwargs):
+        await embedder.async_get_embedding(query)
+        return [{"content": "context"}]
+
+    agent = Agent(
+        model=model(answer(0.03)), knowledge_retriever=retrieve, add_knowledge_to_context=True, telemetry=False
+    )
+    report = cost_suite(0.04, agent=agent).run()
+    assert report.results[0].error is None
+    assert report.results[0].usage["reader_cost"] is None
+    assert not report.measurements[0].passed
+    assert report.spend["total_cost"]["subtotal"] is None
+    assert report.metrics.cost == 0.03 and report.metrics.unpriced_calls == 1
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("shared", [True, False])
+def test_persisted_reasoning_agent_counted_once(reasoning_model, tmp_path, stream, shared):
+    from agno.db.sqlite import SqliteDb
+
+    db = SqliteDb(db_file=str(tmp_path / "parent.db"))
+    reasoner = Agent(
+        id="reasoner",
+        model=reasoning_model,
+        db=db if shared else SqliteDb(db_file=str(tmp_path / "child.db")),
+        telemetry=False,
+    )
+    agent = Agent(
+        id="reader",
+        model=model(answer(0.03)),
+        reasoning_agent=reasoner,
+        reasoning_model=reasoning_model,
+        db=db,
+        telemetry=False,
+    )
+    run = list(agent.run("hi", stream=True, yield_run_output=True))[-1] if stream else agent.run("hi")
+    assert run.metrics.cost == pytest.approx(0.05)
+    daily = db.calculate_metrics()[0]
+    assert daily["agent_runs_count"] == (2 if shared else 1)
+    assert daily["token_metrics"]["cost"] == pytest.approx(0.05)
+    assert daily["token_metrics"]["priced_calls"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_streamed_task_team_includes_summary(use_async):
+    from agno.db.in_memory import InMemoryDb
+    from agno.session.summary import SessionSummaryManager
+    from agno.team import Team
+
+    summary = answer(0.05)
+    summary.content = '{"summary":"hello","topics":["greeting"]}'
+    team = Team(
+        model=model(answer(0.01), answer(0.02)),
+        members=[Agent(name="helper", model=model(), telemetry=False)],
+        mode="tasks",
+        db=InMemoryDb(),
+        enable_session_summaries=True,
+        session_summary_manager=SessionSummaryManager(model=model(summary)),
+        telemetry=False,
+    )
+    if use_async:
+        report = await cost_suite(0.04, team=team).arun()
+        assert report.results[0].error is None and report.measurements[0].passed is False
+        assert report.results[0].usage["reader_cost"] == pytest.approx(0.08)
+        run = report.results[0]
+    else:
+        run = list(team.run("hi", stream=True, yield_run_output=True))[-1]
+    assert run.metrics.cost == pytest.approx(0.08) and run.metrics.priced_calls == 3
+
+
+@pytest.mark.parametrize("last_charge,passed", [(0.2, True), (0.200000001, False)])
+def test_eval_cost_inclusive_limit(last_charge, passed):
+    from tests.unit.models.test_model_call_metrics import wait
+
+    agent = Agent(model=model(_tool_call(MessageMetrics(cost=0.1)), answer(last_charge)), tools=[wait], telemetry=False)
+    report = cost_suite(0.3, agent=agent).run()
+    assert report.results[0].error is None
+    assert report.measurements[0].passed is passed
+
+
+def test_openai_compatible_endpoints_require_explicit_prices(monkeypatch):
+    from agno.models.cometapi import CometAPI
+    from agno.models.openai import OpenAIChat
+    from agno.models.openai.like import OpenAILike
+    from agno.pricing import _price_model_usage
+
+    endpoint = "http://localhost:8000/v1"
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    def request(model, cost=None):
+        return _price_model_usage(model, MessageMetrics(input_tokens=100, total_tokens=100, cost=cost))
+
+    custom = OpenAIChat(id="gpt-5-mini", base_url=endpoint)
+    for client in (
+        custom,
+        CometAPI(api_key="offline"),
+        OpenAILike(id=custom.id, base_url=endpoint),
+        OpenAIResponses(id=custom.id, client_params={"base_url": endpoint}),
+        OpenAIResponses(id=custom.id, client=NS(base_url=endpoint)),
+    ):
+        assert request(client).unpriced_calls == 1
+        assert request(client, 0.123).cost == 0.123
+    official = OpenAIChat(id=custom.id, base_url="https://api.openai.com/v1/")
+    assert request(official).priced_calls == 1
+    monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    assert request(OpenAIResponses(id=custom.id)).cost is None
+    register_pricing("OpenAI", custom.id, ModelPricing(1, 2))
+    try:
+        assert request(custom).cost == pytest.approx(0.0001)
+    finally:
+        register_pricing("OpenAI", custom.id, None)
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_embedding_custom_price():
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    embedder = OpenAIEmbedder(base_url="http://localhost:8000/v1", openai_client=embedding_client())
+    _, usage = embedder.get_embedding_and_usage("query")
+    assert "cost" not in usage
+    _, batch = await embedder.async_get_embeddings_batch_and_usage(["query"])
+    assert "cost" not in batch[0]
+    register_pricing("OpenAI", embedder.id, ModelPricing(1, 0))
+    try:
+        _, usage = await embedder.async_get_embedding_and_usage("query")
+        assert usage["cost"] == pytest.approx(0.00002)
+    finally:
+        register_pricing("OpenAI", embedder.id, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_failed_stream_after_content_counts_one_unpriced_request(use_async):
+    from agno.exceptions import ModelProviderError
+
+    class Interrupted(ScriptedModel):
+        def invoke_stream(self, **kwargs):
+            yield ModelResponse(role="assistant", content="partial")
+            raise ModelProviderError("interrupted", status_code=500)
+
+        async def ainvoke_stream(self, **kwargs):
+            yield ModelResponse(role="assistant", content="partial")
+            raise ModelProviderError("interrupted", status_code=500)
+
+    provider = Interrupted([])
+    provider.retries = 0
+    output = RunOutput(metrics=RunMetrics())
+    kwargs = dict(messages=[Message(role="user", content="hi")], run_response=output)
+    with pytest.raises(ModelProviderError):
+        if use_async:
+            async for _ in provider.aresponse_stream(**kwargs):
+                pass
+        else:
+            list(provider.response_stream(**kwargs))
+    assert output.metrics.unpriced_calls == 1 and output.metrics.cost is None
