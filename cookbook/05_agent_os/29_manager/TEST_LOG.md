@@ -964,3 +964,41 @@ provider calls were made.
 **Result:** At startup the channel name was resolved with `auth.test` and `conversations.list`. The first check returned `waiting: 1, new: 1, posted: 1, model_runs: 1, raised: "Upgrade to Agno 3.3.2"` and made one `chat.postMessage` call to the channel's ID: two sentences that say the installation is behind upstream, then "Reply in this thread: <@U0BOT> **start it**". The second check returned `new: 0, posted: 0, model_runs: 0` and made no Slack call. No warning in the log. Not run against a real Slack workspace.
 
 ---
+
+## Public history in streaming chat
+
+### manager_history.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_history.py` with scripted approval and interactive discard. The SQLite fixture included two public sessions and one control with no origin.
+
+**Result:** The keyword search inspected both public turns and excluded the control. The preview correctly marked the filtered sample as partial. Approval produced a Backlog proposal and a suggested eval. Discard resumed without a proposal.
+
+---
+
+**Live check** A separate synthetic SQLite exercise used OpenAI Responses with `gpt-6-luna`. The status question returned a band of 5–9 for seven eligible sessions. An open-ended question paused for one edited approval, then proposed a Backlog Task and suggested an eval. The synthetic instruction marker was absent from the parent model requests and SSE responses.
+
+### manager_history.py and streaming history review
+
+**Status:** PASS
+
+**Description:** Ran the offline demo and exercised the same review path with GPT-6 Terra on synthetic PostgreSQL conversations. Asked what went wrong for readers without naming a guide, tool, or failure.
+
+**Result:** The private preview covered four public turns across two sessions and excluded the private control. The reviewer identified two questionable cross-session answers and proposed comparing the two guides. One unedited approval resumed normal chat. The parent kept the invented example separate and qualified the missing documentation evidence. A second blind check in the combined SQLite demo also identified the mismatch. No publication or production data.
+
+### Blind history review at higher volume
+
+**Status:** PASS with partial coverage
+
+**Description:** Exercised the streaming review route with GPT-6 Terra on six synthetic PostgreSQL datasets. Each contained 320 eligible public conversations and 40 excluded sessions. Repeated reviews used the same broad request in fresh chats. No failure category or expected tool was supplied in the request.
+
+**Result:** One baseline review of a seeded set rejected the scope as unverifiable. With the server scope provided, the same set yielded five of six issue types. A separate five-issue set yielded five of five on three attempts and three of five on one keyword-only attempt. The last run sampled broadly before narrowing to keywords. The preview includes distinct inspected sessions as well as turns. The five-finding cap and targeted samples leave gaps, particularly low-frequency problems. Neither synthetic marker appeared in released results.
+
+### Broad sampling in ordinary chat
+
+**Status** PASS with partial coverage
+
+**Description** Ran two rounds of blind streaming reviews using GPT-6 Terra and synthetic PostgreSQL data. Reused six datasets and added one with 1,200 eligible conversations. The same open-ended request went to every chat. No failure labels were provided.
+
+**Result** Each final review began with 100 distinct sessions. In the fresh set, targeted searches increased coverage to 156 sessions and all five seeded issues surfaced. The alternate-topic set yielded five of five including invalid JSON. Each six-issue set yielded five of six. Spanish-only requests were missed in all three. The two controls yielded suggestions without a demonstrated correctness failure. The citation finding overstated advice to show URLs as actual display. Checked the reported coverage against the distinct sampled and searched turns. No excluded rows appeared in these results.

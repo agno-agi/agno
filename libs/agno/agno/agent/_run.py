@@ -26,6 +26,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from agno.run.origin import _origin
+
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
 
@@ -1491,6 +1493,7 @@ def run_dispatch(
 
     # Create a new run_response for this attempt
     run_response = RunOutput(
+        origin=_origin("agent", agent.id),
         run_id=run_id,
         parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
@@ -2936,6 +2939,7 @@ def arun_dispatch(  # type: ignore
 
     # Create a new run_response for this attempt
     run_response = RunOutput(
+        origin=_origin("agent", agent.id),
         run_id=run_id,
         parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
@@ -3885,6 +3889,7 @@ def continue_run_dispatch(
     rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
 
     # Reset the run state
+    run_response.origin = None
     run_response.status = RunStatus.running
 
     if opts.stream:
@@ -5312,6 +5317,7 @@ async def _acontinue_run(
                 run_response.metrics.resume_timer(run_response.created_at)
 
                 # Reset the run state
+                run_response.origin = None
                 run_response.status = RunStatus.running
 
                 # Register run for cancellation tracking
@@ -5889,6 +5895,7 @@ async def _acontinue_run_stream(
                 run_response.metrics.resume_timer(run_response.created_at)
 
                 # Reset the run state
+                run_response.origin = None
                 run_response.status = RunStatus.running
 
                 # Register run for cancellation tracking

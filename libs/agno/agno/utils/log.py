@@ -1,5 +1,6 @@
 import logging
 import sys
+from contextvars import ContextVar
 from functools import lru_cache
 from os import getenv
 from typing import Any, Literal, Optional
@@ -7,6 +8,9 @@ from typing import Any, Literal, Optional
 from rich import get_console
 from rich.logging import RichHandler
 from rich.text import Text
+
+# Never change the log level globally to protect a single private request.
+_suppress_logs: ContextVar[bool] = ContextVar("agno_suppress_logs", default=False)
 
 LOGGER_NAME = "agno"
 TEAM_LOGGER_NAME = f"{LOGGER_NAME}-team"
@@ -209,6 +213,8 @@ def _using_default_logger(logger_instance: Any) -> bool:
 
 
 def log_debug(msg, center: bool = False, symbol: str = "*", log_level: Literal[1, 2] = 1, *args, **kwargs):
+    if _suppress_logs.get():
+        return
     global logger
     global debug_on
     global debug_level
@@ -222,6 +228,8 @@ def log_debug(msg, center: bool = False, symbol: str = "*", log_level: Literal[1
 
 
 def log_info(msg, center: bool = False, symbol: str = "*", *args, **kwargs):
+    if _suppress_logs.get():
+        return
     global logger
     if _using_default_logger(logger):
         logger.info(msg, center, symbol, *args, **kwargs)
@@ -236,6 +244,8 @@ def log_warning(msg, *args, **kwargs):
     """
     import sys
 
+    if _suppress_logs.get():
+        return
     global logger
     if "exc_info" not in kwargs and log_tracebacks and sys.exc_info()[0] is not None:
         kwargs["exc_info"] = True
@@ -248,6 +258,8 @@ def log_error(msg, *args, **kwargs):
     """
     import sys
 
+    if _suppress_logs.get():
+        return
     global logger
     if "exc_info" not in kwargs and log_tracebacks and sys.exc_info()[0] is not None:
         kwargs["exc_info"] = True
@@ -258,6 +270,8 @@ def log_exception(msg, *args, **kwargs):
     """Log an error with full traceback. Always includes the traceback
     regardless of AGNO_LOG_TRACEBACKS setting.
     """
+    if _suppress_logs.get():
+        return
     global logger
     logger.exception(msg, *args, **kwargs)
 

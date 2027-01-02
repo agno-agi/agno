@@ -341,6 +341,7 @@ def _new_queued_run_id() -> str:
 def _stamp_job_context(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Record the submitting caller and schedule for this turn of a durable run."""
     from agno.run.authorization import stamp_authorization
+    from agno.run.origin import _PUBLIC_TARGET, _public_target
     from agno.run.schedule import SCHEDULE_ID_KEY, current_schedule_id
 
     stamped = stamp_authorization(payload, include_trusted=True)
@@ -348,6 +349,10 @@ def _stamp_job_context(payload: Dict[str, Any]) -> Dict[str, Any]:
     schedule_id = current_schedule_id()
     if schedule_id is not None:
         stamped[SCHEDULE_ID_KEY] = schedule_id
+    stamped.pop(_PUBLIC_TARGET, None)
+    target = _public_target.get()
+    if target:
+        stamped[_PUBLIC_TARGET] = list(target)
     return stamped
 
 
@@ -2906,10 +2911,13 @@ class QueueWorker:
         ) as ownership:
             from agno.os.authz.run_context import restore_authorization
             from agno.run.authorization import AUTHORIZATION_KEY, _confirmation_scope, authorization_scope
+            from agno.run.origin import _PUBLIC_TARGET, _admission
             from agno.run.schedule import SCHEDULE_ID_KEY, schedule_dispatch
 
             payload = job.get("payload") or {}
             authority_payload = payload.get("continue") or payload
+            target = (job.get("component_type", ""), job.get("component_id", ""))
+            public = not payload.get("continue") and payload.get(_PUBLIC_TARGET) == list(target)
             snapshot = authority_payload.get(
                 AUTHORIZATION_KEY, {"context": {}, "service_account": True, "enforce_tools": False}
             )
@@ -2927,6 +2935,7 @@ class QueueWorker:
                     schedule_dispatch(lambda: authority_payload.get(SCHEDULE_ID_KEY)),
                     _confirmation_scope((payload.get("continue") or {}).get("_agno_confirmation")),
                     authorization_scope(lambda: authority),
+                    _admission(target if public else None),
                 ):
                     await self._execute_claimed_inner(job, ownership)
             finally:
@@ -4190,6 +4199,7 @@ async def aprepare_queued_run(
     the primitives keep the legacy create-and-save path (narrow unlocked
     read-check-save window, documented)."""
     from agno.run.base import RunStatus
+    from agno.run.origin import _origin
     from agno.run.status_persist import component_hook
 
     prepare_hook = component_hook(component, "_aprepare_pending_run")
@@ -4202,6 +4212,7 @@ async def aprepare_queued_run(
         from agno.run.agent import RunInput, RunOutput
 
         run_response_early = RunOutput(
+            origin=_origin(component_type, getattr(component, "id", None)),
             run_id=run_id,
             session_id=session_id,
             agent_id=getattr(component, "id", None),
@@ -4243,6 +4254,7 @@ async def aprepare_queued_run(
         from agno.team._storage import _aread_or_create_session, _update_metadata
 
         team_run_early = TeamRunOutput(
+            origin=_origin(component_type, getattr(component, "id", None)),
             run_id=run_id,
             session_id=session_id,
             team_id=getattr(component, "id", None),
@@ -4278,6 +4290,7 @@ async def aprepare_queued_run(
         from agno.run.workflow import WorkflowRunOutput
 
         workflow_run_early = WorkflowRunOutput(
+            origin=_origin(component_type, getattr(component, "id", None)),
             run_id=run_id,
             input=input,
             session_id=session_id,

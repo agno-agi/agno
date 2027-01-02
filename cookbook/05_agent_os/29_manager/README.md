@@ -453,3 +453,80 @@ Drain queued or paused manager runs before upgrading. Mixed pre-3.2 and 3.2 serv
   could not be changed. If you set `tool_call_limit=None`, Mini Agent's unattended Routine
   and Task runs now have no limit either, and a low value stops them early. Set a number
   to keep a limit on those runs.
+
+## Review historical runs in Super Agent chat
+
+Run `python cookbook/05_agent_os/29_manager/manager_history.py --interactive` to
+review two synthetic public Docs Agent conversations, approve or discard one
+batch, and resume the same streaming chat. Without `--interactive` the example
+scripts an approval against known fixture content. It uses SQLite and an
+offline model.
+
+History review is off by default. Set `OSManager(review_history="public")`
+to review only sessions whose top-level turns were all admitted through the
+public surface. Only these runs carry `origin="public"`. Other runs omit the
+field, and continuing a run clears it. Reader identity and metadata do not
+establish public admission. Private API traffic, service accounts, mixed sessions
+and old runs without a recorded origin are excluded. Marking an agent public
+today does not reclassify earlier traffic. Set `review_history=True` only if
+private and older runs should also be eligible.
+
+Use deployment-exclusive PostgreSQL or SQLite run tables (sync or async).
+Run rows lack deployment IDs. Only registered agents, teams and workflows
+with separate run rows are supported. Choose a model provider trusted for
+private evidence, without hosted tools or request overrides. Disable external
+request logging and body capture on the private routes.
+
+A signed-in maintainer needs `teams:superagent:run`, `agents:docs-agent:read`
+and `agents:docs-agent:read-history`, or administrator access. Use the matching
+component ID and `teams` or `workflows` for other components. Public clients, MCP,
+schedules, service accounts and background submissions cannot invoke review.
+
+Send a normal message to `POST /teams/superagent/runs` with streaming enabled.
+For example, ask “Review last week's Docs Agent conversations and propose a
+Task for the biggest documentation gap.”
+
+- Status and recorded failure reports return session counts in bands of five
+  over the last seven complete UTC days. Smaller groups are suppressed.
+  A missing group does not mean zero. These reports contain no historical text.
+- For open-ended questions, an isolated reviewer uses `analyze_runs`,
+  `search_runs` and `read_run` with a seven-day default and a 90-day maximum.
+  Broad reviews start with a private sample of up to 100 distinct sessions.
+  In one store, aim for 50 spread over time, 20 failures, 20 follow-ups
+  with the preceding turn and 10 less frequent exact questions. Unfilled
+  slots go to the time sample. Multiple stores share the sample budget.
+  Long examples can hit the 48 KiB limit earlier. The preview reports the
+  actual mix, eligible totals and how much the reviewer inspected, including
+  subsequent searches. Focused searches can start directly with filters.
+  The reviewer sees up to three tool names per turn and can inspect more
+  details privately. For one agent or team, a caller with `registry:read` can
+  also compare the current registered tools with the observed calls. Current
+  availability cannot establish which tools existed at the time of a run.
+  The reviewer receives the server-enforced visibility scope. Check the
+  preview's distinct sessions and turns inspected before sharing conclusions.
+  Search returns up to 50 turns per page, newest first. A review based only
+  on filtered searches, counts or individual turns is marked partial. So are
+  reviews with truncated results or all 16 tool calls used. A partial sample
+  cannot establish how common an issue is across all conversations.
+  When reading a turn, the reviewer can see neighboring turns within the
+  review window even if the search covered a shorter period.
+- On a `TeamRunPaused` event with `pause_source="review_history"`, fetch the
+  relative URL in the tool's `url_requests` with the same credentials. Render
+  the preview as untrusted plain text outside the transcript. Show all findings
+  together and let the maintainer select, edit or discard them. The preview
+  labels invented questions as `synthetic_example`. Approved examples travel
+  separately in `synthetic_examples` and are never evidence of reader wording.
+- POST JSON to that URL once. `{"include":[0,2]}` releases the first and third
+  findings. `{"include":[0],"edits":{"0":{"problem":"Check the session guide","basis":"inferred"}}}`
+  replaces the first finding. `{"include":[]}` discards everything. Set
+  `confirmed` on the paused tool and resume through the ordinary run continuation
+  endpoint. The cookbook shows both requests behind a single decision.
+- Pending previews expire in ten minutes and live only in the serving process.
+  Route preview, decision and continuation to the same worker. A restart or
+  expired preview requires another review. Authorization is checked again
+  before release. Only approve text safe for chat, storage and downstream tools.
+  Knowledge, Tasks and saved evals retain their own permissions.
+
+For detailed private inspection, send `review_history=true`, `stream=false`
+and a message to the same run endpoint without a session or files. The
+response stays separate from chat and has no delegation or write tools.

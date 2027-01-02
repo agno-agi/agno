@@ -27,6 +27,7 @@ from agno.os.middleware.cors import OriginPolicy
 from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
 from agno.os.public._policy import RUN_ROUTE, PublicRoutePolicy
+from agno.run.origin import _admission
 from agno.utils.bounded import BoundedWorkers
 from agno.utils.log import log_warning
 
@@ -485,6 +486,7 @@ class PublicMiddleware:
             if mcp and method in ("GET", "HEAD", "OPTIONS", "DELETE"):
                 await self.app(scope, receive, send)
                 return
+            selected = False
             if not mcp:
                 if not match:
                     raise Rejected(404, "not_found")
@@ -588,7 +590,18 @@ class PublicMiddleware:
             async def dispatch():
                 token = _public_request.set(admitted)
                 try:
-                    await asyncio.wait_for(self.app(scope, replay, bounded_send), timeout=timeout)
+                    # The bounded transport also serves private service accounts and MCP.
+                    target = None
+                    if (
+                        selected
+                        and not cancellation
+                        and not mcp
+                        and not getattr(request.state, "service_account_name", None)
+                        and not getattr(request.state, "_agno_verified_pat_app", None)
+                    ):
+                        target = (component_kind.rstrip("s"), component_id)
+                    with _admission(target):
+                        await asyncio.wait_for(self.app(scope, replay, bounded_send), timeout=timeout)
                 finally:
                     admitted.limiter = None
                     _public_request.reset(token)

@@ -576,6 +576,12 @@ def get_team_router(
         },
     )
 
+    history = None
+    if os._manager is not None and os.manager is not None and os._manager.config.review_history:
+        from agno.os.manager.history_chat import _HistoryChat
+
+        history = _HistoryChat(os, router)
+
     @router.post(
         "/teams/{team_id}/runs",
         tags=["Teams"],
@@ -614,6 +620,7 @@ def get_team_router(
         message: str = Form(..., description="The input message or prompt to send to the team"),
         stream: bool = Form(True, description="Enable streaming responses via Server-Sent Events (SSE)"),
         monitor: bool = Form(True, description="Enable monitoring and logging for this run"),
+        review_history: bool = Form(False, description="Run a private, non-streaming Super Agent history review"),
         session_id: Optional[str] = Form(
             None, description="Session ID for conversation continuity. If not provided, a new session is created"
         ),
@@ -633,6 +640,20 @@ def get_team_router(
             description="JSON object with factory-specific parameters for dynamic team construction",
         ),
     ):
+        # A misspelled private request must never become a persisted chat.
+        if os.manager is not None and team_id == os.manager.id and "history_review" in await request.form():
+            raise HTTPException(status_code=400, detail="Use review_history for a private review.")
+        if review_history:
+            from agno.os.manager.history import _review_history
+
+            if os.manager is None or team_id != os.manager.id:
+                raise HTTPException(status_code=400, detail="History review requires Super Agent.")
+            if stream or background or session_id or version is not None or files:
+                raise HTTPException(
+                    status_code=400, detail="Use stream=false without background, session, version or files."
+                )
+            return await _review_history(os, request, message)
+
         kwargs = await get_request_kwargs(request, create_team_run)
         if await is_form_field_omitted(request, "stream"):
             stream = True
@@ -727,6 +748,15 @@ def get_team_router(
         else:
             logger.debug("Creating new session")
             session_id = str(uuid4())
+
+        if (
+            history
+            and not background
+            and version is None
+            and team_id == history.manager_id
+            and not isinstance(team, RemoteTeam)
+        ):
+            await history.attach(request, team, user_id, session_id)
 
         base64_images: List[Image] = []
         base64_audios: List[Audio] = []
@@ -1508,6 +1538,9 @@ def get_team_router(
 
         if not isinstance(team, RemoteTeam):
             team.store_member_responses = True
+
+        if history and not background and team_id == history.manager_id and not isinstance(team, RemoteTeam):
+            await history.attach(request, team, user_id, session_id)
 
         if (session_id is None or session_id == "") and not isinstance(team, RemoteTeam):
             raise HTTPException(
