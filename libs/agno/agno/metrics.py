@@ -34,8 +34,17 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+class _CostCoverage:
+    # Defaults for the base class. Concrete dataclasses append these fields after their legacy
+    # parameters so positional construction keeps working, including on Python 3.9.
+    cost_source: Optional[str] = None
+    cost_subtotal: Optional[float] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+
+
 @dataclass
-class BaseMetrics:
+class BaseMetrics(_CostCoverage):
     """Token consumption metrics shared across all metric types."""
 
     input_tokens: int = 0
@@ -48,10 +57,6 @@ class BaseMetrics:
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
     cost: Optional[float] = None
-    cost_source: Optional[str] = None
-    cost_subtotal: Optional[float] = None
-    priced_calls: int = 0
-    unpriced_calls: int = 0
 
     def _merge_cost(self, right: "BaseMetrics", *, base: Optional["BaseMetrics"] = None) -> None:
         """Combine coverage before mutating tokens. An empty accumulator is neutral."""
@@ -62,6 +67,8 @@ class BaseMetrics:
             # Older records have no request counts. Treat each non-empty record as one observation.
             if value.cost is not None:
                 return 1, 0
+            if value.cost_subtotal is not None:
+                return 1, 1
             return 0, int(
                 bool(
                     value.total_tokens
@@ -83,7 +90,7 @@ class BaseMetrics:
         self.cost_source = "mixed" if len(sources) > 1 else next(iter(sources), None)
         self.priced_calls = known_a + known_b
         self.unpriced_calls = unknown_a + unknown_b
-        self.cost_subtotal = (a or 0.0) + (b or 0.0) if self.priced_calls else None
+        self.cost_subtotal = (a or 0.0) + (b or 0.0) if a is not None or b is not None else None
         self.cost = None if self.unpriced_calls else self.cost_subtotal
 
 
@@ -103,6 +110,10 @@ class ModelMetrics(BaseMetrics):
     id: str = ""
     provider: str = ""
     provider_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    cost_subtotal: Optional[float] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
 
     def accumulate(self, other: "ModelMetrics") -> None:
         """Add token counts and cost from another ModelMetrics into this one."""
@@ -136,7 +147,9 @@ class ModelMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, dict) or len(v) > 0)
+            if v is not None
+            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, dict) or len(v) > 0)
         }
 
     @classmethod
@@ -212,11 +225,17 @@ class ToolCallMetrics:
 class MessageMetrics(BaseMetrics):
     """Message-level metrics — token counts and timing. Used by Message.metrics."""
 
+    _from_local_cache = False
+
     timer: Optional[Timer] = None
     duration: Optional[float] = None
     time_to_first_token: Optional[float] = None
     # Transit field: set by providers, consumed by accumulate_model_metrics → ModelMetrics
     provider_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    cost_subtotal: Optional[float] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
@@ -224,7 +243,9 @@ class MessageMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, dict) or len(v) > 0)
+            if v is not None
+            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, dict) or len(v) > 0)
         }
 
     @classmethod
@@ -341,11 +362,15 @@ class RunMetrics(BaseMetrics):
     # Values: List of ModelMetrics (one per unique provider+id)
     details: Optional[Dict[str, List[ModelMetrics]]] = None
 
-    # Member rows already included in a completed team run, including nested teams.
-    member_run_ids: Optional[List[str]] = None
-
     # Any additional metrics (e.g., eval_duration)
     additional_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    cost_subtotal: Optional[float] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+
+    # Member rows already included in a completed team run, including nested teams.
+    member_run_ids: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
@@ -359,7 +384,9 @@ class RunMetrics(BaseMetrics):
                     {
                         k: v
                         for k, v in model_metric.items()
-                        if k in valid_model_metrics_fields and v is not None and (not isinstance(v, int) or v != 0)
+                        if k in valid_model_metrics_fields
+                        and v is not None
+                        and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
                     }
                     for model_metric in model_metrics_list
                 ]
@@ -367,7 +394,9 @@ class RunMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, (dict, list)) or len(v) > 0)
+            if v is not None
+            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, (dict, list)) or len(v) > 0)
         }
 
     @classmethod
@@ -523,6 +552,10 @@ class SessionMetrics(BaseMetrics):
 
     # Carried from runs
     additional_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    cost_subtotal: Optional[float] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
@@ -534,7 +567,9 @@ class SessionMetrics(BaseMetrics):
                     {
                         k: v
                         for k, v in model_metric.items()
-                        if k in valid_model_metrics_fields and v is not None and (not isinstance(v, int) or v != 0)
+                        if k in valid_model_metrics_fields
+                        and v is not None
+                        and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
                     }
                     for model_metric in model_metrics_list
                 ]
@@ -542,7 +577,9 @@ class SessionMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, (dict, list)) or len(v) > 0)
+            if v is not None
+            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, (dict, list)) or len(v) > 0)
         }
 
     @classmethod
@@ -694,7 +731,11 @@ def accumulate_model_metrics(
     Sums tokens into the existing entry if found, otherwise creates a new one.
     Also accumulates top-level token counts and cost.
     """
-    if run_metrics is None or model_response.response_usage is None:
+    if (
+        run_metrics is None
+        or model_response.response_usage is None
+        or getattr(model_response.response_usage, "_from_local_cache", False) is True
+    ):
         return
 
     usage = model_response.response_usage
@@ -705,7 +746,8 @@ def accumulate_model_metrics(
     # A helper such as follow-up generation already has a named owner.
     collector = _active.get()
     if collector is not None:
-        collector.requests.pop(id(usage), None)
+        message = collector.message_requests.pop(id(usage), None)
+        collector.requests.pop(message[1] if message else id(usage), None)
     _price_model_usage(model, usage)
     _accumulate_usage(run_metrics, usage, model.get_provider(), model.id, model_type)
 

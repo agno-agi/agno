@@ -791,16 +791,19 @@ class GeminiInteractions(Model):
             pending_result["text_parts"].append(str(raw))
 
     def _get_metrics(self, usage: Any) -> MessageMetrics:
+        tool_tokens = getattr(usage, "total_tool_use_tokens", None)
         return _price_model_usage(
             self,
             MessageMetrics(
-                input_tokens=getattr(usage, "total_input_tokens", 0) or 0,
+                input_tokens=(getattr(usage, "total_input_tokens", 0) or 0)
+                + (tool_tokens if isinstance(tool_tokens, int) else 0),
                 output_tokens=getattr(usage, "total_output_tokens", 0) or 0,
                 total_tokens=getattr(usage, "total_tokens", 0) or 0,
                 cache_read_tokens=getattr(usage, "total_cached_tokens", 0) or 0,
                 reasoning_tokens=getattr(usage, "total_thought_tokens", 0) or 0,
                 cost=getattr(usage, "cost", None),
             ),
+            getattr(usage, "service_tier", None),
         )
 
     def _parse_provider_response(self, response: Any, **kwargs: Any) -> ModelResponse:

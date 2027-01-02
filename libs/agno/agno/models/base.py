@@ -145,6 +145,9 @@ def _handle_agent_exception(a_exc: AgentRunException, additional_input: Optional
 
 @dataclass
 class Model(ABC):
+    # Some providers send snapshots of the entire request on every chunk.
+    _cumulative_stream_usage = False
+
     # ID of the model to use.
     id: str
     # Name for this Model. This is not sent to the Model API.
@@ -469,12 +472,25 @@ class Model(ABC):
 
     def _model_response_from_cache(self, cached_data: Dict[str, Any]) -> ModelResponse:
         """Reconstruct a ModelResponse from cached data."""
-        return ModelResponse.from_dict(cached_data["result"])
+        return self._cached_response(cached_data["result"])
 
     def _streaming_responses_from_cache(self, cached_data: list) -> Iterator[ModelResponse]:
         """Reconstruct streaming responses from cached data."""
         for cached_response in cached_data:
-            yield ModelResponse.from_dict(cached_response)
+            yield self._cached_response(cached_response)
+
+    @staticmethod
+    def _cached_response(data: Dict[str, Any]) -> ModelResponse:
+        response = ModelResponse.from_dict(data)
+        # Keep token metadata for callers inspecting the cached generation. A local replay
+        # makes no new request and must never be priced again by a helper model.
+        usage = response.response_usage
+        if isinstance(usage, MessageMetrics):
+            usage._from_local_cache = True
+            usage.cost = usage.cost_subtotal = None
+            usage.cost_source = None
+            usage.priced_calls = usage.unpriced_calls = 0
+        return response
 
     @abstractmethod
     def invoke(self, *args, **kwargs) -> ModelResponse:
@@ -664,7 +680,7 @@ class Model(ABC):
                 raise
 
             # Accumulate metrics for non-stream responses
-            self._record_request(model_response.response_usage, run_response)
+            self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
 
             # Add assistant message to messages
             messages.append(assistant_message)
@@ -894,7 +910,7 @@ class Model(ABC):
                 raise
 
             # Accumulate metrics for non-stream responses
-            self._record_request(model_response.response_usage, run_response)
+            self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
 
             # Add assistant message to messages
             messages.append(assistant_message)
@@ -1048,7 +1064,10 @@ class Model(ABC):
         return model_response
 
     def _record_request(
-        self, usage: Optional[MessageMetrics], run_response: Optional[Union[RunOutput, TeamRunOutput]]
+        self,
+        usage: Optional[MessageMetrics],
+        run_response: Optional[Union[RunOutput, TeamRunOutput]],
+        message_usage: Optional[MessageMetrics] = None,
     ) -> None:
         # A successful call with omitted usage still represents one unpriced request.
         response = ModelResponse(response_usage=_price_model_usage(self, usage or MessageMetrics()))
@@ -1059,6 +1078,8 @@ class Model(ABC):
                 collector.children[id(run_response)] = run_response
         elif collector is not None:
             collector.requests[id(response.response_usage)] = (response, self)
+            if message_usage is not None:
+                collector.message_requests[id(message_usage)] = (message_usage, id(response.response_usage))
 
     def _process_model_response(
         self,
@@ -1411,7 +1432,7 @@ class Model(ABC):
                         yield response
                 finally:
                     # Accumulate metrics for this streamed iteration (also on cancel)
-                    self._record_request(assistant_message.metrics, run_response)
+                    self._record_request(stream_data.response_metrics, run_response)
 
             else:
                 # Initialize message metrics and start timer before model call
@@ -1427,7 +1448,7 @@ class Model(ABC):
                     compress_tool_results=_compress_tool_results,
                 )
                 # Accumulate metrics for non-streamed response within stream
-                self._record_request(model_response.response_usage, run_response)
+                self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
                 if self.cache_response:
                     streaming_responses.append(model_response)
                 yield model_response
@@ -1687,7 +1708,7 @@ class Model(ABC):
                         yield model_response_delta
                 finally:
                     # Accumulate metrics for this streamed iteration (also on cancel)
-                    self._record_request(assistant_message.metrics, run_response)
+                    self._record_request(stream_data.response_metrics, run_response)
 
             else:
                 # Initialize message metrics and start timer before model call
@@ -1703,7 +1724,7 @@ class Model(ABC):
                     compress_tool_results=_compress_tool_results,
                 )
                 # Accumulate metrics for non-streamed response within stream
-                self._record_request(model_response.response_usage, run_response)
+                self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
                 if self.cache_response:
                     streaming_responses.append(model_response)
                 yield model_response
@@ -1890,6 +1911,11 @@ class Model(ABC):
                 # Initialize if not already initialized (shouldn't happen, but safety check)
                 stream_data.response_metrics = MessageMetrics()
                 stream_data.response_metrics.start_timer()
+            if self._cumulative_stream_usage:
+                stream_data.response_metrics = MessageMetrics(
+                    timer=stream_data.response_metrics.timer,
+                    time_to_first_token=stream_data.response_metrics.time_to_first_token,
+                )
             stream_data.response_metrics = stream_data.response_metrics._with_stream_delta(
                 model_response_delta.response_usage
             )

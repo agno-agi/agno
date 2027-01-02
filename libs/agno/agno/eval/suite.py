@@ -67,7 +67,7 @@ from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
-from agno.scorer.judge import JudgeScorer, _EvidenceError
+from agno.scorer.judge import JudgeScorer, _EvidenceError, _JudgeCall
 from agno.team.team import Team
 from agno.tools._mocks import SearchOutage, ToolMocks, active_mocks, active_outage
 from agno.utils.log import log_debug
@@ -928,10 +928,20 @@ async def _run_case_body(
                     check.detail = {"raw_score": result.judge_score}
 
 
-def _unpriced_judge(result: CaseResult) -> None:
-    _judge_usage(result.usage, None)
+def _record_judge(result: CaseResult, metrics: Optional[RunMetrics], *, legacy: bool = False) -> None:
+    if metrics is None or (
+        metrics.cost is None and not metrics.unpriced_calls and not metrics.total_tokens and not metrics.priced_calls
+    ):
+        metrics = RunMetrics(unpriced_calls=1)
+    _judge_usage(result.usage, metrics)
     result.metrics = result.metrics or RunMetrics()
-    result.metrics._merge_cost(RunMetrics(unpriced_calls=1))
+    if legacy:
+        # AgentAsJudgeEval already prefixed its model details.
+        result.metrics += metrics
+    else:
+        accumulate_eval_metrics(metrics, result.metrics, prefix="judge")
+    if result.usage.get("total_cost") is None:
+        result.metrics.cost = None
 
 
 async def _judge(
@@ -943,9 +953,8 @@ async def _judge(
             # The judge takes text only, so a Message with no text leaves it grading the reply
             # against an empty question. Passing the media to the judge is not supported yet.
             log_debug(f"Judging without a question, the input has no text: {case.name}")
+        judge_metrics = RunMetrics()
         try:
-            result.metrics = result.metrics or RunMetrics()
-            judge_metrics = RunMetrics()
             judge = await AgentAsJudgeEval(
                 name=case.name,
                 criteria=case.criteria,
@@ -965,13 +974,7 @@ async def _judge(
                 output=result.output or "",
                 run_metrics=judge_metrics,
             )
-            # Isolate the judge so an unknown reader or an explicitly free judge needs no subtraction.
-            if judge_metrics.cost is None and not judge_metrics.unpriced_calls and not judge_metrics.total_tokens:
-                judge_metrics.unpriced_calls = 1
-            _judge_usage(result.usage, judge_metrics)
-            result.metrics += judge_metrics
         except Exception as exc:
-            _unpriced_judge(result)
             _append_error(result, f"judge: {type(exc).__name__}: {exc}")
         else:
             if judge is not None and judge.results:
@@ -982,6 +985,8 @@ async def _judge(
                 result.judge_score = getattr(judge.results[0], "score", None)
             else:
                 _append_error(result, "judge: returned no result")
+        finally:
+            _record_judge(result, judge_metrics, legacy=True)
 
 
 async def _score_checks(
@@ -997,16 +1002,15 @@ async def _score_checks(
             item.reason = "previous check failed"
             continue
         start = time.perf_counter()
+        call = None
         try:
             if isinstance(check, JudgeScorer):
                 item.model_id = resource_id(check.model)
-                score, metrics = await check._ascore_case(response, case.expected, case)
+                call = _JudgeCall(check, case)
+                score, metrics = await check._ascore_case(response, case.expected, case, call=call)
+                call = None
                 if (score.detail or {}).get("stage") != "evidence":
-                    metrics = metrics or RunMetrics(unpriced_calls=1)
-                    _judge_usage(result.usage, metrics)
-                if metrics is not None:
-                    result.metrics = result.metrics or RunMetrics()
-                    accumulate_eval_metrics(metrics, result.metrics, prefix="judge")
+                    _record_judge(result, metrics)
                 if check.use_case_criteria:
                     result.judge_passed = score.passed
                     result.judge_reason = score.reason
@@ -1020,15 +1024,15 @@ async def _score_checks(
             scores.append(score)
         except asyncio.CancelledError:
             item.status = "ERROR"
-            if isinstance(check, JudgeScorer):
-                _unpriced_judge(result)
+            if call is not None:
+                _record_judge(result, call.metrics)
             item.reason = "scoring cancelled"
             raise
         except Exception as exc:
             failed = True
             item.status = "ERROR"
-            if isinstance(check, JudgeScorer) and not isinstance(exc, _EvidenceError):
-                _unpriced_judge(result)
+            if call is not None and not isinstance(exc, _EvidenceError):
+                _record_judge(result, call.metrics)
             item.detail = (
                 {"stage": "evidence", "error": type(exc.__cause__).__name__}
                 if isinstance(exc, _EvidenceError)

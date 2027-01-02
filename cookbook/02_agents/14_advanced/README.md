@@ -95,8 +95,14 @@ standard text and embedding rates from [OpenAI](https://developers.openai.com/ap
 [Google](https://ai.google.dev/gemini-api/docs/pricing). Estimates cover token usage.
 Storage, hosted tools, taxes, regional adjustments and account credits can change the bill.
 OpenAI cache writes default to 30 minutes and Anthropic writes to 5 minutes
-when the provider omits the lifetime breakdown. Character counts alone cannot
-price token-based embeddings.
+when the provider omits the lifetime breakdown. An explicit 12-hour OpenAI
+cache lifetime overrides the default. Character counts alone cannot price
+token-based embeddings. Vertex AI and unsupported service tiers need an explicit
+rate or a provider amount.
+
+A local response cache hit keeps the original token metadata on the cached
+response and adds no new usage to the run. A judge that returns an invalid
+verdict can still incur a charge. The report keeps that cost alongside the error.
 
 For a private deployment, call `register_pricing(provider, model_id, ModelPricing(...))`
 at process startup. Use USD per million tokens for each category you expect to use.

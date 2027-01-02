@@ -275,6 +275,7 @@ class RampRouter(OpenResponses):
         metrics.input_tokens = response_usage.input_tokens or 0
         metrics.output_tokens = response_usage.output_tokens or 0
         metrics.total_tokens = response_usage.total_tokens or 0
+        metrics.cost = getattr(response_usage, "cost", None)
 
         if input_tokens_details := response_usage.input_tokens_details:
             metrics.cache_read_tokens = getattr(input_tokens_details, "cached_tokens", None) or 0
@@ -318,20 +319,14 @@ class RampRouter(OpenResponses):
         Parse a streaming event into a ModelResponse.
 
         A generation that runs out of `max_output_tokens` terminates on `response.incomplete`
-        rather than `response.completed`, which the base class does not read usage from.
+        and the Router logs the early termination.
 
         Text deltas are also not mirrored into `reasoning_content`; see `_parse_provider_response`.
         """
         event_type = getattr(stream_event, "type", None)
 
         if event_type == "response.incomplete":
-            model_response = ModelResponse()
-            response = getattr(stream_event, "response", None)
-            usage = getattr(response, "usage", None)
-            if usage is not None:
-                model_response.response_usage = self._get_metrics(usage)
             log_warning("Router stopped the response before it was complete.")
-            return model_response, tool_use
 
         model_response, tool_use = super()._parse_provider_response_delta(stream_event, assistant_message, tool_use)
 

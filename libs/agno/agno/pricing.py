@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import isfinite
+from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -111,6 +112,7 @@ def _estimate(provider: str, model_id: str, usage: "MessageMetrics", tier: Optio
     counts = (
         usage.input_tokens,
         usage.output_tokens,
+        usage.total_tokens,
         usage.cache_read_tokens,
         usage.cache_write_tokens,
         usage.reasoning_tokens,
@@ -121,7 +123,7 @@ def _estimate(provider: str, model_id: str, usage: "MessageMetrics", tier: Optio
     provider = _provider_key(provider)
     rates = _overrides.get((provider, model_id))
     if not rates:
-        if tier not in (None, "auto", "standard", "default"):
+        if tier not in (None, "auto", "standard", "default", "unspecified"):
             return None
         if provider == "google":
             model_id = model_id.removeprefix("models/")
@@ -134,7 +136,7 @@ def _estimate(provider: str, model_id: str, usage: "MessageMetrics", tier: Optio
         if (
             provider == "openai"
             and (usage.input_tokens or 0) > 272_000
-            and (model_id.startswith("gpt-6") or model_id in ("gpt-5.4", "gpt-5.6-sol"))
+            and (model_id.startswith("gpt-6") or model_id in ("gpt-5.4", "gpt-5.6-sol", "gpt-5.6-luna"))
         ):
             rates = ModelPricing(
                 rates.input * 2,
@@ -147,6 +149,14 @@ def _estimate(provider: str, model_id: str, usage: "MessageMetrics", tier: Optio
     if usage.audio_input_tokens or usage.audio_output_tokens or usage.audio_total_tokens:
         return None
     reads, writes = usage.cache_read_tokens or 0, usage.cache_write_tokens or 0
+    # A total larger than the accounted categories signals missing usage.
+    accounted = (usage.input_tokens or 0) + (usage.output_tokens or 0)
+    if provider == "google":
+        accounted += usage.reasoning_tokens or 0
+    elif provider == "anthropic":
+        accounted += reads + writes
+    if (usage.total_tokens or 0) > accounted:
+        return None
     # Claude reports ordinary input separately. OpenAI and Gemini include cache hits in input.
     ordinary = (usage.input_tokens or 0) - (0 if provider == "anthropic" else reads + writes)
     thoughts = usage.reasoning_tokens or 0
@@ -169,9 +179,7 @@ def _price_usage(usage: "MessageMetrics", provider: str, model_id: str, tier: Op
     """Finalize a single request before merging it into any aggregates."""
     if usage.priced_calls or usage.unpriced_calls:
         return
-    if usage.cost is not None and (
-        not isinstance(usage.cost, (float, int)) or not isfinite(usage.cost) or usage.cost < 0
-    ):
+    if usage.cost is not None and (type(usage.cost) not in (float, int) or not isfinite(usage.cost) or usage.cost < 0):
         usage.cost = None
     if usage.cost is not None:
         usage.cost = float(usage.cost)
@@ -187,12 +195,46 @@ def _price_usage(usage: "MessageMetrics", provider: str, model_id: str, tier: Op
         usage.cost_subtotal = usage.cost
 
 
-def _price_model_usage(model: Any, usage: "MessageMetrics") -> "MessageMetrics":
+def _uses_vertex(model: Any) -> bool:
+    params = getattr(model, "client_params", None) or {}
+    client = (
+        getattr(model, "gemini_client", None) if hasattr(model, "gemini_client") else getattr(model, "client", None)
+    )
+    return bool(
+        params.get(
+            "vertexai", getattr(model, "vertexai", False) or getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() == "true"
+        )
+        or getattr(client, "vertexai", False) is True
+    )
+
+
+def _price_model_usage(model: Any, usage: "MessageMetrics", service_tier: Optional[str] = None) -> "MessageMetrics":
     if not (usage.priced_calls or usage.unpriced_calls):
-        tier = (usage.provider_metrics or {}).get("service_tier") or getattr(model, "service_tier", None)
-        if getattr(model, "vertexai", False) or getattr(model, "background", False):
+        provider = model.get_provider()
+        params = getattr(model, "request_params", None)
+        params = params if isinstance(params, dict) else {}
+        body = params.get("extra_body")
+        body = body if isinstance(body, dict) else {}
+        tier = service_tier or (usage.provider_metrics or {}).get("service_tier")
+        if not isinstance(tier, str):
+            tier = body.get("service_tier", params.get("service_tier", getattr(model, "service_tier", None)))
+        if (
+            (provider == "Google" and _uses_vertex(model))
+            or params.get("background", getattr(model, "background", False))
+            or params.get("inference_geo") == "us"
+            or params.get("speed") == "fast"
+        ):
             tier = "nonstandard"
-        _price_usage(usage, model.get_provider(), model.id, tier)
+        # A request can explicitly select the longer lifetime, even on SDKs that
+        # do not return a breakdown of writes by TTL.
+        options = body.get("prompt_cache_options") or params.get("prompt_cache_options")
+        if usage.cache_write_tokens and isinstance(options, dict) and options.get("ttl") == "12h":
+            usage.provider_metrics = usage.provider_metrics or {}
+            usage.provider_metrics.setdefault("long_cache_write_tokens", usage.cache_write_tokens)
+        if isinstance(tier, str):
+            usage.provider_metrics = usage.provider_metrics or {}
+            usage.provider_metrics["service_tier"] = tier
+        _price_usage(usage, provider, model.id, tier)
         _trace_cost(usage)
     return usage
 
@@ -202,7 +244,7 @@ def _trace_cost(usage: "MessageMetrics", embedding: Optional[str] = None) -> Non
     import sys
 
     trace = sys.modules.get("opentelemetry.trace")
-    if trace is None:
+    if trace is None or not hasattr(trace, "get_current_span"):
         return
     span = trace.get_current_span()
     if not span.is_recording():

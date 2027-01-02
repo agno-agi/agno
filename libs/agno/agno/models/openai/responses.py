@@ -1573,7 +1573,9 @@ class OpenAIResponses(Model):
 
         # Add metrics
         if response.usage is not None:
-            model_response.response_usage = self._get_metrics(response.usage)
+            model_response.response_usage = _price_model_usage(
+                self, self._get_metrics(response.usage), getattr(response, "service_tier", None)
+            )
 
         return model_response
 
@@ -1668,7 +1670,7 @@ class OpenAIResponses(Model):
             tool_use = {}
 
         # 5. Add metrics
-        elif stream_event.type == "response.completed":
+        elif stream_event.type in ("response.completed", "response.incomplete"):
             model_response = ModelResponse()
 
             # Preserve reasoning for replay when automatic chaining is disabled.
@@ -1681,8 +1683,13 @@ class OpenAIResponses(Model):
                             model_response.provider_data["reasoning_output"] = out.model_dump(exclude_none=True)
 
             # Add metrics
-            if stream_event.response.usage is not None:
-                model_response.response_usage = self._get_metrics(stream_event.response.usage)
+            usage = getattr(stream_event.response, "usage", None)
+            if usage is not None:
+                model_response.response_usage = _price_model_usage(
+                    self,
+                    self._get_metrics(usage),
+                    getattr(stream_event.response, "service_tier", None),
+                )
 
         return model_response, tool_use
 
@@ -1703,14 +1710,17 @@ class OpenAIResponses(Model):
         metrics.total_tokens = response_usage.total_tokens or 0
 
         if input_tokens_details := response_usage.input_tokens_details:
-            metrics.cache_read_tokens = input_tokens_details.cached_tokens
+            metrics.cache_read_tokens = getattr(input_tokens_details, "cached_tokens", 0) or 0
             metrics.cache_write_tokens = getattr(input_tokens_details, "cache_write_tokens", 0) or 0
+            metrics.audio_input_tokens = getattr(input_tokens_details, "audio_tokens", 0) or 0
             if details := getattr(input_tokens_details, "cache_write_tokens_details", None):
                 metrics.provider_metrics = {"long_cache_write_tokens": getattr(details, "ttl_12h_tokens", 0) or 0}
 
         if output_tokens_details := response_usage.output_tokens_details:
-            metrics.reasoning_tokens = output_tokens_details.reasoning_tokens
+            metrics.audio_output_tokens = getattr(output_tokens_details, "audio_tokens", 0) or 0
+            metrics.reasoning_tokens = getattr(output_tokens_details, "reasoning_tokens", 0) or 0
 
+        metrics.audio_total_tokens = metrics.audio_input_tokens + metrics.audio_output_tokens
         metrics.cost = getattr(response_usage, "cost", None)
 
-        return _price_model_usage(self, metrics)
+        return metrics

@@ -80,10 +80,13 @@ class GeminiDecisions(DecisionModel):
             metrics.cost = usage.get("cost")
             metrics.cache_read_tokens = token_count(usage.get("total_cached_tokens"))
             metrics.reasoning_tokens = token_count(usage.get("total_thought_tokens"))
-            metrics.input_tokens = token_count(usage.get("total_input_tokens"))
+            metrics.input_tokens = token_count(usage.get("total_input_tokens")) + token_count(
+                usage.get("total_tool_use_tokens")
+            )
             metrics.output_tokens = token_count(usage.get("total_output_tokens"))
             metrics.total_tokens = (
-                token_count(usage.get("total_tokens")) or metrics.input_tokens + metrics.output_tokens
+                token_count(usage.get("total_tokens"))
+                or metrics.input_tokens + metrics.output_tokens + metrics.reasoning_tokens
             )
         return metrics
 

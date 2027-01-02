@@ -814,10 +814,8 @@ class OpenAIChat(Model):
         if not self.collect_metrics_on_completion:
             return True
 
-        if not response.choices:
-            return False
-
-        return response.choices[0].finish_reason is not None
+        # include_usage can send a final usage-only chunk with an empty choices list.
+        return not response.choices or response.choices[0].finish_reason is not None
 
     def _parse_provider_response(
         self,
@@ -906,7 +904,9 @@ class OpenAIChat(Model):
             model_response.reasoning_content = response_message.reasoning  # type: ignore
 
         if response.usage is not None:
-            model_response.response_usage = self._get_metrics(response.usage)
+            model_response.response_usage = _price_model_usage(
+                self, self._get_metrics(response.usage), getattr(response, "service_tier", None)
+            )
 
         if model_response.provider_data is None:
             model_response.provider_data = {}
@@ -1019,7 +1019,9 @@ class OpenAIChat(Model):
 
         # Add usage metrics if present
         if self._should_collect_metrics(response_delta) and response_delta.usage is not None:
-            model_response.response_usage = self._get_metrics(response_delta.usage)
+            model_response.response_usage = _price_model_usage(
+                self, self._get_metrics(response_delta.usage), getattr(response_delta, "service_tier", None)
+            )
 
         return model_response
 
@@ -1056,4 +1058,4 @@ class OpenAIChat(Model):
         metrics.audio_total_tokens = metrics.audio_input_tokens + metrics.audio_output_tokens
         metrics.cost = getattr(response_usage, "cost", None)
 
-        return _price_model_usage(self, metrics)
+        return metrics

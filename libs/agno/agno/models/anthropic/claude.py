@@ -1333,10 +1333,9 @@ class Claude(Model):
         # Anthropic-specific additional fields
         if response_usage.server_tool_use:
             metrics.provider_metrics = {"server_tool_use": response_usage.server_tool_use.model_dump()}
-        if isinstance(response_usage, Usage):
-            if response_usage.service_tier:
-                metrics.provider_metrics = metrics.provider_metrics or {}
-                metrics.provider_metrics["service_tier"] = response_usage.service_tier
+        if tier := getattr(response_usage, "service_tier", None):
+            metrics.provider_metrics = metrics.provider_metrics or {}
+            metrics.provider_metrics["service_tier"] = tier
 
         metrics.cost = getattr(response_usage, "cost", None)
         if creation := getattr(response_usage, "cache_creation", None):

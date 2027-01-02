@@ -49,9 +49,17 @@ def test_usage_semantics(provider, model, expected):
     assert u.cost_source == "estimated" and u.priced_calls == 1
 
 
+def openai_event(model, usage, tier=None, event="response.completed"):
+    delta, _ = model._parse_provider_response_delta(
+        NS(type=event, response=NS(usage=usage, service_tier=tier)), Message(role="assistant"), {}
+    )
+    return delta.response_usage
+
+
 def test_responses_mixed_ttls():
     m = OpenAIResponses(id="gpt-6.1-terra")
-    usage = m._get_metrics(
+    usage = openai_event(
+        m,
         NS(
             input_tokens=12000,
             output_tokens=100,
@@ -62,7 +70,7 @@ def test_responses_mixed_ttls():
                 cache_write_tokens_details=NS(ttl_30m_tokens=5000, ttl_12h_tokens=2000),
             ),
             output_tokens_details=NS(reasoning_tokens=99),
-        )
+        ),
     )
     assert usage.cost == pytest.approx((1000 + 4000 * 0.05 + 5000 * 1.25 + 2000 * 2.5 + 100 * 5) / 1e6)
 
@@ -110,6 +118,7 @@ def test_long_context_is_per_request(tokens, rate):
     [
         {},
         {"total_tokens": 10},
+        {"total_tokens": 10, "input_tokens": 5},
         {"input_tokens": -1},
         {"input_tokens": 2, "cache_read_tokens": 3},
         {"output_tokens": 1, "reasoning_tokens": 2},
@@ -342,6 +351,17 @@ def test_trace_uses_persisted_amounts_and_incomplete_coverage():
     ]
     tree = TraceDetail._build_span_tree(spans, 0, 0)
     assert tree[0].metadata["total_cost"] == 0.5 and tree[0].spans[0].metadata["cost_source"] == "estimated"
+    spans.extend(
+        [
+            span("chain", "llm", "CHAIN"),
+            span("client", "chain", "LLM", **{"llm.cost.total": 0.5}),
+            span("root2", None, "TEAM"),
+            span("embedding", "root2", "EMBEDDING", **{"llm.cost.total": 0.02}),
+        ]
+    )
+    tree = TraceDetail._build_span_tree(spans, 0, 0)
+    assert tree[0].metadata["total_cost"] == 0.5 and tree[0].metadata["priced_calls"] == 1
+    assert tree[1].metadata["total_cost"] == 0.02
     spans.append(span("missing", "root", "LLM"))
     tree = TraceDetail._build_span_tree(spans, 0, 0)
     assert "total_cost" not in tree[0].metadata and tree[0].metadata["cost_subtotal"] == 0.5
@@ -401,14 +421,15 @@ def test_real_otel_span_carries_estimate():
 
     tracer = TracerProvider().get_tracer("offline")
     with tracer.start_as_current_span("model", attributes={"openinference.span.kind": "LLM"}) as span:
-        OpenAIResponses(id="gpt-6.1-terra")._get_metrics(
+        openai_event(
+            OpenAIResponses(id="gpt-6.1-terra"),
             NS(
                 input_tokens=10,
                 output_tokens=10,
                 total_tokens=20,
                 input_tokens_details=None,
                 output_tokens_details=None,
-            )
+            ),
         )
         assert span.attributes["llm.cost.total"] == pytest.approx(0.00006)
         assert span.attributes["agno.cost.source"] == "estimated"
@@ -488,3 +509,198 @@ def test_failed_judge_keeps_only_reader_subtotal(monkeypatch):
     assert case.usage["total_cost"] is None and case.metrics.cost is None
     assert case.metrics.cost_subtotal == 0.01
     assert result.spend["total_cost"]["unpriced_calls"] == 1
+
+
+def test_metrics_keep_pre_pr_positional_constructors_and_zero_cost():
+    from agno.metrics import ModelMetrics
+
+    base = (1, 2, 3, 0, 0, 0, 0, 0, 0, 0)
+    entry = ModelMetrics(*base, "deployment", "provider", {"key": 1})
+    assert entry.id == "deployment" and entry.provider == "provider"
+    details = {"model": [entry]}
+    run = RunMetrics(*base, None, 0.1, 0.2, details, {"x": 1})
+    assert run.time_to_first_token == 0.1 and run.duration == 0.2 and run.details == details
+    assert run.additional_metrics == {"x": 1}
+    session = SessionMetrics(*base, details, {"x": 1})
+    assert session.details == details
+    message = MessageMetrics(*base, None, 0.5, 0.1, {"test": 1})
+    assert message.duration == 0.5 and message.provider_metrics == {"test": 1}
+    for obj in (entry, message, run, session):
+        assert type(obj).from_dict(obj.to_dict()).cost == 0
+    assert run.to_dict()["details"]["model"][0]["cost"] == 0
+
+
+def test_luna_long_context_includes_cache_hits_and_writes():
+    u = priced(
+        model="gpt-5.6-luna", input_tokens=272001, cache_read_tokens=270000, cache_write_tokens=2000, output_tokens=10
+    )
+    assert u.cost == pytest.approx((0.4 + 270000 * 0.04 + 2000 * 0.5 + 18) / 1e6)
+
+
+def test_openai_actual_tier_ttl_and_incomplete_stream():
+    m = OpenAIResponses(id="gpt-6.1-terra", request_params={"prompt_cache_options": {"ttl": "12h"}})
+    usage = NS(
+        input_tokens=100,
+        output_tokens=10,
+        total_tokens=110,
+        input_tokens_details=NS(cached_tokens=None, cache_write_tokens=80),
+        output_tokens_details=NS(reasoning_tokens=None),
+    )
+    assert openai_event(m, usage, event="response.incomplete").cost == pytest.approx(270 / 1e6)
+    assert openai_event(m, usage, "priority").cost is None
+    m.request_params = {"service_tier": "flex"}
+    assert openai_event(m, usage).cost is None
+    assert openai_event(m, usage, "default").cost == pytest.approx(170 / 1e6)
+    usage.cost = 0.09
+    assert openai_event(m, usage, "priority").cost == 0.09
+
+
+def test_gemini_stream_snapshots_tool_tokens_and_final_usage_only():
+    pytest.importorskip("google.genai")
+    from google.genai.types import GenerateContentResponse, GenerateContentResponseUsageMetadata
+
+    from agno.models.base import MessageData
+    from agno.models.google import Gemini
+
+    gemini = Gemini(id="gemini-2.5-flash", collect_metrics_on_completion=False)
+    stream = MessageData()
+    for tokens in (1, 5, 7):
+        raw = GenerateContentResponse(
+            usage_metadata=GenerateContentResponseUsageMetadata(
+                prompt_token_count=30,
+                tool_use_prompt_token_count=2,
+                candidates_token_count=tokens,
+                thoughts_token_count=3,
+                cached_content_token_count=10,
+            )
+        )
+        delta = gemini._parse_provider_response_delta(raw)
+        list(gemini._populate_stream_data(stream, delta))
+    u = stream.response_metrics
+    assert u.total_tokens == 42 and u.input_tokens == 32 and u.output_tokens == 7
+    assert u.cost == pytest.approx((22 * 0.3 + 10 * 0.03 + 10 * 2.5) / 1e6)
+    assert u.priced_calls == 1
+    audio = GenerateContentResponseUsageMetadata(
+        prompt_token_count=30, prompt_tokens_details=[{"modality": "AUDIO", "token_count": 10}]
+    )
+    assert gemini._get_metrics(audio).cost is None
+    assert (
+        gemini._get_metrics(GenerateContentResponseUsageMetadata(prompt_token_count=30, service_tier="flex")).cost
+        is None
+    )
+
+
+def test_google_sdk_embedding_token_fields_and_vertex(monkeypatch):
+    from agno.knowledge.embedder._usage import _google_usage
+
+    monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+    response = NS(usage_metadata=NS(model_dump=lambda **kw: {"prompt_token_count": 20, "total_token_count": 20}))
+    assert _google_usage(response, "gemini-embedding-001")["cost"] == pytest.approx(3 / 1e6)
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+    assert "cost" not in _google_usage(response, "gemini-embedding-001")
+
+
+def test_local_cache_does_not_charge_followup_twice(tmp_path):
+    suggestions = answer(0.02)
+    suggestions.content = '{"suggestions":["What?","Why?","How?"]}'
+    followup = model(suggestions)
+    followup.cache_response = True
+    followup.cache_dir = str(tmp_path)
+    agent = Agent(model=model(answer(0.01), answer(0.01)), followups=True, followup_model=followup, telemetry=False)
+    first = agent.run("hi")
+    second = agent.run("hi")
+    assert first.followups == second.followups and second.followups
+    cached = followup._cached_response(answer(0.02).to_dict())
+    assert cached.response_usage.input_tokens == 10
+    assert cached.response_usage.cost is None
+    assert first.metrics.cost == pytest.approx(0.03)
+    assert second.metrics.cost == pytest.approx(0.01) and second.metrics.priced_calls == 1
+
+
+def test_invalid_judge_verdict_keeps_reported_spend(monkeypatch):
+    from agno.eval import Case, EvalSuite
+    from agno.scorer.judge import JudgeScorer
+
+    agent = Agent(model=model(answer(0.01)), telemetry=False)
+    judge = JudgeScorer(model=model(answer()), criteria="correct")
+    response = RunOutput(content="bad verdict", metrics=RunMetrics(cost=0.02, priced_calls=1, cost_source="provider"))
+    monkeypatch.setattr(judge._evaluator, "arun", AsyncMock(return_value=response))
+    result = EvalSuite("offline", [Case("reader", "question")], agent=agent, scorers=[judge]).run()
+    case = result.results[0]
+    assert case.error and "invalid response" in case.error
+    assert case.usage["judge_cost"] == 0.02
+    assert result.metrics.cost == pytest.approx(0.03)
+    assert result.spend["total_cost"]["priced_calls"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_interrupt_after_usage_keeps_one_charge(use_async):
+    m = model(answer(0.1))
+    output = RunOutput(metrics=RunMetrics())
+    kwargs = dict(messages=[Message(role="user", content="hi")], run_response=output)
+    if use_async:
+        stream = m.aresponse_stream(**kwargs)
+        await stream.__anext__()
+        assert (await stream.__anext__()).content == "ok"
+        await stream.aclose()
+    else:
+        stream = m.response_stream(**kwargs)
+        next(stream)
+        assert next(stream).content == "ok"
+        stream.close()
+    assert output.metrics.cost == 0.1 and output.metrics.priced_calls == 1
+
+
+@pytest.mark.parametrize("nested_agent", [False, True])
+def test_decision_inside_tool_counted_once(nested_agent):
+    from tests.unit.agent.test_decision_agent import RESPONSE, FakeDecisionModel, Ticket
+
+    decision = FakeDecisionModel(response={**RESPONSE, "usage": {"input_tokens": 120, "cost": 0.02}})
+    child = Agent(model=decision, output_schema=Ticket, telemetry=False)
+
+    def wait() -> str:
+        """Classify the incoming ticket."""
+        if nested_agent:
+            return child.run("hello").content.area
+        return decision.decide("hello", Ticket).output.area
+
+    agent = Agent(model=model(_tool_call(MessageMetrics(cost=0.01)), answer(0.03)), tools=[wait], telemetry=False)
+    run = agent.run("hi")
+    assert run.metrics.cost == pytest.approx(0.06)
+    assert run.metrics.priced_calls == 3
+
+
+def test_chat_usage_only_chunk_with_reported_tier():
+    from agno.models.openai import OpenAIChat
+
+    m = OpenAIChat(id="gpt-6.1-terra", collect_metrics_on_completion=True)
+    usage = NS(
+        prompt_tokens=30,
+        completion_tokens=2,
+        total_tokens=32,
+        prompt_tokens_details=None,
+        completion_tokens_details=None,
+    )
+    chunk = NS(choices=[], usage=usage, service_tier="priority")
+    assert m._parse_provider_response_delta(chunk).response_usage.unpriced_calls == 1
+    chunk.service_tier = "default"
+    assert m._parse_provider_response_delta(chunk).response_usage.cost == pytest.approx(40 / 1e6)
+
+
+def test_tool_loop_with_explicit_memory_owner_counts_each_request_once():
+    from agno.metrics import accumulate_tool_loop_metrics
+    from agno.models._tool_metrics import _track_tool_calls
+
+    helper = model(answer(0.02))
+    metrics = RunMetrics()
+
+    def calls():
+        messages = [Message(role="user", content="remember this")]
+        helper.response(messages=messages)
+        accumulate_tool_loop_metrics(messages, helper, "memory_model", metrics)
+        yield "ok"
+
+    assert list(_track_tool_calls(calls(), metrics)) == ["ok"]
+    assert metrics.cost == 0.02 and metrics.priced_calls == 1
+    assert list(metrics.details) == ["memory_model"]

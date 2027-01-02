@@ -331,19 +331,24 @@ class TraceDetail(BaseModel):
                 spans_map[parent_id] = []
             spans_map[parent_id].append(span)
 
-        # Only leaf requests own spend. A gateway may wrap another instrumented client.
-        totals = RunMetrics()
-        request_ids = {s.span_id for s in spans if s.attributes.get("openinference.span.kind") in ("LLM", "EMBEDDING")}
-        for request in spans:
-            if request.span_id not in request_ids or any(
-                c.span_id in request_ids for c in spans_map.get(request.span_id, [])
-            ):
-                continue
-            amount = request.attributes.get("llm.cost.total")
-            observation = RunMetrics(
-                cost=amount, cost_source=request.attributes.get("agno.cost.source"), unpriced_calls=int(amount is None)
+        def request_cost(span: Any) -> RunMetrics:
+            # A gateway can wrap the instrumented client through intermediate chain spans.
+            # Count the leaf requests, even when intermediates have no usage attributes.
+            totals = RunMetrics()
+            for child in spans_map.get(span.span_id, []):
+                totals._merge_cost(request_cost(child))
+            if span.attributes.get("openinference.span.kind") not in ("LLM", "EMBEDDING"):
+                return totals
+            amount = span.attributes.get("llm.cost.total")
+            if totals.priced_calls or (totals.unpriced_calls and amount is None):
+                return totals
+            return RunMetrics(
+                cost=amount,
+                cost_subtotal=amount,
+                cost_source=span.attributes.get("agno.cost.source"),
+                priced_calls=int(amount is not None),
+                unpriced_calls=int(amount is None),
             )
-            totals._merge_cost(observation)
 
         # Extract step_types list from workflow root span for index-based matching
         step_types_list: List[str] = []
@@ -379,7 +384,7 @@ class TraceDetail(BaseModel):
             # For root span, create custom metadata with token totals
             if is_root:
                 # Build simplified metadata for root with token totals
-                root_metadata: Dict[str, Any] = totals.to_dict()
+                root_metadata: Dict[str, Any] = request_cost(span).to_dict()
                 if "cost" in root_metadata:
                     root_metadata["total_cost"] = root_metadata.pop("cost")
                 if total_input_tokens > 0:

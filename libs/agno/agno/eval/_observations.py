@@ -161,7 +161,7 @@ class _Stream:
 
 
 def _coverage(usage: dict[str, Any], role: str, metrics: BaseMetrics) -> None:
-    if not (metrics.priced_calls or metrics.unpriced_calls):
+    if not (metrics.priced_calls or metrics.unpriced_calls or metrics.cost is not None):
         return
     coverage = usage.setdefault("cost_coverage", {})
     combined = RunMetrics.from_dict(coverage.get(role, {}))

@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, AsyncIterator, Dict, Iterator, List, Optional,
 from agno.metrics import RunMetrics, accumulate_eval_metrics, accumulate_model_metrics
 
 if TYPE_CHECKING:
+    from agno.metrics import MessageMetrics
     from agno.models.base import Model
+    from agno.models.decision.base import DecisionModel
     from agno.models.response import ModelResponse
     from agno.run.agent import RunOutput
     from agno.run.team import TeamRunOutput
@@ -16,7 +18,10 @@ _T = TypeVar("_T")
 
 class _ToolUsage:
     def __init__(self) -> None:
-        self.requests: Dict[int, Tuple["ModelResponse", "Model"]] = {}
+        self.requests: Dict[int, Tuple["ModelResponse", Union["Model", "DecisionModel"]]] = {}
+        # A helper can claim the request through its assistant message instead of
+        # the raw response. Retain the object until the tool exits to prevent id reuse.
+        self.message_requests: Dict[int, Tuple["MessageMetrics", int]] = {}
         self.children: Dict[int, Union["RunOutput", "TeamRunOutput"]] = {}
         self.embeddings: List[RunMetrics] = []
 
