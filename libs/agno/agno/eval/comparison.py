@@ -90,6 +90,8 @@ class SuiteComparison(BaseModel):
     baseline_run_id: str
     summary: ComparisonSummary
     cases: list[CaseComparison]
+    baseline_target: Optional[dict[str, Any]] = None
+    candidate_target: Optional[dict[str, Any]] = None
 
 
 def suite_manifest(suite: EvalSuite, selected: Sequence[Case]) -> dict[str, Any]:
@@ -185,6 +187,27 @@ def _paired_summary(pairs: dict[str, list[tuple[float, float]]]) -> dict[str, di
     return report
 
 
+def _check_comparison_sessions(baseline: dict[str, Any], candidate: dict[str, Any]) -> None:
+    """Check the sessions actually used after middleware overrides, including partial runs."""
+
+    def sessions(run: dict[str, Any]) -> dict[str, str]:
+        return {case["name"]: case["session_id"] for case in run["cases"] if case.get("session_id")}
+
+    before, after = sessions(baseline), sessions(candidate)
+    if set(before.values()).intersection(after.values()):
+        raise ValueError("Use fresh session IDs for each comparison run")
+
+    # A live candidate may have completed only a subset of the baseline's turns.
+    common = [name for name in before if name in after]
+
+    def groups(ids: dict[str, str]) -> dict[str, str]:
+        first: dict[str, str] = {}
+        return {name: first.setdefault(ids[name], name) for name in common}
+
+    if groups(before) != groups(after):
+        raise ValueError("Both runs must group the same turns into conversations")
+
+
 def compare_runs(
     candidate_id: str,
     candidate: dict[str, Any],
@@ -198,6 +221,10 @@ def compare_runs(
     suite_id = suite_id or current.get("suite_id")
     if not suite_id or any(m and m.get("suite_id") != suite_id for m in (base, current)):
         raise ValueError("comparison requires runs of the same suite")
+    if "posted_fingerprint" in current or "posted_fingerprint" in base:
+        if current.get("posted_fingerprint") != base.get("posted_fingerprint"):
+            raise ValueError("Select matching posted cases for both targets")
+        _check_comparison_sessions(baseline, candidate)
     if candidate_id == baseline_id:
         raise ValueError("select two distinct suite runs")
     if baseline["summary"]["status"] not in ("PASS", "FAIL"):
@@ -263,6 +290,8 @@ def compare_runs(
         suite_id=suite_id,
         candidate_run_id=candidate_id,
         baseline_run_id=baseline_id,
+        baseline_target=base.get("target"),
+        candidate_target=current.get("target"),
         summary=ComparisonSummary(
             status=summary["status"],
             total=summary["total"],

@@ -485,6 +485,9 @@ async def test_run_eval_suite_from_body():
         assert mock_post.call_args.args[0] == "/eval-suites"
         assert mock_post.call_args.args[1]["cases"][0]["agent_id"] == "math-tutor"
         assert eval_run.id == "run-2"
+        assert "version" not in mock_post.call_args.args[1]
+        await client.run_eval_suite_from_body(name="nightly", cases=[case], version=3)
+        assert mock_post.call_args.args[1]["version"] == 3
 
 
 @pytest.mark.asyncio

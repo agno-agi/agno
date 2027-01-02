@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from agno.agent import Agent, AgentFactory, RemoteAgent
     from agno.agent.protocol import AgentProtocol
     from agno.db.base import AsyncBaseDb, BaseDb
+    from agno.os.app import AgentOS
     from agno.run.base import CancellationStage, RunErrorCause
     from agno.run.status_persist import RunPersistOutcome
     from agno.team import RemoteTeam, Team, TeamFactory
@@ -702,6 +703,7 @@ class QueueWorker:
         self._company_db: Any = None
         self._company_schedule_db: Any = None
         self._sandbox_agents: List[Any] = []
+        self._eval_agent_os: Optional["AgentOS"] = None
         self._resolve_eval_suite_handles: Optional[Callable[[], Tuple[Any, Any, Any, Any]]] = None
         self.store = store
         self.resolve_component = resolve_component
@@ -3059,6 +3061,7 @@ class QueueWorker:
                 lambda: self._aholds_lease(job_id, attempt),
                 progress=progress,
                 authorization_app=self.authorization_app,
+                agent_os=self._eval_agent_os,
             )
             if self.config.timeout_seconds:
                 finished = await self._await_with_timeout(execution, ownership)
@@ -4795,6 +4798,7 @@ async def queue_lifespan(app: Any, agent_os: Any):
         )
 
     worker._resolve_eval_suite_handles = resolve_eval_suite_handles
+    worker._eval_agent_os = agent_os
     app.state.queue_worker = worker
     set_active_queue_worker(worker)
     try:
