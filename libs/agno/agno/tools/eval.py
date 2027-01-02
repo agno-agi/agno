@@ -87,7 +87,13 @@ def _summary(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _case_checks(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     # Use the run snapshot so subsequent suite edits cannot change the evidence.
-    return {case["name"]: case for case in (row.get("eval_input") or {}).get("cases", [])}
+    return {
+        case["name"]: {
+            "expected_tool_calls": case.get("expected_tool_calls"),
+            "allow_additional_tool_calls": case.get("allow_additional_tool_calls"),
+        }
+        for case in (row.get("eval_input") or {}).get("cases", [])
+    }
 
 
 def _check_baseline(row: Dict[str, Any], suite_id: str, revision: int) -> None:
@@ -197,7 +203,7 @@ class EvalTools(Toolkit):
         page: int = 1,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Call without filters to list saved suites. suite_id returns a suite and recent runs. agent_id alone lists runs only. Pass run_id for answers and compare_with for a baseline run ID. Pages start at 1, limit 1 to 50."""
+        """Call without filters to list saved suites. suite_id returns a suite and recent runs. agent_id alone lists runs only. Pass run_id for answers, optionally compare_with a baseline run ID. With run_id, suite_id and agent_id must match the run. Each case's tools_called comes from that turn's run, including direct team members. Pages start at 1, limit 1 to 50."""
         return asyncio.run(self.aget_evals(suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context))
 
     @requires_permission()
@@ -226,10 +232,10 @@ class EvalTools(Toolkit):
         access = await self._access(ctx, "GET", "/eval-runs" if run_id or agent_id else "/saved-eval-suites", "read")
         db = access.db
         if run_id:
-            if suite_id or agent_id:
-                raise ValueError("Use run_id alone or with compare_with.")
             row = await access.run(run_id)
             result = _summary(row)
+            if (suite_id and result["suite_id"] != suite_id) or (agent_id and result["agent_id"] != agent_id):
+                raise ValueError("The selected run does not match the requested suite or agent.")
             checks = _case_checks(row)
             result["cases"] = [
                 {
@@ -248,7 +254,7 @@ class EvalTools(Toolkit):
                         )
                         if k in c
                     },
-                    "expected_tool_calls": checks.get(c["name"], {}).get("expected_tool_calls"),
+                    **checks.get(c["name"], {}),
                     "reason": _evidence(c, result["summary"]["status"]).reason,
                 }
                 for c in row["eval_data"]["cases"]
@@ -285,7 +291,7 @@ class EvalTools(Toolkit):
         expected_revision: Optional[int] = None,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Create a saved suite or replace all cases using suite_id and expected_revision. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
+        """Create a saved suite or replace all cases using suite_id and expected_revision. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Set allow_additional_tool_calls=false to fail if other tools are called. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
         return asyncio.run(self.asave_eval_suite(name, cases, suite_id, expected_revision, _agno_run_context))
 
     @requires_permission()
@@ -343,7 +349,7 @@ class EvalTools(Toolkit):
         team_id: Optional[str] = None,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Returns expected and actual tools per case. The target's tools really execute."""
+        """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Each case reports expected tools, whether extras were allowed and tools_called from that turn's run, including direct team members. The target's tools really execute."""
         return asyncio.run(
             self.arun_eval_suite(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
         )
@@ -408,7 +414,7 @@ class EvalTools(Toolkit):
         result["cases"] = [
             {
                 **{k: c[k] for k in ("name", "passed", "judge_score", "tools_called") if c.get(k) is not None},
-                "expected_tool_calls": checks.get(c["name"], {}).get("expected_tool_calls"),
+                **checks.get(c["name"], {}),
             }
             for c in row["eval_data"]["cases"]
         ]
