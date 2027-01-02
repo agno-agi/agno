@@ -160,17 +160,8 @@ team. Set the bot entry's `botId` to the app ID and give the manifest's `id` a
 fresh GUID; reusing the app ID for both is refused with "the app's external ID
 is already being used".
 
-To list `/new` in the chat's command menu, add a `commandLists` entry to the
-same bot entry:
-
-```json
-"commandLists": [
-  {
-    "scopes": ["personal"],
-    "commands": [{"title": "/new", "description": "Start a fresh conversation"}]
-  }
-]
-```
+To start a fresh conversation in a personal chat, type `/new` and send it as a
+message (see [Sessions and Commands](#sessions-and-commands)).
 
 ## Endpoints
 
@@ -231,6 +222,13 @@ a new conversation isn't available for this bot." In a channel `/new` answers
 "Starting a new conversation isn't available in group chats."; neither changes
 the session.
 
+Messages in one personal chat are answered one at a time, in the order they
+arrive, within one process; channel threads and group chats are not held back.
+A message that waits more than 60 minutes behind an earlier one is not run, and
+its sender is asked to send it again. With several workers or replicas, two
+messages can still run at the same time; run each Teams app on a single worker
+to keep the order.
+
 Like Slack, a bot mention that opens or closes the message is removed, and one
 inside a sentence keeps the bot's name. A message that only mentions the bot
 gets a greeting without running the entity.
@@ -245,6 +243,7 @@ Set `MSTeams(streaming=False)` to send every reply at the end.
 These always send at the end:
 - an Agent or Team with `post_hooks` (output guardrails), so the reply is sent
   already rewritten;
+- an Agent or Team with a `parser_model`, so the reply is sent already parsed;
 - remote entities;
 - `show_reasoning=True`.
 
@@ -277,9 +276,12 @@ sender Teams cannot vouch for is not run.
   role (`UserDirectory(default_role=...)`), as on a first sign-in. Under
   authorization, a sender whose roles do not cover the agent, team or workflow is
   refused.
-- Roles and the disabled switch are read on every message, so a revoked role stops
-  the next message. The Teams account is cached for 10 minutes per chat or channel (4,096
-  entries per interface, in memory).
+- Roles and the disabled switch are read on every message, so a change applies to
+  the next message. A user with no roles left runs under the directory's default
+  role, so removing a sender's last role does not stop them when the default role
+  covers the agent, team or workflow; disable the user instead. The Teams account
+  is cached for 10 minutes per chat or channel (4,096 entries per interface, in
+  memory).
 
 What a sender meets depends on what the AgentOS has configured:
 

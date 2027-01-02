@@ -6,6 +6,10 @@ directory's cookbook changes, live in a Microsoft Teams tenant: an Azure Bot
 a user's personal chat with the bot, and replies read back from the chat through
 Microsoft Graph. Model: `gpt-5.5`.
 
+The results below describe that build, from before the interface was merged.
+The interface has changed since and was not retested live; for example, a ZIP
+now gets the archive notice described under Media in README.md.
+
 ### basic.py
 
 **Status:** PASS
