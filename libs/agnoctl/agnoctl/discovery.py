@@ -9,6 +9,7 @@ distinguishes the auth modes by status code and 401 detail wording.
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -77,7 +78,7 @@ class OSInfo:
     mcp_enabled: bool
     mcp_path: Optional[str]
     auth_mode: str  # REST/WS plane only: "none" | "security_key" | "jwt" | "unknown"; MCP OAuth is signaled by `oauth`
-    discovered_via: str  # "info" | "probe"
+    discovered_via: str  # "info" | "readyz" | "probe"
     url_source: str = "default"  # "flag" | "env" | "env-file" | "client-config" | "default"
     # Provenance detail: the env file AGENTOS_URL came from ("env-file"), or the client
     # display names whose configs point at this OS ("client-config").
@@ -397,7 +398,8 @@ def discover_all(
 # Deliberately the OLD spelling: agnoctl versions independently of agno and talks to
 # servers on any agno release. ``mcp=`` only exists on newer agno; ``mcp_server=`` is a
 # kept alias there, so this line works everywhere. Flip once older agno is out of support.
-MCP_ENABLE_INSTRUCTIONS = """MCP is not enabled on this AgentOS. Enable it and restart:
+MCP_ENABLE_INSTRUCTIONS = """If MCP is configured, check whether PublicSurface permits the MCP transport.
+Otherwise enable MCP and restart the server.
 
     agent_os = AgentOS(
         agents=[...],
@@ -472,6 +474,7 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
     if not isinstance(services, dict):
         raise CLIError("Invalid Compose services. Check docker compose config -q.")
     candidates: Dict[Tuple[str, str, str], str] = {}
+    unbound: List[str] = []
     for name, service in services.items():
         url = (service.get("environment") or {}).get(URL_ENV_VAR)
         if not isinstance(url, str) or not url:
@@ -505,6 +508,7 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
                 if binding:
                     break
         if not binding:
+            unbound.append(name)
             continue
         if len(ports) > 1:
             bindings = ", ".join(str(p.get("published", "dynamic")) for p in ports)
@@ -524,7 +528,14 @@ def _compose_target(path: Path, deadline: float, *, starting: bool = False) -> s
             address = f"[{host}]" if ":" in host else host
             candidates[(name, address, published)] = f"{parts.scheme}://{address}:{published}{parts.path.rstrip('/')}"
     if not candidates:
-        raise CLIError("No running AgentOS with a published TCP port. Check AGENTOS_URL and docker compose ps.")
+        if unbound:
+            raise CLIError(
+                f"No live port for {', '.join(unbound)}. The service may have stopped. Check docker compose ps -a."
+            )
+        raise CLIError(
+            "No running AgentOS matched the Compose configuration. The service's AGENTOS_URL must use loopback "
+            "and the container port (8000 for 8100:8000). Check the TCP binding with docker compose ps."
+        )
     if len(candidates) > 1:
         bindings = ", ".join(f"{name} ({host}:{port})" for name, host, port in candidates)
         raise CLIError("Multiple AgentOS bindings: " + bindings + ". Export AGENTOS_URL for a standalone command.")
@@ -558,21 +569,28 @@ def operation_target(deadline: float, *, compose_file: Optional[Path] = None, wr
     if not write:
         for candidate in DEFAULT_URLS:
             with AgentOSAPI(candidate, timeout=min(remaining(deadline), DISCOVERY_TIMEOUT)) as api:
-                if (api.health() or {}).get("status") == "ok" and (api.info() or {}).get("agno_version"):
+                if (api.health() or {}).get("status") != "ok":
+                    continue
+                info = api.info()
+                if info and info.get("agno_version"):
+                    return candidate
+                if info is None and "agentos_mcp" in (api._get_json_or_none("/readyz") or {}):
                     return candidate
     raise CLIError("Run in a running Compose project or export AGENTOS_URL to select the server.")
 
 
-def wait_for_api(url: str, deadline: float) -> OSInfo:
+def wait_for_api(url: str, deadline: float, *, allow_public: bool = False) -> OSInfo:
     """Require positive identification and explicit MCP metadata before operating."""
     path = "/health"
     with build_client(base_url=url) as client:
         client.follow_redirects = False
 
-        def read(endpoint: str) -> Dict[str, Any]:
+        def read(endpoint: str) -> Optional[Dict[str, Any]]:
             nonlocal path
             path = endpoint
             response = client.get(path, timeout=min(remaining(deadline), DISCOVERY_TIMEOUT))
+            if allow_public and path == "/info" and response.status_code == 404:
+                return None
             if response.status_code in (401, 403):
                 raise CLIError(f"AgentOS {path} denied access (HTTP {response.status_code}).")
             if 300 <= response.status_code < 500:
@@ -587,29 +605,48 @@ def wait_for_api(url: str, deadline: float) -> OSInfo:
 
         while time.monotonic() < deadline:
             try:
-                if read("/health").get("status") != "ok":
+                if (read("/health") or {}).get("status") != "ok":
                     raise ValueError()
                 info = read("/info")
+                if info is None:
+                    # Public-only servers keep /info closed and publish MCP metadata on /readyz.
+                    ready = read("/readyz") or {}
+                    if ready.get("status") != "ok":
+                        raise ValueError()
+                    if "agentos_mcp" not in ready:
+                        raise CLIError(
+                            "AgentOS /readyz is missing agentos_mcp. Upgrade agno on the server and rebuild the API image."
+                        )
+                    info = {"mcp": ready["agentos_mcp"], "auth_mode": "none"}
+                source = path
                 mcp = info.get("mcp")
                 if (
-                    not _str_or_none(info.get("agno_version"))
+                    (source == "/info" and not _str_or_none(info.get("agno_version")))
                     or not isinstance(mcp, dict)
                     or not isinstance(mcp.get("enabled"), bool)
                     or not _str_or_none(info.get("auth_mode"))
-                    or not isinstance(info.get("readyz", False), bool)
                     or (mcp["enabled"] and not _str_or_none(mcp.get("path")))
                 ):
-                    raise CLIError("Invalid AgentOS /info metadata. Check the server version and MCP configuration.")
-                if info.get("readyz") and read("/readyz").get("status") != "ok":
-                    raise ValueError()
+                    raise CLIError(f"Invalid AgentOS {path} metadata. Check the server version and MCP configuration.")
+                readiness_path = info.get("readiness_path")
+                if readiness_path is not None:
+                    # Keep the probe under the selected AgentOS base URL.
+                    if (
+                        not isinstance(readiness_path, str)
+                        or not re.fullmatch(r"/[\w.~-]+(?:/[\w.~-]+)*/?", readiness_path)
+                        or ".." in readiness_path.split("/")
+                    ):
+                        raise CLIError("Invalid AgentOS /info readiness_path. Expected a local path starting with /.")
+                    if (read(readiness_path) or {}).get("status") != "ok":
+                        raise ValueError()
                 remaining(deadline)
                 return OSInfo(
                     url,
-                    info["agno_version"],
+                    info.get("agno_version"),
                     mcp["enabled"],
                     mcp.get("path"),
                     info["auth_mode"],
-                    "info",
+                    source.lstrip("/"),
                     oauth=_parse_mcp_oauth(mcp),
                 )
             except (httpx.HTTPError, ValueError):

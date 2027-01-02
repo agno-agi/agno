@@ -41,6 +41,8 @@ class TestInfoEndpointBasics:
         assert body["agent_count"] == 1
         assert body["team_count"] == 0
         assert body["workflow_count"] == 0
+        assert body["readiness_path"] is None
+        assert "readyz" not in body
 
     def test_returns_name_and_os_id(self):
         client = _build_client(name="Customer Support", id="os-123")

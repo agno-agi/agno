@@ -465,6 +465,34 @@ def _collect_unique_models(os: "AgentOS") -> List[Model]:
     return list(unique_models.values())
 
 
+def _mcp_info(os: "AgentOS", *, public_only: bool = False) -> McpInfo:
+    """Describe the MCP transport available to the caller."""
+    if not os.mcp:
+        return McpInfo()
+
+    # PublicSurface gates the transport separately from the authenticated HTTP runner.
+    config = os.mcp_config
+    transport = os.public is None or os.public.mcp
+    runner = not public_only and (config is None or config.tool_run_endpoint)
+    if not transport and not runner:
+        return McpInfo()
+
+    oauth = None
+    if transport and os.mcp_auth is not None:
+        from agno.os.mcp_auth import describe_mcp_auth
+        from agno.os.schema import McpOAuthInfo
+
+        provider = os._get_mcp_auth_provider()
+        if provider is not None:
+            oauth = McpOAuthInfo(**describe_mcp_auth(provider))
+    return McpInfo(
+        enabled=transport,
+        path=(config.path if config is not None else None) or "/mcp",
+        oauth=oauth,
+        tool_run_endpoint=runner,
+    )
+
+
 def get_info_router(os: "AgentOS") -> APIRouter:
     """
     Create an unauthenticated router that returns lightweight OS metadata.
@@ -488,21 +516,6 @@ def get_info_router(os: "AgentOS") -> APIRouter:
         ):
             public_selection = policy.selected
             response.headers["Vary"] = "Authorization"
-        mcp_enabled = bool(os.mcp)
-        mcp_oauth = None
-        if mcp_enabled and getattr(os, "mcp_auth", None) is not None:
-            from agno.os.mcp_auth import describe_mcp_auth
-            from agno.os.schema import McpOAuthInfo
-
-            provider = os._get_mcp_auth_provider()
-            if provider is not None:
-                mcp_oauth = McpOAuthInfo(**describe_mcp_auth(provider))
-        # The transport path is configurable, so report the one this deployment actually
-        # serves -- a client builds the card and tool-runner URLs from it.
-        mcp_config = getattr(os, "mcp_config", None)
-        mcp_path = (mcp_config.path if mcp_config is not None else None) or "/mcp"
-        # The runner is served only when the MCP server is on AND it is not switched off.
-        mcp_tool_run_endpoint = mcp_enabled and (mcp_config is None or mcp_config.tool_run_endpoint)
         return InfoResponse(
             os_id=os.id or "Unnamed OS",
             name=os.name,
@@ -511,12 +524,8 @@ def get_info_router(os: "AgentOS") -> APIRouter:
             agent_count=len(public_selection["agents"] if public_selection is not None else os.agents or []),
             team_count=len(public_selection["teams"] if public_selection is not None else os.teams or []),
             workflow_count=len(public_selection["workflows"] if public_selection is not None else os.workflows or []),
-            mcp=McpInfo(
-                enabled=mcp_enabled,
-                path=mcp_path if mcp_enabled else None,
-                oauth=mcp_oauth,
-                tool_run_endpoint=mcp_tool_run_endpoint,
-            ),
+            readiness_path="/readyz" if policy is not None else None,
+            mcp=_mcp_info(os, public_only=public_selection is not None),
             auth_mode=get_effective_auth_mode(
                 settings=os.settings,
                 authorization=os.authorization,
