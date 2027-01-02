@@ -1038,6 +1038,7 @@ async def get_db(
             and db.metrics_refreshes_table_name == table_name
             or hasattr(db, "eval_table_name")
             and db.eval_table_name == table_name
+            or getattr(db, "eval_suites_table_name", None) == table_name
             or hasattr(db, "knowledge_table_name")
             and db.knowledge_table_name == table_name
         )

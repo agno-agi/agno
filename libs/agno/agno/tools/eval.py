@@ -504,7 +504,13 @@ class EvalTools(Toolkit):
         for route in flatten_routes(access.request.app.routes):
             if getattr(route, "operation_id", None) == "run_saved_eval_suite":
                 report = await route.endpoint(
-                    request=access.request, response=Response(), suite_id=suite_id, target=target, db_id=access.db.id
+                    request=access.request,
+                    response=Response(),
+                    suite_id=suite_id,
+                    target=target,
+                    db_id=access.db.id,
+                    # The definition table already exists even before the first run creates its results table.
+                    table=access.db.eval_suites_table_name,
                 )
                 break
         else:
