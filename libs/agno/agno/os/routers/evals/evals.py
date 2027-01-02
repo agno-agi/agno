@@ -2,7 +2,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
@@ -47,6 +47,8 @@ from agno.os.routers.evals.schemas import (
     UpdateEvalRunRequest,
 )
 from agno.os.routers.evals.utils import (
+    _resolve_studio_target,
+    _same_suite_inputs,
     aborted_eval_suite_data,
     adelete_eval_suite_run,
     apply_case_overrides,
@@ -78,6 +80,7 @@ from agno.os.schema import (
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
     AgnoHTTPException,
+    adraft_preview_identity,
     get_agent_by_id,
     get_db,
     get_eval_suite_by_id,
@@ -88,6 +91,9 @@ from agno.run.cancel import acancel_run, acleanup_run, ais_cancelled, araise_if_
 from agno.run.concurrency import background_run_slot
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
+
+if TYPE_CHECKING:
+    from agno.os.app import AgentOS
 
 logger = logging.getLogger(__name__)
 
@@ -139,13 +145,17 @@ async def _require_eval_read(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Reading a baseline requires evals:read")
 
 
-async def _baseline(request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, suite_id: str) -> Dict[str, Any]:
+async def _baseline(
+    request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, inputs: Dict[str, Any]
+) -> Dict[str, Any]:
     await _require_eval_read(request)
     row = await aread_eval_suite_run(db, run_id, user_id=get_scoped_user_id(request))
     if not row:
         raise HTTPException(status_code=404, detail="Baseline run not found")
-    if not valid_baseline(row, suite_id):
+    if not valid_baseline(row, inputs.get("suite_id")):
         raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
+    if not _same_suite_inputs(inputs, row["eval_input"]):
+        raise HTTPException(status_code=400, detail="Select the same suite revision and cases for both targets")
     return row
 
 
@@ -174,6 +184,7 @@ def get_eval_router(
     teams: Optional[List[Union[Team, RemoteTeam]]] = None,
     settings: AgnoAPISettings = AgnoAPISettings(),
     eval_suites: Optional[List[EvalSuite]] = None,
+    agent_os: Optional["AgentOS"] = None,
 ) -> APIRouter:
     """Create eval router with comprehensive OpenAPI documentation for agent/team evaluation endpoints."""
     router = APIRouter(
@@ -187,7 +198,7 @@ def get_eval_router(
             500: {"description": "Internal Server Error", "model": InternalServerErrorResponse},
         },
     )
-    return attach_routes(router=router, dbs=dbs, agents=agents, teams=teams, eval_suites=eval_suites)
+    return attach_routes(router=router, dbs=dbs, agents=agents, teams=teams, eval_suites=eval_suites, agent_os=agent_os)
 
 
 def attach_routes(
@@ -196,6 +207,7 @@ def attach_routes(
     agents: Optional[List[Union[Agent, RemoteAgent]]] = None,
     teams: Optional[List[Union[Team, RemoteTeam]]] = None,
     eval_suites: Optional[List[EvalSuite]] = None,
+    agent_os: Optional["AgentOS"] = None,
 ) -> APIRouter:
     @router.get(
         "/eval-runs",
@@ -421,19 +433,19 @@ def attach_routes(
         baseline_id = baseline_run_id or inputs.get("baseline_run_id")
         if (
             candidate["eval_type"] != EvalType.SUITE
-            or not inputs.get("suite_id")
+            or not (inputs.get("suite_id") or inputs.get("cases"))
             or not baseline_id
             or baseline_id == candidate_run_id
         ):
-            raise HTTPException(status_code=400, detail="Select two distinct registered suite runs")
-        baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
+            raise HTTPException(status_code=400, detail="Select two distinct suite runs")
+        baseline = await _baseline(request, db, baseline_id, inputs)
         try:
             return compare_runs(
                 candidate_run_id,
                 candidate["eval_data"],
                 baseline_id,
                 baseline["eval_data"],
-                suite_id=inputs["suite_id"],
+                suite_id=inputs.get("suite_id") or inputs["name"],
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -982,7 +994,7 @@ def attach_routes(
         )
         baseline_id = eval_input.get("baseline_run_id")
         if baseline_id:
-            await _baseline(request, db, baseline_id, eval_suite.id)
+            await _baseline(request, db, baseline_id, eval_input)
         selected = eval_suite._resolve(tag=tag, name=name)
         if not selected:
             raise HTTPException(status_code=400, detail="No cases match the given tag or name")
@@ -996,10 +1008,20 @@ def attach_routes(
         }
         if creator_user_id is not None:
             overrides["user_id"] = creator_user_id
-        selected = apply_case_overrides(selected, overrides)
-        manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
+        selected = apply_case_overrides(selected, overrides, eval_input.get("version"))
+        manifest = suite_manifest(eval_suite, selected)
+        if "cases" in eval_input:
+            manifest["suite_id"] = eval_input.get("suite_id") or eval_input["name"]
+            manifest["target"] = {
+                "agent_id": agent_id,
+                "team_id": team_id,
+                "version": eval_input.get("version"),
+                "stage": getattr(target_config.agent or target_config.team, "_stage", None)
+                if eval_input.get("version")
+                else None,
+            }
         if len(selected) < len(eval_suite.cases):
-            manifest = {**(manifest or {}), "sampled": True}
+            manifest["sampled"] = True
         # A case pinned to a session must not write into another user's session, as on the run routes.
         for case in selected:
             if case.session_id:
@@ -1080,7 +1102,9 @@ def attach_routes(
                     if (
                         existing.get("user_id") != creator_user_id
                         or existing_payload["record"].get("eval_input") != eval_input
-                        or any(existing_payload.get(k) != queued_payload.get(k) for k in ("db_id", "table"))
+                        or any(
+                            existing_payload.get(k) != queued_payload.get(k) for k in ("db_id", "table", "fingerprint")
+                        )
                     ):
                         raise HTTPException(status_code=409, detail="Idempotency key belongs to another request")
                     existing_run = None
@@ -1344,9 +1368,9 @@ def attach_routes(
         operation_id="run_eval_suite_from_body",
         summary="Execute Evaluation Suite From Body",
         description=(
-            "Run the cases posted in the body against registered agents or teams and store the result as an "
-            "eval run of type 'suite'. The body, minus each case's dependencies, is saved as eval_input, so posting it "
-            "again reruns the suite."
+            "Run the posted cases against one code or Studio agent or team. Set version to pin a Studio target. "
+            "Draft versions require preview access. The saved eval_input records the resolved version and "
+            "omits case dependencies. Compare two runs of the same cases using the comparison endpoint."
         ),
         responses={
             200: {
@@ -1411,6 +1435,7 @@ def attach_routes(
             remote_eval_run = await db.run_eval_suite_from_body(
                 name=eval_suite_input.name,
                 cases=eval_suite_input.cases,
+                version=eval_suite_input.version,
                 tag=eval_suite_input.tag,
                 case_name=eval_suite_input.case_name,
                 default_timeout=eval_suite_input.default_timeout,
@@ -1434,7 +1459,26 @@ def attach_routes(
             resource_type="agents" if agent_id else "teams",
             resource_id=cast(str, agent_id or team_id),
         )
-        eval_suite = build_posted_suite(eval_suite_input, agent_id, team_id, agents, teams)
+        registered = agents if agent_id else teams
+        stored_target = None
+        pin: Dict[str, Any] = {}
+        if any(item.id == (agent_id or team_id) for item in registered or []):
+            if eval_suite_input.version is not None:
+                raise HTTPException(status_code=400, detail="Only Studio targets support a version")
+        else:
+            actor, privileged = await adraft_preview_identity(request)
+            preview = {
+                "scoped_user_id": get_scoped_user_id(request),
+                "actor": actor,
+                "privileged": privileged,
+                "user_isolation": getattr(request.app.state, "user_isolation_enabled", False),
+            }
+            stored_target, fingerprint = await asyncio.to_thread(
+                _resolve_studio_target, agent_os, agent_id, team_id, eval_suite_input.version, **preview
+            )
+            eval_suite_input = eval_suite_input.model_copy(update={"version": stored_target._version})
+            pin = {"preview": preview, "fingerprint": fingerprint}
+        eval_suite = build_posted_suite(eval_suite_input, agent_id, team_id, agents, teams, stored_target)
         eval_run = await _run_eval_suite(
             request,
             db,
@@ -1448,7 +1492,7 @@ def attach_routes(
             background=background,
             # The queue worker reruns the posted cases, so its ticket keeps their dependencies, as a queued
             # agent run's ticket keeps the run's.
-            queue_payload={"db_id": db_id, "table": table, "suite": eval_suite_input.model_dump()},
+            queue_payload={"db_id": db_id, "table": table, "suite": eval_suite_input.model_dump(), **pin},
         )
         if background:
             response.status_code = 202

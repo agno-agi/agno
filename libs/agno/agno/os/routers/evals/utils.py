@@ -1,15 +1,17 @@
 import asyncio
+import hashlib
+import json
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union, cast
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 from agno.agent import Agent, RemoteAgent
-from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.base import AsyncBaseDb, BaseDb, ComponentType
 from agno.db.schemas.evals import EvalRunRecord, _eval_write_conflict
-from agno.db.schemas.scheduler import strip_reserved_run_metadata
+from agno.db.schemas.scheduler import COMPONENT_VERSION_METADATA_KEY, strip_reserved_run_metadata
 from agno.eval.accuracy import AccuracyEval
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.comparison import suite_manifest
@@ -17,16 +19,19 @@ from agno.eval.metrics import Metric
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, _arun_selected
-from agno.exceptions import EvalError, RunCancelledException
+from agno.exceptions import ComponentRehydrationError, EvalError, RunCancelledException
 from agno.models.base import Model
 from agno.models.utils import get_model
 from agno.os.routers.evals.schemas import EvalRunInput, EvalSchema, EvalSuiteInput
-from agno.os.utils import get_agent_by_id, get_db, get_eval_suite_by_id, get_team_by_id
+from agno.os.utils import allow_draft_preview, get_agent_by_id, get_db, get_eval_suite_by_id, get_team_by_id
 from agno.remote.base import RemoteDb
 from agno.run.cancel import ais_cancelled
 from agno.run.status_persist import RunPersistOutcome
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_info, log_warning
+
+if TYPE_CHECKING:
+    from agno.os.app import AgentOS
 
 
 async def run_accuracy_eval(
@@ -280,18 +285,104 @@ def build_registered_suite(
     return replace(eval_suite, cases=tuple(replace(case, team=fresh_team) for case in eval_suite.cases))
 
 
+def _same_suite_inputs(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
+    """Registered suites support changes over time. Posted suites need the same test definition."""
+    if "cases" not in left or "cases" not in right:
+        return "cases" not in left and "cases" not in right
+
+    def definition(inputs: Dict[str, Any]) -> Dict[str, Any]:
+        # A saved suite assigns fresh session ids on every run. Compare the grouping of turns.
+        sessions: Dict[str, int] = {}
+        cases = []
+        for case in inputs["cases"]:
+            row = {k: v for k, v in case.items() if k not in ("agent_id", "team_id")}
+            if row.get("session_id") and inputs.get("suite_revision") is not None:
+                row["session_id"] = sessions.setdefault(row["session_id"], len(sessions))
+            cases.append(row)
+        return {**{k: v for k, v in inputs.items() if k != "version"}, "cases": cases}
+
+    return definition(left) == definition(right)
+
+
+def _resolve_studio_target(
+    agent_os: Optional["AgentOS"],
+    agent_id: Optional[str],
+    team_id: Optional[str],
+    version: Optional[int],
+    *,
+    scoped_user_id: Optional[str],
+    actor: Optional[str],
+    privileged: bool,
+    user_isolation: bool,
+) -> Tuple[Union[Agent, Team], str]:
+    """Use the server's component catalog, never a caller-selected results database."""
+    from agno.agent._init import apply_filesystem_user_isolation
+
+    db = agent_os.db if agent_os else None
+    component_id = cast(str, agent_id or team_id)
+    kind = "Agent" if agent_id else "Team"
+    missing = HTTPException(status_code=404, detail=f"{kind} with id '{component_id}' not found")
+    if agent_os is None or not isinstance(db, BaseDb):
+        raise missing
+    try:
+        component = db.get_component(
+            component_id=component_id,
+            component_type=ComponentType.AGENT if agent_id else ComponentType.TEAM,
+            user_id=scoped_user_id,
+        )
+        if not component:
+            raise missing
+        resolved = version or component.get("current_version")
+        if not resolved or not allow_draft_preview(db, component_id, resolved, actor, privileged):
+            raise missing
+        row = db.get_config(component_id=component_id, version=resolved)
+        if not row or (version is None and row.get("stage") != "published"):
+            raise missing
+        target: Any
+        if agent_id:
+            target = get_agent_by_id(
+                agent_id=agent_id, db=db, registry=agent_os.registry, version=resolved, user_id=scoped_user_id
+            )
+        else:
+            target = get_team_by_id(
+                team_id=component_id, db=db, registry=agent_os.registry, version=resolved, user_id=scoped_user_id
+            )
+    except NotImplementedError:
+        raise missing
+    except ComponentRehydrationError as exc:
+        raise HTTPException(status_code=422, detail="Cannot resolve the stored evaluation target") from exc
+    if target is None or target._version != resolved or target._stage != row.get("stage"):
+        raise missing
+    if target._stage == "draft" and row != db.get_config(component_id=component_id, version=resolved):
+        raise HTTPException(status_code=409, detail="Draft changed while loading the evaluation target")
+    if isinstance(target, Agent):
+        apply_filesystem_user_isolation(target, user_isolation)
+    elif isinstance(target, Team):
+        target.store_member_responses = True
+    else:
+        raise HTTPException(status_code=501, detail="Eval suites require a local agent or team")
+    # A draft can be edited in place while a durable ticket waits. Pin its contents too.
+    fingerprint = hashlib.sha256(json.dumps(row["config"], sort_keys=True).encode()).hexdigest()
+    return target, fingerprint
+
+
 def build_posted_suite(
     eval_suite_input: EvalSuiteInput,
     agent_id: Optional[str],
     team_id: Optional[str],
     agents: Optional[List[Union[Agent, RemoteAgent]]],
     teams: Optional[List[Union[Team, RemoteTeam]]],
+    stored_target: Optional[Union[Agent, Team]] = None,
 ) -> EvalSuite:
     """Build the suite posted in a body against a copy of its agent or team"""
     # create_fresh, as for a single eval: one copy for this request, never the shared instance.
     agent: Optional[Agent] = None
     team: Optional[Team] = None
-    if agent_id:
+    if isinstance(stored_target, Agent):
+        agent = stored_target
+    elif isinstance(stored_target, Team):
+        team = stored_target
+    elif agent_id:
         resolved_agent = get_agent_by_id(agent_id=agent_id, agents=agents, create_fresh=True)
         if resolved_agent is None:
             raise HTTPException(status_code=404, detail=f"Agent with id '{agent_id}' not found")
@@ -344,16 +435,18 @@ def build_posted_suite(
     return EvalSuite(id=str(uuid4()), name=eval_suite_input.name, cases=cases)
 
 
-def apply_case_overrides(selected: Tuple[Case, ...], overrides: Dict[str, Any]) -> Tuple[Case, ...]:
+def apply_case_overrides(
+    selected: Tuple[Case, ...], overrides: Dict[str, Any], version: Optional[int] = None
+) -> Tuple[Case, ...]:
     """Apply the request's overrides to the selected cases"""
+
     # Runtime-owned metadata keys (version stamp, dispatch lineage) are stripped as on the run routes,
     # so a posted case cannot forge them.
-    return tuple(
-        replace(
-            case, **{**overrides, "metadata": strip_reserved_run_metadata(overrides.get("metadata", case.metadata))}
-        )
-        for case in selected
-    )
+    def metadata(case: Case) -> Optional[Dict[str, Any]]:
+        clean = strip_reserved_run_metadata(overrides.get("metadata", case.metadata))
+        return {**(clean or {}), COMPONENT_VERSION_METADATA_KEY: version} if version is not None else clean
+
+    return tuple(replace(case, **{**overrides, "metadata": metadata(case)}) for case in selected)
 
 
 async def astore_eval_suite_run_data(
@@ -487,7 +580,7 @@ async def aread_eval_suite_run(
     return cast(Optional[Dict[str, Any]], eval_run)
 
 
-def valid_baseline(row: Optional[Dict[str, Any]], suite_id: str) -> bool:
+def valid_baseline(row: Optional[Dict[str, Any]], suite_id: Optional[str]) -> bool:
     return bool(
         row
         and row.get("eval_type") == "suite"
@@ -644,6 +737,7 @@ async def arun_queued_eval_suite(
     progress: Optional[EvalSuiteProgress] = None,
     *,
     authorization_app: Any = None,
+    agent_os: Optional["AgentOS"] = None,
 ) -> Optional[bool]:
     """Run a background suite run claimed from the durable queue and replace its running row with the result.
 
@@ -723,6 +817,7 @@ async def arun_queued_eval_suite(
         saved = _queue_snapshot(job, saved, "RUNNING")
     if not await astore_eval_suite_run_data(db, job["id"], saved, expected_attempt=job.get("attempt")):
         return None
+    stored_target = None
     try:
         if payload.get("suite_id") is not None:
             eval_suite = get_eval_suite_by_id(payload["suite_id"], eval_suites)
@@ -731,15 +826,22 @@ async def arun_queued_eval_suite(
             eval_suite = build_registered_suite(eval_suite, agents, teams)
         else:
             eval_suite_input = EvalSuiteInput.model_validate(payload["suite"])
-            eval_suite = build_posted_suite(
-                eval_suite_input,
-                eval_suite_input.cases[0].agent_id or None,
-                eval_suite_input.cases[0].team_id or None,
-                agents,
-                teams,
-            )
+            agent_id = eval_suite_input.cases[0].agent_id or None
+            team_id = eval_suite_input.cases[0].team_id or None
+            if eval_suite_input.version is not None:
+                stored_target, fingerprint = await asyncio.to_thread(
+                    _resolve_studio_target,
+                    agent_os,
+                    agent_id,
+                    team_id,
+                    eval_suite_input.version,
+                    **payload["preview"],
+                )
+                if fingerprint != payload["fingerprint"]:
+                    raise EvalError("Evaluation target changed while queued")
+            eval_suite = build_posted_suite(eval_suite_input, agent_id, team_id, agents, teams, stored_target)
     except HTTPException as e:
-        if e.status_code == 404:
+        if e.status_code == 404 and "preview" not in payload:
             return False
         raise EvalError(e.detail) from e
     except ValueError as e:
@@ -764,11 +866,20 @@ async def arun_queued_eval_suite(
         ctx = replace(authority.context, resource_type=None, resource_id=None, action="write")
         if not await authority.provider.aauthorize_route(ctx, ["evals:write"]):
             raise InputCheckError("Service account no longer authorized to run evals")
+    if authority is not None and stored_target is not None:
+        # A managed role can change while the ticket waits. Preview is a separate
+        # grant from running a published component.
+        await authority.arequire("evals", "write")
+        await authority.arequire("agents" if isinstance(stored_target, Agent) else "teams", "run", stored_target.id)
+        if payload["preview"]["privileged"] and stored_target._stage == "draft":
+            await authority.arequire("agent_os", "admin")
     selected = eval_suite._resolve(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
         raise EvalError("No cases match the given tag or name")
-    selected = apply_case_overrides(selected, payload.get("overrides") or {})
-    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else None
+    selected = apply_case_overrides(
+        selected, payload.get("overrides") or {}, (payload.get("suite") or {}).get("version")
+    )
+    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else saved.get("manifest")
     if len(selected) < len(eval_suite.cases):
         manifest = {**(manifest or {}), "sampled": True}
     if any(row.get("cancelled") for row in saved.get("cases", [])):

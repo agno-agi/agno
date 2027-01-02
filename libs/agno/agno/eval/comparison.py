@@ -78,6 +78,8 @@ class SuiteComparison(BaseModel):
     baseline_run_id: str
     summary: ComparisonSummary
     cases: list[CaseComparison]
+    baseline_target: Optional[dict[str, Any]] = None
+    candidate_target: Optional[dict[str, Any]] = None
 
 
 def suite_manifest(suite: EvalSuite, selected: Sequence[Case]) -> dict[str, Any]:
@@ -244,6 +246,8 @@ def compare_runs(
         suite_id=suite_id,
         candidate_run_id=candidate_id,
         baseline_run_id=baseline_id,
+        baseline_target=base.get("target"),
+        candidate_target=current.get("target"),
         summary=ComparisonSummary(
             status=summary["status"],
             total=summary["total"],

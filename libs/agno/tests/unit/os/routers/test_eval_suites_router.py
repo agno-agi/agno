@@ -1673,3 +1673,172 @@ def test_requeue_after_timeout_checkpoints_each_previously_skipped_case(queued, 
         assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], retry, _holds_lease))
     assert run.call_count == 2
     assert db.get_eval_run(run_id).eval_data["summary"]["completed"] == 2
+
+
+@pytest.fixture
+def studio_db(tmp_path):
+    from agno.db.base import ComponentType
+
+    db = SqliteDb(db_file=str(tmp_path / "targets.db"))
+    db.upsert_component(component_id="assistant", component_type=ComponentType.AGENT, user_id="alice")
+    db.upsert_config(component_id="assistant", config={"instructions": "First"}, stage="published")
+    db.upsert_config(component_id="assistant", config={"instructions": "Second"}, stage="draft")
+    return db
+
+
+@pytest.mark.parametrize("isolation", [True, False])
+def test_posted_studio_version_preview_and_comparison(studio_db, isolation):
+    agent_os = AgentOS(
+        id=TEST_OS_ID,
+        db=studio_db,
+        telemetry=False,
+        authorization=True,
+        authorization_config=AuthorizationConfig(
+            verification_keys=[JWT_SECRET], algorithm="HS256", user_isolation=isolation
+        ),
+    )
+    client = TestClient(agent_os.get_app())
+    alice, bob = auth_header("alice"), auth_header("bob")
+    payload = _posted_suite(version=2)
+    payload["cases"][0]["metadata"] = {"agno_component_version": 99, "test": True}
+    with patch.object(Agent, "arun", autospec=True, side_effect=_tool_run) as run:
+        assert client.post("/eval-suites", json=payload, headers=bob).status_code == 404
+        assert client.post("/eval-suites", json=_posted_suite(version=99), headers=alice).status_code == 404
+        denied = {"Authorization": f"Bearer {create_token('alice', ['evals:write'])}"}
+        assert client.post("/eval-suites", json=payload, headers=denied).status_code == 403
+        run.assert_not_called()
+
+        baseline = client.post("/eval-suites", json={**payload, "version": None}, headers=alice)
+        assert baseline.status_code == 200, baseline.text
+        assert baseline.json()["eval_input"]["version"] == 1
+        assert run.call_args.args[0].instructions == "First"
+        candidate = client.post("/eval-suites", json=payload, headers=alice)
+        assert candidate.status_code == 200, candidate.text
+        assert run.call_args.args[0].instructions == "Second"
+        assert run.call_args.kwargs["user_id"] == "alice"
+        assert run.call_args_list[-2].kwargs["metadata"] == {"agno_component_version": 2, "test": True}
+        changed = client.post("/eval-suites", json=_posted_suite(version=2), headers=alice).json()
+        assert studio_db.get_component("assistant")["current_version"] == 1
+    path = "/eval-runs/" + candidate.json()["id"] + "/comparison"
+    params = {"baseline_run_id": baseline.json()["id"]}
+    if isolation:
+        assert client.get(path, params=params, headers=bob).status_code == 404
+    result = client.get(path, params=params, headers=alice)
+    assert result.status_code == 200, result.text
+    comparison = result.json()
+    assert comparison["baseline_target"] == {
+        "agent_id": "assistant",
+        "team_id": None,
+        "version": 1,
+        "stage": "published",
+    }
+    assert comparison["candidate_target"] == {"agent_id": "assistant", "team_id": None, "version": 2, "stage": "draft"}
+    assert comparison["summary"]["comparable"] == 2
+    assert client.get(path, params={"baseline_run_id": changed["id"]}, headers=alice).status_code == 400
+
+
+def test_posted_code_target_refuses_versions(client):
+    with patch.object(Agent, "arun") as run:
+        for bad in [0, -1, True, "2", 2**31]:
+            assert (
+                client.post("/eval-suites", json=_posted_suite(version=bad), headers=auth_header("alice")).status_code
+                == 422
+            )
+        assert (
+            client.post("/eval-suites", json=_posted_suite(version=1), headers=auth_header("alice")).status_code == 400
+        )
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_queued_posted_suite_pins_target_and_refuses_changed_draft(studio_db, edit):
+    from agno.exceptions import EvalError
+
+    agent_os = AgentOS(id=TEST_OS_ID, db=studio_db, telemetry=False)
+    app = agent_os.get_app()
+    store = InMemoryQueueStore()
+    app.state.queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
+    client = TestClient(app)
+    response = client.post("/eval-suites?background=true", json=_posted_suite(version=2 if edit else None))
+    assert response.status_code == 202, response.text
+    run_id = response.json()["id"]
+    job = asyncio.run(store.get_job(run_id))
+    with patch.object(Agent, "arun", autospec=True, side_effect=_tool_run) as run:
+        execution = arun_queued_eval_suite(agent_os.dbs, None, None, None, job, _holds_lease, agent_os=agent_os)
+        if edit:
+            studio_db.upsert_config(
+                component_id="assistant", config={"instructions": "Edited"}, stage="draft", version=2
+            )
+            with pytest.raises(EvalError, match="changed"):
+                asyncio.run(execution)
+            run.assert_not_called()
+        else:
+            studio_db.upsert_config(component_id="assistant", config={"instructions": "Third"}, stage="published")
+            assert asyncio.run(execution) is True
+            assert run.call_args.args[0].instructions == "First"
+            assert run.call_args.kwargs["metadata"] == {"agno_component_version": 1}
+            persisted = client.get(f"/eval-runs/{run_id}").json()
+            assert persisted["eval_data"]["manifest"]["target"]["version"] == 1
+
+
+def test_compare_code_to_exact_studio_version_after_a_later_publish(studio_db):
+    code = Agent(id="source", name="Source")
+    agent_os = AgentOS(id=TEST_OS_ID, db=studio_db, agents=[code], telemetry=False)
+    client = TestClient(agent_os.get_app())
+    studio_db.upsert_config(component_id="assistant", config={"instructions": "Third"}, stage="published")
+    original = _posted_suite()
+    for case in original["cases"]:
+        case["agent_id"] = code.id
+    with patch.object(Agent, "arun", autospec=True, side_effect=_tool_run) as run:
+        baseline = client.post("/eval-suites", json=original)
+        assert baseline.status_code == 200, baseline.text
+        candidate = client.post("/eval-suites", json=_posted_suite(version=1))
+        assert candidate.status_code == 200, candidate.text
+        assert run.call_args.args[0].instructions == "First"
+    result = client.get(
+        f"/eval-runs/{candidate.json()['id']}/comparison", params={"baseline_run_id": baseline.json()["id"]}
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["baseline_target"]["agent_id"] == "source"
+    assert result.json()["baseline_target"]["version"] is None
+    assert result.json()["candidate_target"]["version"] == 1
+    assert studio_db.get_component("assistant")["current_version"] == 3
+
+
+def test_draft_only_team_requires_explicit_version_and_correct_kind(studio_db):
+    from agno.db.base import ComponentType
+
+    studio_db.upsert_component(component_id="desk", component_type=ComponentType.TEAM)
+    studio_db.upsert_config(component_id="desk", config={"members": [], "instructions": "Triage"}, stage="draft")
+    agent_os = AgentOS(id=TEST_OS_ID, db=studio_db, telemetry=False)
+    client = TestClient(agent_os.get_app())
+    case = {"name": "lookup", "input": "10 times 5", "expected_tool_calls": ["multiply"]}
+    body = _posted_suite(cases=[{**case, "team_id": "desk"}])
+    with patch.object(Team, "arun", autospec=True, side_effect=_tool_run) as run:
+        assert client.post("/eval-suites", json=body).status_code == 404
+        wrong = _posted_suite(cases=[{**case, "agent_id": "desk"}], version=1)
+        assert client.post("/eval-suites", json=wrong).status_code == 404
+        run.assert_not_called()
+        draft = client.post("/eval-suites", json={**body, "version": 1})
+        assert draft.status_code == 200, draft.text
+        assert draft.json()["eval_data"]["summary"]["status"] == "PASS"
+        assert run.call_args.args[0].instructions == "Triage"
+
+
+def test_queued_studio_target_rechecks_run_access(studio_db):
+    from agno.os.auth import _default_authorization_provider
+    from agno.os.authz.provider import AuthorizationContext
+    from agno.run.authorization import RunAuthorization, authorization_scope
+
+    agent_os = AgentOS(id=TEST_OS_ID, db=studio_db, telemetry=False)
+    app = agent_os.get_app()
+    store = InMemoryQueueStore()
+    app.state.queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
+    client = TestClient(app)
+    response = client.post("/eval-suites?background=true", json=_posted_suite(version=1))
+    job = asyncio.run(store.get_job(response.json()["id"]))
+    authority = RunAuthorization(_default_authorization_provider(), AuthorizationContext(scopes=["evals:write"]))
+    with authorization_scope(lambda: authority), patch.object(Agent, "arun") as run:
+        with pytest.raises(PermissionError, match="agents:assistant:run"):
+            asyncio.run(arun_queued_eval_suite(agent_os.dbs, None, None, None, job, _holds_lease, agent_os=agent_os))
+        run.assert_not_called()
