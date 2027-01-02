@@ -89,14 +89,14 @@ def _tool_call(name: str, arguments: str) -> ModelResponse:
 
 @pytest.mark.parametrize("cache_session", [True, False])
 async def test_retried_async_continue_keeps_the_run_once_in_the_session_metrics(tmp_path, cache_session):
-    """A continue that fails after a model call and is retried counts the run once in the session metrics, so they
+    """A continue that fails before executing a new tool and is retried counts the run once in the session metrics, so they
     match the run, whether the session is cached or read again.
     """
     agent = Agent(
         model=ScriptedModel(
             [
                 _tool_call("delete_file", '{"path": "a"}'),
-                _tool_call("count_files", "{}"),
+                _tool_call("count_files", "{bad json"),
                 RuntimeError("provider unavailable"),
                 ModelResponse(role="assistant", content="done", response_usage=USAGE),
             ]
