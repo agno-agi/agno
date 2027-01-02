@@ -131,6 +131,11 @@ def is_non_page_file(url: str) -> bool:
     return isinstance(url, str) and NON_PAGE_FILE.search(urlsplit(url).path) is not None
 
 
+def is_excluded_index_link(target: str) -> bool:
+    """Fragments and full-site exports are not section indexes, even under _llms/."""
+    return "/_snippets/" in target or target.endswith("/llms-full.txt")
+
+
 @dataclass(frozen=True)
 class SourcePage:
     path: str
@@ -266,7 +271,9 @@ class PageSource:
             try:
                 for redirect in range(4):
                     self.budget.remaining()
-                    if self.index_only and (not self._is_index(current) or current.endswith("/llms-full.txt")):
+                    if self.index_only and not self._is_index(current):
+                        raise SyncFailed()
+                    if self._is_index(url) and is_excluded_index_link(current.removeprefix(self.base)):
                         raise SyncFailed()
                     parts = urlsplit(current)
                     pinned = self._request_url(current, parts)
@@ -398,6 +405,8 @@ class PageSource:
                     if not target.startswith(self.base + "/"):
                         raise ValueError("invalid_source_destination")
                     relative = target[len(self.base) :]
+                    if is_excluded_index_link(relative):
+                        continue
                     if self._is_index(target):
                         queue.append((target, depth + 1))
                         continue
@@ -409,8 +418,6 @@ class PageSource:
                         if base_path and (relative == base_path or relative.startswith(base_path + "/")):
                             relative = relative[len(base_path) :] or "/"
                         target = self.base + relative
-                    if "/_snippets/" in relative or relative.endswith("/llms-full.txt"):
-                        continue
                     path = page_path(relative)
                     if len(entry.title) > 512:
                         raise ValueError("title_too_long")

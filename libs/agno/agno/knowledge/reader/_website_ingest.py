@@ -19,7 +19,7 @@ import httpx
 
 from agno.knowledge.fetcher.base import _TEXT_CONTENT_TYPES, FetchedPage, PageFetcher
 from agno.knowledge.ingestion import Candidate
-from agno.knowledge.page._source import PageSource, is_non_page_file
+from agno.knowledge.page._source import PageSource, is_excluded_index_link, is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.knowledge.reader.sitemap_reader import SitemapReader
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
@@ -190,13 +190,13 @@ async def _discover(
             if not managed or requested in navigation or _is_markdown_index(requested):
                 return
             target = "https://" + parts.netloc + urlsplit(target).path
-        if index_only and target.endswith("/llms-full.txt"):
+        if is_excluded_index_link(target):
             return
         if index or _is_markdown_index(target) or (managed and is_sitemap_url(target)):
             if managed:
                 linked_indexes.add(target)
             schedule(target, depth + 1)
-        elif not is_non_page_file(target) and not target.endswith("/llms-full.txt") and "/_snippets/" not in target:
+        elif not is_non_page_file(target):
             if len(pages) >= _MAX_CANDIDATES:
                 limited = True
                 return

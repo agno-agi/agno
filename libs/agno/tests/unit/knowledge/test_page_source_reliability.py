@@ -387,8 +387,18 @@ def test_redirected_indexes_resolve_relative_links_at_final_url(monkeypatch, ind
     assert seen == ["/llms.txt", "/docs/llms.txt", "/docs/api/llms.txt", "/v2/llms.txt"]
 
 
-@pytest.mark.parametrize("target", ["/docs/guide.md", "/docs/_llms/llms-full.txt", "/other/_llms/sdk.md"])
-def test_preview_restricts_redirects_from_nested_section_indexes(monkeypatch, target):
+@pytest.mark.parametrize(
+    "target,index_only",
+    [
+        ("/docs/guide.md", True),
+        ("/other/_llms/sdk.md", True),
+        ("/docs/_llms/llms-full.txt", True),
+        ("/docs/_llms/llms-full.txt", False),
+        ("/docs/_llms/_snippets/example.md", True),
+        ("/docs/_llms/_snippets/example.md", False),
+    ],
+)
+def test_restricted_redirects_from_nested_section_indexes(monkeypatch, target, index_only):
     seen = []
 
     def handle(request):
@@ -400,7 +410,7 @@ def test_preview_restricts_redirects_from_nested_section_indexes(monkeypatch, ta
         return httpx.Response(302, headers={"location": target})
 
     source, _ = _source_with(monkeypatch, handle)
-    source.index_only = True
+    source.index_only = index_only
     with pytest.raises(SyncFailed):
         source.discover()
     assert not source.complete and seen == ["/llms.txt", "/docs/llms.txt", "/docs/_llms/sdk.txt"]

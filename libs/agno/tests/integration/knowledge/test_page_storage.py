@@ -3220,7 +3220,12 @@ def test_redirected_docs_index_preserves_published_section(engine, monkeypatch):
     monkeypatch.setattr(PageSource, "_request_url", lambda self, url, parts: url)
     assert docs.refresh().updated == 4
     before = docs.inspect_page_source()
-    site = {"/docs/llms.txt": index, "/docs/_llms/sdk.md": section, "/docs/_snippets/note.md": "# Fragment"}
+    site = {
+        "/docs/llms.txt": index,
+        "/docs/_llms/sdk.md": section + "\n- [Example](_snippets/example.md)\n- [Export](llms-full.txt)",
+        "/docs/_snippets/note.md": "# Fragment",
+        "/docs/_llms/_snippets/example.md": "# Example",
+    }
     seen.clear()
 
     preview = docs.preview_refresh()
@@ -3229,7 +3234,7 @@ def test_redirected_docs_index_preserves_published_section(engine, monkeypatch):
     assert preview.new == preview.potentially_removed == 0
     report = docs.refresh(validate_discovery=_validate_discovery)
     assert report.status == "unchanged" and report.deleted == 0
-    assert "/docs/_snippets/note.md" not in seen
+    assert not any("/_snippets/" in path or path.endswith("/llms-full.txt") for path in seen)
     assert docs.inspect_page_source() == before
 
     # Even at the count guard's cutoff, a missing section must prevent pruning.
