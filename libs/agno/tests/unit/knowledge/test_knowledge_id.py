@@ -115,8 +115,13 @@ def test_normalized_names_collide_across_catalogs(db):
         assert response.status_code == 409
         detail = response.json()["detail"]
         assert "Agno Docs" not in detail and "AGNO_Docs" not in detail and "server logs" in detail
-    with pytest.raises(ValueError, match="Duplicate knowledge ID 'agno-docs'.*explicit"):
-        KnowledgeManagementTools(knowledge=[docs, notes])
+    assert not KnowledgeManagementTools(knowledge=[docs, notes]).functions
+    manual = Knowledge(name="Manual", db=db)
+    tools = KnowledgeManagementTools(knowledge=[docs, notes, manual])
+    assert tools._resolve("manual", "list_content") is manual
+    for key in (None, docs.id):
+        with pytest.raises(ValueError, match="Choose a knowledge_id"):
+            tools._resolve(key, "list_content")
     notes = replace(notes, id="notes")
     server.knowledge = [docs, notes]
     server.resync(app)
@@ -130,8 +135,7 @@ def test_normalized_names_collide_across_catalogs(db):
 def test_managed_collections_with_distinct_ids_still_need_distinct_namespaces(db):
     first = DocsKnowledge(name="Docs", id="first", db=db, url="https://docs.agno.com", namespace="shared")
     other = WebsiteKnowledge(name="Site", id="second", db=db, url="https://agno.com", namespace="shared")
-    with pytest.raises(ValueError, match="Duplicate knowledge namespace"):
-        KnowledgeManagementTools(knowledge=[first, other])
+    assert not KnowledgeManagementTools(knowledge=[first, other]).functions
 
 
 @pytest.mark.parametrize("bad_id", ["", " ", "*", "a:b", "a/b", "..", "a\n", "a" * 129, 123])
@@ -171,10 +175,8 @@ def test_duplicate_ids_cannot_shadow_another_collection(db):
     with pytest.raises(HTTPException) as error:
         get_knowledge_instance(server.knowledge_instances, knowledge_id=first.id)
     assert error.value.status_code == 409
-    with pytest.raises(ValueError, match="Duplicate knowledge ID"):
-        KnowledgeManagementTools(knowledge=[first, shadow])
-    with pytest.raises(ValueError, match="distinct names"):
-        KnowledgeManagementTools(knowledge=[first, Knowledge(id="second", name=first.name, db=db)])
+    assert not KnowledgeManagementTools(knowledge=[first, shadow]).functions
+    assert not KnowledgeManagementTools(knowledge=[first, Knowledge(id="second", name=first.name, db=db)]).functions
 
 
 def test_remote_collection_keeps_local_catalog_id():
@@ -186,7 +188,7 @@ def test_remote_collection_keeps_local_catalog_id():
     assert proxy.knowledge_id == "upstream"
 
 
-def test_failed_resync_preserves_the_original_refresh_target(db):
+def test_resync_blocks_ambiguous_refresh_target_until_resolved(db):
     from agno.os.routers.knowledge.refresh import _inventory
 
     docs = DocsKnowledge(id="docs", name="Docs", db=db, url="https://docs.agno.com")
@@ -194,8 +196,12 @@ def test_failed_resync_preserves_the_original_refresh_target(db):
     os = AgentOS(knowledge=[docs], telemetry=False)
     app = os.get_app()
     os.knowledge = [docs, site]
-    with pytest.raises(ValueError, match="Duplicate knowledge ID"):
-        os.resync(app)
+    os.resync(app)
+    with pytest.raises(HTTPException) as error:
+        _inventory(os, "docs")
+    assert error.value.status_code == 409
+    os.knowledge = [docs]
+    os.resync(app)
     assert _inventory(os)["docs"] is docs
 
 
@@ -237,14 +243,13 @@ def test_empty_id_never_selects_the_default_collection(db):
 def test_distinct_ids_cannot_share_catalog_identity(db):
     first = Knowledge(id="first", name="Manual", db=db)
     second = Knowledge(id="second", name="Manual", db=db)
-    with pytest.raises(ValueError, match="Duplicate knowledge instances"):
-        KnowledgeManagementTools(knowledge=[first, second])
+    assert not KnowledgeManagementTools(knowledge=[first, second]).functions
 
     second.name = "Other"
     tools = KnowledgeManagementTools(knowledge=[first, first, second])
     assert tools._resolve(first.id, "get_knowledge_status") is first
     second.name = first.name
-    with pytest.raises(ValueError, match="Duplicate knowledge instances"):
+    with pytest.raises(ValueError, match="Choose a knowledge_id"):
         tools._resolve(second.id, "get_knowledge_status")
     with pytest.raises(HTTPException) as error:
         get_knowledge_instance([first, second], knowledge_id=first.id)

@@ -306,7 +306,7 @@ def attach_routes(
             size=file.size if file else None if text_content else None,
             user_id=scoped_user_id,
         )
-        content_hash = knowledge._build_content_hash(content)
+        content_hash = await knowledge._ainsert_hash(content)
         content.content_hash = content_hash
         content.id = generate_id(content_hash)
 

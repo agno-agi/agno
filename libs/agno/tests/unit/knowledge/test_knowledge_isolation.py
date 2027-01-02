@@ -36,17 +36,13 @@ class TestKnowledgeIsolation:
         assert len(vector_db.search_calls) == 1
         assert vector_db.search_calls[0]["filters"] is None
 
-    def test_search_without_name_no_filter(self, vector_db):
-        """Test that search without name does not inject filter even with isolation enabled."""
-        knowledge = Knowledge(
-            vector_db=vector_db,
-            isolate_vector_search=True,
-        )
-
+    @pytest.mark.asyncio
+    async def test_unnamed_isolation_uses_empty_owner(self, vector_db):
+        knowledge = Knowledge(vector_db=vector_db, isolate_vector_search=True)
         knowledge.search("test query")
-
-        assert len(vector_db.search_calls) == 1
-        assert vector_db.search_calls[0]["filters"] is None
+        assert vector_db.search_calls[0]["filters"] == {"linked_to": ""}
+        await knowledge.asearch("test query", filters={"linked_to": "sibling", "topic": "docs"})
+        assert vector_db.search_calls[-1]["filters"] == {"linked_to": "", "topic": "docs"}
 
     def test_search_with_isolation_merges_existing_dict_filters(self, vector_db):
         """Test that linked_to filter merges with existing dict filters when isolation enabled."""

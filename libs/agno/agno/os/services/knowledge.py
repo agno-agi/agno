@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 from functools import partial
+from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -94,6 +95,10 @@ def _target(kb: Knowledge) -> str:
         for key in ("id", "schema", "table_name", "collection_name", "index_name", "namespace")
         if isinstance(value := getattr(vector, key, None), str)
     }
+    # A LanceDB table name is local to its directory, even with an explicit vector ID.
+    uri = getattr(vector, "uri", None)
+    if isinstance(uri, (str, Path)):
+        storage["uri"] = str(uri)
     return generate_id(
         json.dumps(
             [

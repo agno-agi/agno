@@ -14,7 +14,7 @@ from agno.db.schemas.scheduler import KNOWLEDGE_BUDGET_METADATA_KEY
 from agno.knowledge.content import Content, FileData
 from agno.knowledge.ingestion import IngestionReport, _UnknownContent
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _index_knowledge, _is_managed_page, get_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import _is_managed_page, _knowledge_inventory, get_agno_metadata, strip_agno_metadata
 from agno.run import RunContext
 from agno.run.authorization import current_authorization, requires_permission
 from agno.tools import Toolkit
@@ -188,7 +188,7 @@ class KnowledgeManagementTools(Toolkit):
             "ingest_text": ingest_text,
             "ingest_path": ingest_path,
         }
-        available = self._inventory()
+        available = self._inventory(log_conflicts=True)
         names = [name for name in self._enabled if any(name in self._capabilities(kb) for kb in available.values())]
         if "remove_content" in names:
             kwargs["requires_confirmation_tools"] = list(
@@ -221,12 +221,19 @@ class KnowledgeManagementTools(Toolkit):
             setattr(copied, name, deepcopy(value, memo))
         return copied
 
-    def _inventory(self) -> Dict[str, Knowledge]:
+    def _inventory(self, *, log_conflicts: bool = False) -> Dict[str, Knowledge]:
         bases = [self.knowledge] if isinstance(self.knowledge, Knowledge) else list(self.knowledge)
-        stores: Dict[tuple[type, Union[str, int], str], Knowledge] = {}
         for kb in bases:
             if not isinstance(kb, Knowledge):
                 raise ValueError("Only local Knowledge collections can be managed")
+            if not getattr(kb.db, "id", None):
+                raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
+        live, conflicts = _knowledge_inventory(bases)
+        if log_conflicts:
+            for message in set(conflicts.values()):
+                log_error(message)
+        stores: Dict[tuple[type, Union[str, int], str], Knowledge] = {}
+        for kb in live.values():
             if kb.page_store is not None and self.scope == "user":
                 raise ValueError("Managed pages require shared scope")
             if self.scope == "user" and type(kb.vector_db).__name__ == "LightRag":
@@ -237,9 +244,7 @@ class KnowledgeManagementTools(Toolkit):
                 scope = (type(kb.vector_db), store, kb.name or "")
                 if stores.setdefault(scope, kb) is not kb:
                     raise ValueError("Collections sharing a vector store must have distinct names")
-            if not getattr(kb.db, "id", None):
-                raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
-        return _index_knowledge(bases)
+        return live
 
     def _capabilities(self, kb: Knowledge) -> List[str]:
         names = ["list_knowledge_bases", "get_knowledge_status", "list_content"]
@@ -263,7 +268,11 @@ class KnowledgeManagementTools(Toolkit):
 
     def _resolve(self, knowledge_id: Optional[str], operation: str) -> Knowledge:
         bases = self._inventory()
-        if knowledge_id is None and len(bases) == 1:
+        if (
+            knowledge_id is None
+            and len(bases) == 1
+            and (isinstance(self.knowledge, Knowledge) or len(self.knowledge) == 1)
+        ):
             knowledge_id = next(iter(bases))
         if not knowledge_id or knowledge_id not in bases:
             raise _ToolInputError("Choose a knowledge_id from list_knowledge_bases")

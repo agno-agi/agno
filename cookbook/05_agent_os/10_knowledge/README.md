@@ -102,25 +102,37 @@ If two names generate the same ID, pass a distinct `id=` to disambiguate
 them, even across databases. AgentOS starts, logs the conflict and keeps
 unaffected collections available in `/config`, routes and management tools.
 Requests for a conflicting ID return HTTP 409. Agents can still search their
-own collections. A resync that introduces a conflict into a healthy server
-keeps the previous bindings in place.
+own collections. The same rules apply when a lifespan adds a collection
+and calls `resync()`. Standalone `KnowledgeManagementTools` also excludes
+conflicting IDs. Give each collection a unique ID before using it in a role.
 
 ```python
 docs = DocsKnowledge(id="public-docs", name="Product docs", db=db, url=environ["DOCS_URL"])
 ```
-
-Ordinary collections sharing a catalog table use their names to identify
-their rows. One may be unnamed and owns only rows with no collection name.
-Keep existing names, including an empty name, to keep access to those rows.
-Use `id=` to change the public ID independently. Managed sites can share a display name for
-AgentOS routes when their IDs and storage namespaces differ. Saved
-components still resolve knowledge by name in the registry.
 
 IDs start with an ASCII letter or digit and allow up to 128 ASCII letters,
 digits, dots, underscores or hyphens. When the name produces an unsafe
 ID, such as `Docs (v2)`, AgentOS keeps the original catalog-derived ID.
 Unnamed ordinary collections use the same fallback. With no usable name,
 explicit ID or catalog, `Knowledge.id` is `None`.
+
+### Upgrade an existing collection
+
+Keep the original `name` of an ordinary collection, even if it was unnamed.
+To give an unnamed collection a readable ID, use `Knowledge(id="manual", db=db)`.
+Adding or changing `name` selects a different set of catalog rows. Reads by
+ID, status and deletion now respect that boundary too. To access older rows,
+open the collection with its original name and catalog.
+
+Ordinary collections sharing a catalog table need distinct names. One may be
+unnamed. Set `isolate_vector_search=True` on each collection sharing a vector
+store to limit search to its own documents. New file uploads with the same
+filename have separate IDs across collections. Re-uploading a file preserves
+its legacy ID when the existing row belongs to that collection and user.
+
+Managed sites can share a display name on AgentOS routes when their IDs and
+storage namespaces differ. Saved components still resolve knowledge by name
+in the registry.
 
 ### Reuse an existing managed index
 

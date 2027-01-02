@@ -3260,13 +3260,22 @@ async def test_docs_knowledge_shared_catalog_mutations(docs_site):
     ordinary = Knowledge(content_db=docs.content_db)
     assert ordinary.get_content() == ([], 0)
     assert await ordinary.aget_content() == ([], 0)
+    research = Knowledge(name="Research", db=docs.content_db)
     shared = FastAPI()
-    shared.include_router(get_knowledge_router([ordinary, docs]))
+    shared.include_router(get_knowledge_router([ordinary, research, docs]))
     with TestClient(shared) as client:
-        for collection, expected in [(ordinary, 0), (docs, 3)]:
+        for collection, expected in [(ordinary, 0), (research, 0), (docs, 3)]:
             response = client.get("/knowledge/content", params={"knowledge_id": collection.id})
             assert response.status_code == 200
             assert len(response.json()["data"]) == expected
+            for row in rows:
+                path = "/knowledge/content/" + row.id
+                for suffix in ("", "/status"):
+                    result = client.get(path + suffix, params={"knowledge_id": collection.id})
+                    assert result.status_code == (200 if collection is docs else 404)
+                if collection is not docs:
+                    assert collection.get_content_by_id(row.id) is None
+                    assert collection.get_content_status(row.id)[0] is None
 
     app = FastAPI()
     app.include_router(get_knowledge_router([ordinary]))
@@ -3274,9 +3283,9 @@ async def test_docs_knowledge_shared_catalog_mutations(docs_site):
     with TestClient(app) as client:
         for row in rows:
             path = "/knowledge/content/" + row.id
-            assert client.delete(path).status_code == 400
-            assert client.patch(path, data={"name": "changed"}).status_code == 400
-            assert client.post(path + "/refresh").status_code == 400
+            assert client.delete(path).status_code == 404
+            assert client.patch(path, data={"name": "changed"}).status_code == 404
+            assert client.post(path + "/refresh").status_code == 404
             assert not ordinary.remove_content_by_id(row.id)
             assert not await ordinary.aremove_content_by_id(row.id)
             assert ordinary.patch_content(Content(id=row.id, name="changed")) is None
@@ -5022,3 +5031,43 @@ async def test_concurrent_refresh_idempotency_across_app_instances(engine, monke
             await asyncio.sleep(0.05)
         assert result.json()["status"] == "COMPLETED", result.text
         kb.arefresh.assert_awaited_once()
+
+
+def test_http_file_uploads_with_the_same_name_keep_separate_rows_and_vectors(engine):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    class UploadEmbedder(RecordingEmbedder):
+        def get_embedding_and_usage(self, text):
+            return self.get_embedding(text), None
+
+        async def async_get_embedding_and_usage(self, text):
+            return self.get_embedding_and_usage(text)
+
+    db = PostgresDb(db_engine=engine, knowledge_table="file_uploads")
+    vector = PgVector(db_engine=engine, table_name="file_vectors", embedder=UploadEmbedder())
+    collections = [
+        Knowledge(name=name, db=db, vector_db=vector, isolate_vector_search=True) for name in ("Docs", "Manual", None)
+    ]
+    app = FastAPI()
+    app.include_router(get_knowledge_router(collections))
+    path = "/knowledge/content"
+    with TestClient(app) as client:
+        ids = []
+        for kb, text in zip(collections, ("Alpha", "Beta", "Gamma")):
+            response = client.post(
+                path, params={"knowledge_id": kb.id}, files={"file": ("guide.txt", text, "text/plain")}
+            )
+            assert response.status_code == 202
+            ids.append(response.json()["id"])
+        assert len(set(ids)) == 3
+        for kb, content_id, expected in zip(collections, ids, ("Alpha", "Beta", "Gamma")):
+            assert [row.id for row in kb.get_content()[0]] == [content_id]
+            assert [doc.content.strip() for doc in kb.search("guide")] == [expected]
+        docs, manual, unnamed = collections
+        assert client.delete(path + "/" + ids[1], params={"knowledge_id": manual.id}).status_code == 200
+        assert manual.search("guide") == []
+        assert [doc.content.strip() for doc in docs.search("guide")] == ["Alpha"]
+        assert [doc.content.strip() for doc in unnamed.search("guide")] == ["Gamma"]

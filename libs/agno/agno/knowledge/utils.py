@@ -529,10 +529,6 @@ def _generate_knowledge_id(name: str, db_id: str, table_name: str) -> str:
     return f"{hash_hex[:8]}-{hash_hex[8:12]}-{hash_hex[12:16]}-{hash_hex[16:20]}-{hash_hex[20:32]}"
 
 
-class _KnowledgeConflict(ValueError):
-    """Two collections cannot be safely exposed together."""
-
-
 def _knowledge_inventory(instances: Iterable[_Collection]) -> Tuple[Dict[str, _Collection], Dict[str, str]]:
     """Return unambiguous bindings and diagnostics keyed by every conflicting ID."""
     from agno.knowledge._page_knowledge import _PageKnowledge
@@ -589,11 +585,3 @@ def _knowledge_inventory(instances: Iterable[_Collection]) -> Tuple[Dict[str, _C
     for ident in conflicts:
         result.pop(ident)
     return result, conflicts
-
-
-def _index_knowledge(instances: Iterable[_Collection]) -> Dict[str, _Collection]:
-    """A standalone management toolkit requires an unambiguous selection."""
-    live, conflicts = _knowledge_inventory(instances)
-    if conflicts:
-        raise _KnowledgeConflict(next(iter(conflicts.values())))
-    return live

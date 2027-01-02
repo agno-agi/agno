@@ -27,7 +27,7 @@ from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _knowledge_catalog_key, _knowledge_inventory, _KnowledgeConflict
+from agno.knowledge.utils import _knowledge_catalog_key, _knowledge_inventory
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.os.config import (
     AgentOSConfig,
@@ -1217,7 +1217,7 @@ class AgentOS:
         app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
-        self._auto_discover_knowledge_instances(resync=True)
+        self._auto_discover_knowledge_instances()
         self._populate_registry_knowledge()
 
         # Collect models, tools, dbs and vector dbs from the agent/team/workflow tree
@@ -3696,7 +3696,7 @@ class AgentOS:
         else:
             registered_dbs[db.id] = [db]
 
-    def _auto_discover_knowledge_instances(self, *, resync: bool = False) -> None:
+    def _auto_discover_knowledge_instances(self) -> None:
         """Auto-discover the knowledge instances used by all contextual agents, teams and workflows."""
         seen_instances: set[int] = set()  # Track by object identity
         knowledge_instances: List[Union[Knowledge, RemoteKnowledge]] = []
@@ -3741,11 +3741,6 @@ class AgentOS:
                 _add_knowledge_if_not_duplicate(knowledge_base)
 
         _, conflicts = _knowledge_inventory(knowledge_instances)
-        if resync and conflicts and not self._knowledge_conflicts:
-            # A rejected update must leave healthy bindings in service. A
-            # lifespan resync of an existing conflict can still start the app.
-            raise _KnowledgeConflict(next(iter(conflicts.values())))
-
         previous = getattr(self, "knowledge_instances", [])
         self.knowledge_instances = knowledge_instances
         if self._knowledge_workflow is not None:

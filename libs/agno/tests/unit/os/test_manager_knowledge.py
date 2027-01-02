@@ -570,3 +570,50 @@ def test_failed_manager_resync_preserves_live_inventory(tmp_path):
     assert server.knowledge_instances == [docs]
     assert [kb.id for kb in server._get_knowledge_config().knowledge_instances] == ["docs"]
     assert _tools(server)._resolve("docs", "list_content") is docs
+
+
+@pytest.mark.parametrize("enable_manager", [False, True])
+def test_lifespan_can_add_agent_with_colliding_knowledge(tmp_path, enable_manager):
+    from contextlib import asynccontextmanager
+
+    from fastapi.testclient import TestClient
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    other = SqliteDb(db_file=str(tmp_path / "catalog.db"), knowledge_table="archive")
+    handbook = Knowledge(name="Handbook", db=db)
+    archive = Agent(id="archive", model=MODEL, knowledge=Knowledge(name="kb", db=other))
+
+    @asynccontextmanager
+    async def lifespan(app, agent_os):
+        agent_os.agents = [archive]
+        agent_os.resync(app)
+        yield
+
+    server = AgentOS(
+        db=db,
+        knowledge=[Knowledge(name="KB", db=db), handbook],
+        manager=_manager() if enable_manager else None,
+        lifespan=lifespan,
+        telemetry=False,
+    )
+    with TestClient(server.get_app()) as client:
+        assert client.get("/agents").status_code == 200
+        entries = client.get("/config").json()["knowledge"]["knowledge_instances"]
+        assert [item["id"] for item in entries] == ["handbook"]
+        assert client.get("/knowledge/content", params={"knowledge_id": "kb"}).status_code == 409
+        assert client.get("/knowledge/content", params={"knowledge_id": "handbook"}).status_code == 200
+        if enable_manager:
+            assert _tools(server)._resolve("handbook", "list_content") is handbook
+
+
+def test_explicit_vector_id_cannot_hide_lancedb_directory_change(tmp_path):
+    from agno.os.services.knowledge import _target
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+
+    def target(directory):
+        vector = MagicMock(id="stable", table_name="pages", uri=directory)
+        return _target(Knowledge(name="Docs", db=db, vector_db=vector))
+
+    assert target(tmp_path / "blue") == target(str(tmp_path / "blue"))
+    assert target(tmp_path / "blue") != target(tmp_path / "green")

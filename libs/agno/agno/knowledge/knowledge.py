@@ -1600,15 +1600,16 @@ class Knowledge(RemoteKnowledge):
         Returns a new filter object. ``user_id`` is not part of the filter DSL — it travels
         separately to ``vector_db.search()``, where each backend applies its own primitive.
         """
-        if not (self.isolate_vector_search and self.name):
+        if not self.isolate_vector_search:
             return search_filters
 
+        owner = self.name or ""
         if search_filters is None:
-            return {"linked_to": self.name}
+            return {"linked_to": owner}
         if isinstance(search_filters, dict):
-            return {**search_filters, "linked_to": self.name}
+            return {**search_filters, "linked_to": owner}
         if isinstance(search_filters, list):
-            return [EQ("linked_to", self.name), *search_filters]
+            return [EQ("linked_to", owner), *search_filters]
         return search_filters
 
     def search(
@@ -1869,8 +1870,10 @@ class Knowledge(RemoteKnowledge):
     def _other_collection(self, row: KnowledgeRow) -> bool:
         # Apply the same ownership rule to individual reads and mutations as
         # to listings. Managed page ownership is checked by namespace instead.
-        if self.page_store is None and (row.linked_to or "") != (self.name or ""):
-            return not _is_managed_page(row.type, row.metadata)
+        if self.page_store is None and (
+            (row.linked_to or "") != (self.name or "") or _is_managed_page(row.type, row.metadata)
+        ):
+            return True
         return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
             row.metadata, "knowledge_name"
         ) != (self.name or "")
@@ -4646,22 +4649,21 @@ class Knowledge(RemoteKnowledge):
 
     def _scopes_upload(self, content: Content) -> bool:
         return bool(
-            self.name
-            and self.contents_db is not None
+            self.contents_db is not None
             and not content.file_type
-            and (content.path or (content.name and content.file_data and content.file_data.type == "Text"))
+            and (content.path or (content.file_data and content.file_data.content is not None))
         )
 
     def _owns_upload(self, row: Optional[KnowledgeRow], content: Content, parent_id: Optional[str] = None) -> bool:
         return bool(
             row
-            and row.linked_to == self.name
+            and (row.linked_to or "") == (self.name or "")
             and row.user_id == content.user_id
             and get_agno_metadata(row.metadata, "parent_id") == parent_id
         )
 
     def _insert_hash(self, content: Content) -> str:
-        # SDK uploads made before collection scoping must update their original row.
+        # Uploads made before collection scoping must update their original row.
         if self._scopes_upload(content):
             original = self._build_content_hash(content, scoped=False)
             row = self._catalog_row(generate_id(original), user_id=content.user_id)
@@ -4754,7 +4756,7 @@ class Knowledge(RemoteKnowledge):
 
         hash_input = ":".join(hash_parts)
         if scoped and self._scopes_upload(content):
-            hash_input = json.dumps([self.name, hash_input])
+            hash_input = json.dumps([self.name or "", hash_input])
         return hashlib.sha256(hash_input.encode()).hexdigest()
 
     def _build_document_content_hash(self, document: Document, content: Content) -> str:
