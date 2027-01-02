@@ -3716,16 +3716,20 @@ class AgentOS:
                     continue
                 _add_knowledge_if_not_duplicate(knowledge_base)
 
+        previous = getattr(self, "knowledge_instances", [])
+        previous_workflows = self.workflows
         self.knowledge_instances = knowledge_instances
-
-        # Validate that all knowledge instances have unique names
-        # Duplicate names cause content isolation issues since linked_to uses the name
-        self._validate_knowledge_instance_names()
-        if self._knowledge_workflow is not None:
-            # Rebind only if the new inventory still needs it and the application hasn't claimed its ID.
-            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
-        if self._manager is not None:
-            self._manager._bind_management(self)
+        try:
+            self._validate_knowledge_instance_names()
+            if self._knowledge_workflow is not None:
+                # Only rebind the built-in workflow when the new inventory needs it.
+                self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
+            if self._manager is not None:
+                self._manager._bind_management(self)
+        except Exception:
+            self.knowledge_instances = previous
+            self.workflows = previous_workflows
+            raise
 
     def _validate_knowledge_instance_names(self) -> None:
         """Validate that all knowledge instances have unique names.

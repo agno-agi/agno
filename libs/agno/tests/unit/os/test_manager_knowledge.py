@@ -99,6 +99,31 @@ def test_defaults_and_inventory_resync(tmp_path):
     assert sum(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools) == 1
 
 
+def test_ambiguous_vector_store_preserves_existing_manager_bindings(tmp_path):
+    db = SqliteDb(id="catalog", db_file=str(tmp_path / "catalog.db"))
+    other = SqliteDb(id="other", db_file=str(tmp_path / "other.db"))
+    vector = MagicMock()
+    docs = Knowledge(db=db, vector_db=vector)
+    archive = Knowledge(db=other, vector_db=vector)
+    server = AgentOS(db=db, knowledge=[docs], manager=_manager(), telemetry=False)
+    app = server.get_app()
+    workflow = server._knowledge_workflow
+    tools = _tools(server)
+
+    server.knowledge = [docs, archive]
+    with pytest.raises(ValueError, match="sharing a vector store"):
+        server.resync(app)
+    assert server.knowledge_instances == [docs]
+    assert workflow is not None and workflow in server.workflows
+    assert _tools(server) is tools
+    assert tools._resolve(None, "list_content") is docs
+
+    # On first discovery there is no working inventory to keep. Startup can still proceed.
+    fresh = AgentOS(db=db, knowledge=[docs, archive], manager=_manager(), telemetry=False)
+    assert not any(isinstance(t, KnowledgeManagementTools) for t in fresh.manager.tools)
+    assert not fresh.workflows
+
+
 @pytest.mark.parametrize("replace", [True, False])
 def test_resync_preserves_builtin_workflow_identity(tmp_path, replace):
     from agno.workflow import Workflow
