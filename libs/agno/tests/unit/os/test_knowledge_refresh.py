@@ -23,11 +23,11 @@ def db(tmp_path):
     return SqliteDb(db_file=str(tmp_path / "runs.db"))
 
 
-def collection(name="Docs", cls=DocsKnowledge, **kwargs):
+def collection(name="Docs", cls=DocsKnowledge, db=None, **kwargs):
     kb = cls(
         name=name,
         url="https://docs.example.org",
-        db=PostgresDb(db_url="postgresql+psycopg://localhost/offline"),
+        db=db or PostgresDb(db_url="postgresql+psycopg://localhost/offline"),
         **kwargs,
     )
     kb.arefresh = AsyncMock(return_value=SyncReport(status="completed", discovered=2, indexed=1, changed=1, updated=2))
@@ -493,3 +493,34 @@ async def test_retry_after_adding_another_eligible_collection(db):
         assert (await api.post("/knowledge/refresh", headers=headers)).status_code == 409
         docs.arefresh.assert_awaited_once()
         site.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["database", "catalog", "files", "vectors"])
+async def test_explicit_id_cannot_redirect_queued_work(db, monkeypatch, change):
+    original = collection(id="manual")
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore())
+    server = AgentOS(db=db, knowledge=[original], queue=queue, telemetry=False)
+    app = server.get_app()
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    headers = {"Idempotency-Key": "publish"}
+    async with queue_lifespan(app, server), client(app) as api:
+        receipt = await api.post("/knowledge/refresh", headers=headers)
+        assert receipt.status_code == 202
+        options = {
+            "database": {"db": PostgresDb(db_url="postgresql+psycopg://localhost/other")},
+            "catalog": {"db": PostgresDb(db_engine=original.db.db_engine, id=original.db.id, knowledge_table="other")},
+            "files": {"files_table": "other_files"},
+            "vectors": {"vectors_table": "other_vectors"},
+        }
+        replacement = collection(id="manual", **options[change])
+        server.knowledge = [replacement]
+        server.resync(app)
+        worker = app.state.queue_worker
+        job = await worker.store.claim_job(worker.worker_id, 60)
+        await worker._execute_claimed(job)
+        replacement.arefresh.assert_not_called()
+        result = await wait(api, "/knowledge/refresh/" + receipt.json()["run_id"])
+        assert result["status"] == "ERROR"
+        assert (await api.post("/knowledge/refresh", headers=headers)).status_code == 409
+        assert (await api.get("/knowledge/config")).json()["refresh"]["last_attempt"] is None

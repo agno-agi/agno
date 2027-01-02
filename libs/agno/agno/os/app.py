@@ -27,7 +27,7 @@ from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _knowledge_catalog_key
+from agno.knowledge.utils import _index_knowledge, _knowledge_catalog_key
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.os.config import (
     AgentOSConfig,
@@ -85,7 +85,6 @@ from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _is_cors_middleware,
     _knowledge_by_id,
-    _knowledge_id,
     collect_components_from_os,
     collect_mcp_tools_from_registry,
     collect_mcp_tools_from_team,
@@ -3753,25 +3752,7 @@ class AgentOS:
         self, instances: Optional[List[Union[Knowledge, RemoteKnowledge]]] = None
     ) -> None:
         """Protect both catalog isolation and unambiguous collection-scoped grants."""
-        seen_catalogs: set[tuple[str, str, str]] = set()
-        seen_ids: set[str] = set()
-        if instances is None:
-            instances = self.knowledge_instances
-        for knowledge in instances:
-            if not getattr(knowledge.contents_db, "id", None):
-                continue
-            key = _knowledge_catalog_key(knowledge)
-            if key in seen_catalogs:
-                name, _, table = key
-                raise ValueError(
-                    f"Duplicate knowledge instances detected: '{name}' in table '{table}'. "
-                    "Give each collection in the same database table a unique name."
-                )
-            seen_catalogs.add(key)
-            knowledge_id = _knowledge_id(knowledge)
-            if knowledge_id in seen_ids:
-                raise ValueError(f"Duplicate knowledge ID '{knowledge_id}'. Give each collection a unique id.")
-            seen_ids.add(knowledge_id)
+        _index_knowledge(self.knowledge_instances if instances is None else instances)
 
     def _get_session_config(self) -> SessionConfig:
         session_config = self.config.session if self.config and self.config.session else SessionConfig()
@@ -3963,7 +3944,9 @@ class AgentOS:
         if knowledge_config.knowledge_instances is None:
             knowledge_config.knowledge_instances = []
 
-        configured_ids = {entry.id for entry in knowledge_config.knowledge_instances}
+        # Route and describe the same registered collection even if a supplied
+        # configuration still contains a snapshot from an earlier deployment.
+        entries = {entry.id: entry for entry in knowledge_config.knowledge_instances}
         # Collect db_id → table_names from knowledge instances for building dbs below
         discovered_db_tables: Dict[str, set] = {}
 
@@ -3976,17 +3959,14 @@ class AgentOS:
                 discovered_db_tables[db_id] = set()
             discovered_db_tables[db_id].add(table_name)
 
-            if knowledge_id in configured_ids:
-                continue
-
-            instance_config = KnowledgeInstanceConfig(
+            entries[knowledge_id] = KnowledgeInstanceConfig(
                 id=knowledge_id,
                 name=knowledge_name,
                 description=getattr(knowledge, "description", None),
                 db_id=db_id,
                 table=table_name,
             )
-            knowledge_config.knowledge_instances.append(instance_config)
+        knowledge_config.knowledge_instances = list(entries.values())
 
         # Build KnowledgeDatabaseConfig for each db with its tables (as strings)
         dbs_with_specific_config = [db.db_id for db in knowledge_config.dbs]

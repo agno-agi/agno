@@ -24,7 +24,7 @@ from agno.factory import (
     RequestContext,
 )
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _generate_knowledge_id, _knowledge_catalog_key
+from agno.knowledge.utils import _index_knowledge
 from agno.media import Audio, Image, Video
 from agno.media import File as FileMedia
 from agno.models.message import Message
@@ -1127,26 +1127,17 @@ def stop_metrics_refresh_on_read(db: Union[BaseDb, AsyncBaseDb, RemoteDb]) -> No
         db.stop_metrics_refresh_on_read()
 
 
-def _knowledge_id(knowledge: Union[Knowledge, RemoteKnowledge]) -> str:
-    if isinstance(knowledge, Knowledge):
-        return knowledge.id
-    # RemoteKnowledge.knowledge_id selects a collection on the upstream server.
-    # Keep the local proxy's existing catalog identity.
-    return _generate_knowledge_id(*_knowledge_catalog_key(knowledge))
-
-
 def _knowledge_by_id(
     instances: Sequence[Union[Knowledge, RemoteKnowledge]],
 ) -> Dict[str, Union[Knowledge, RemoteKnowledge]]:
     # Generated IDs follow the current name and database. If either changes
     # after registration, never resolve an ambiguous grant by list order.
-    result: Dict[str, Union[Knowledge, RemoteKnowledge]] = {}
-    for kb in instances:
-        if not getattr(kb.contents_db, "id", None):
-            continue
-        if result.setdefault(_knowledge_id(kb), kb) is not kb:
-            raise HTTPException(status_code=409, detail="Duplicate knowledge ID. Check the collection configuration.")
-    return result
+    try:
+        return _index_knowledge(instances)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409, detail="Conflicting knowledge collections. Check the configuration."
+        ) from exc
 
 
 def get_knowledge_instance(

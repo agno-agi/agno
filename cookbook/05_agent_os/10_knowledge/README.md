@@ -90,8 +90,9 @@ authorization = Authorization(roles=[docs_sync], service_accounts=[worker])
 Include these declarations in your server's authorization configuration.
 The worker can refresh this collection and inspect or cancel its own runs.
 
-`Knowledge`, `DocsKnowledge` and `WebsiteKnowledge` generate the same ID that
-AgentOS publishes in `/config` from the name, database ID and knowledge table.
+By default, `Knowledge`, `DocsKnowledge` and `WebsiteKnowledge` hash the name,
+database ID and knowledge table to generate the ID that AgentOS publishes in
+`/config`. This lets collections in different catalogs share a display name.
 For a stable ID across renames, choose one when creating the collection.
 Start with an ASCII letter or digit and use up to 128 letters, digits, dots,
 underscores or hyphens.
@@ -112,7 +113,10 @@ and starts a separate refresh history.
 
 If you previously used `docs.id` to locate page storage, use
 `docs.page_store.namespace` and `docs.vector_db.table_name` for those settings.
-Existing explicit IDs now also identify the collection in AgentOS.
+Existing explicit IDs now also identify the collection in AgentOS. With an
+explicit ID, a display name change keeps managed refresh history. Moving to
+a different database ID or changing index tables starts a separate history
+and prevents old queued refreshes from writing to the new index.
 
 ### Control Plane and deployment clients
 

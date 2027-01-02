@@ -11,7 +11,7 @@ from sqlalchemy import event
 from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge, Knowledge, WebsiteKnowledge
 from agno.os import AgentOS
-from agno.os.config import AgentOSConfig, KnowledgeConfig
+from agno.os.config import AgentOSConfig, KnowledgeConfig, KnowledgeInstanceConfig
 from agno.os.utils import get_knowledge_instance
 from agno.remote.base import RemoteDb, RemoteKnowledge
 from agno.run import RunContext
@@ -58,6 +58,7 @@ def test_generated_id_uses_current_catalog_and_explicit_id_is_stable(db):
     assert generated.id == "ebc55a38-fe1b-5969-f5fb-c722383a53ac"
     assert replace(generated, name="New").id != generated.id
     assert explicit.id == "notes"
+    assert replace(explicit, id=None).id == generated.id
     with pytest.raises(ValueError, match="db="):
         KnowledgeManagementTools(knowledge=Knowledge(id="without-db"))
 
@@ -138,3 +139,39 @@ def test_live_catalog_collision_cannot_redirect_a_refresh(db):
     with pytest.raises(HTTPException) as exc:
         get_knowledge_instance(os.knowledge_instances, knowledge_id=docs.id)
     assert exc.value.status_code == 409
+
+
+def test_distinct_ids_cannot_share_catalog_identity(db):
+    first = Knowledge(id="first", name="Manual", db=db)
+    second = Knowledge(id="second", name="Manual", db=db)
+    with pytest.raises(ValueError, match="Duplicate knowledge instances"):
+        KnowledgeManagementTools(knowledge=[first, second])
+
+    second.name = "Other"
+    tools = KnowledgeManagementTools(knowledge=[first, first, second])
+    assert tools._resolve(first.id, "get_knowledge_status") is first
+    second.name = first.name
+    with pytest.raises(ValueError, match="Duplicate knowledge instances"):
+        tools._resolve(second.id, "get_knowledge_status")
+    with pytest.raises(HTTPException) as error:
+        get_knowledge_instance([first, second], knowledge_id=first.id)
+    assert error.value.status_code == 409
+
+
+def test_config_cannot_shadow_a_registered_collection(db):
+    kb = Knowledge(id="docs", name="Current", db=db)
+    stale = KnowledgeInstanceConfig(id="docs", name="Old", table="old_table", db_id="retired")
+    config = AgentOSConfig(knowledge=KnowledgeConfig(knowledge_instances=[stale]))
+    server = AgentOS(knowledge=[kb], config=config, telemetry=False)
+    (entry,) = server._get_knowledge_config().knowledge_instances
+    assert (entry.id, entry.name, entry.db_id, entry.table) == ("docs", "Current", "main", "catalog")
+    assert stale.db_id == "retired"
+
+
+def test_explicit_id_keeps_management_jobs_bound_to_their_catalog(db):
+    from agno.os.services.knowledge import _target
+
+    before = Knowledge(id="manual", name="Manual", db=db)
+    other = Knowledge(id="manual", name="Other", db=db)
+    assert _target(before) != _target(other)
+    assert _target(Knowledge(name="Manual", db=db)) == "ordinary"

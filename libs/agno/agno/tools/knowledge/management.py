@@ -14,7 +14,7 @@ from agno.db.schemas.scheduler import KNOWLEDGE_BUDGET_METADATA_KEY
 from agno.knowledge.content import Content, FileData
 from agno.knowledge.ingestion import IngestionReport, _UnknownContent
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import _is_managed_page, get_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import _index_knowledge, _is_managed_page, get_agno_metadata, strip_agno_metadata
 from agno.run import RunContext
 from agno.run.authorization import current_authorization, requires_permission
 from agno.tools import Toolkit
@@ -227,8 +227,7 @@ class KnowledgeManagementTools(Toolkit):
         return copied
 
     def _inventory(self) -> Dict[str, Knowledge]:
-        bases = [self.knowledge] if isinstance(self.knowledge, Knowledge) else self.knowledge
-        result: Dict[str, Knowledge] = {}
+        bases = [self.knowledge] if isinstance(self.knowledge, Knowledge) else list(self.knowledge)
         stores: Dict[tuple[type, Union[str, int], str], Knowledge] = {}
         for kb in bases:
             if not isinstance(kb, Knowledge):
@@ -245,10 +244,7 @@ class KnowledgeManagementTools(Toolkit):
                     raise ValueError("Collections sharing a vector store must have distinct names")
             if not getattr(kb.db, "id", None):
                 raise ValueError("Knowledge management requires Knowledge(db=db, vector_db=vector_db)")
-            key = kb.id
-            if result.setdefault(key, kb) is not kb:
-                raise ValueError("Duplicate knowledge ID")
-        return result
+        return _index_knowledge(bases)
 
     def _capabilities(self, kb: Knowledge) -> List[str]:
         names = ["list_knowledge_bases", "get_knowledge_status", "list_content"]

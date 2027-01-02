@@ -85,7 +85,7 @@ ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
 _MAX_PAGE_SEARCH_LIMIT = 20
 _DEFAULT_MAX_PAGE_CHARS = 24_000
-_DATABASE_UNSET = object()
+_UNSET = object()
 
 
 def _validate_full_page_read(max_chars: int, timeout: float) -> None:
@@ -145,8 +145,8 @@ class Knowledge(RemoteKnowledge):
     def __init__(
         self,
         *,
-        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
-        id: Optional[str] = None,
+        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        id: Optional[str] = cast(Any, _UNSET),
         name: Optional[str] = None,
         description: Optional[str] = None,
         vector_db: Optional[Any] = None,
@@ -163,8 +163,8 @@ class Knowledge(RemoteKnowledge):
         embedding_retry_backoff: float = 1.0,
         reranker: Optional[Reranker] = None,
         query_transformer: Optional[QueryTransformer] = None,
-        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
-        contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
+        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
+        contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _UNSET),
         _id: Optional[str] = None,
     ):
         """Configure Knowledge using keyword arguments.
@@ -177,9 +177,9 @@ class Knowledge(RemoteKnowledge):
         Multiple database aliases must refer to the same object, including explicit None.
         """
         for alias in (content_db, contents_db):
-            if alias is _DATABASE_UNSET:
+            if alias is _UNSET:
                 continue
-            if db is not _DATABASE_UNSET and db is not alias:
+            if db is not _UNSET and db is not alias:
                 raise ValueError("db, content_db and contents_db must refer to the same database object")
             db = alias
 
@@ -190,12 +190,12 @@ class Knowledge(RemoteKnowledge):
         self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
         # asdict() and replace() pass the stored override. Never pin a generated
         # ID when replacing the name or database on a copy.
-        self._id = id if id is not None else _id
+        self._id = _id if id is _UNSET else id
         _validate_knowledge_id(self._id)
         self.name = name
         self.description = description
         self.vector_db = vector_db
-        self.contents_db = None if db is _DATABASE_UNSET else db
+        self.contents_db = None if db is _UNSET else db
         self.max_results = max_results
         self.readers = readers
         self.content_sources = content_sources
