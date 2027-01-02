@@ -11,6 +11,7 @@ stopping at application construction.
 |---|---|
 | `basic.py` | Serve one SQLite- and Chroma-backed knowledge base shared with an agent. |
 | `rest_api_knowledge.py` | Upload, poll, list, search, delete, and verify knowledge content over HTTP. |
+| `refresh.py` | Preview or refresh a managed site on a running AgentOS. |
 
 ## Prerequisites
 
@@ -66,13 +67,31 @@ docs = DocsKnowledge(name="Product docs", db=db, url=environ["DOCS_URL"])
 app = AgentOS(db=db, knowledge=[docs], queue=QueueConfig(durable=True, db=db)).get_app()
 ```
 
-Startup leaves the index alone. Run `agno knowledge refresh` or set
+Startup leaves the index alone. Check the published count and preview the site
+before starting a refresh. Set `AGENTOS_URL` for the Python client.
+
+```sh
+agno knowledge status
+agno knowledge refresh --dry-run
+python cookbook/05_agent_os/10_knowledge/refresh.py --dry-run
+```
+
+The Python client also exposes `await client.get_knowledge_status()` and
+`await client.preview_knowledge_refresh(knowledge_id)`. Append `_sync` for
+synchronous callers. These use `GET /knowledge/status` and
+`POST /knowledge/refresh/preview`. Status lists collections with read access.
+Preview requires the same grants as submission and returns counts without
+starting a workflow. A matching path still needs a content check. Incomplete
+discovery leaves potential removals unknown.
+
+Run `agno knowledge refresh` or set
 `AGENTOS_URL` to the running server and run
 `python cookbook/05_agent_os/10_knowledge/refresh.py`. The client accepts an optional
 `KNOWLEDGE_ID` and uses `DEPLOYMENT_ID` as a retry key when set. Use a unique key
 per promotion. For retries across replicas, use shared PostgreSQL run storage.
 With SQLite and in-process execution, two replicas can start the same refresh.
-New and changed pages use embeddings.
+New and changed pages use embeddings. Use `agno knowledge refresh --verify`
+with read access to require at least one published page after the run.
 
 ### Control Plane and deployment clients
 

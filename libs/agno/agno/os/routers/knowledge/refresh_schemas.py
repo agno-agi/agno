@@ -4,7 +4,7 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno.knowledge.page import PageSyncProgress
+from agno.knowledge.page import PageRefreshPreview, PageSyncProgress
 from agno.run.base import RunStatus
 
 
@@ -51,3 +51,15 @@ class CollectionRefresh(BaseModel):
     active: List[RefreshRun]
     last_attempt: Optional[RefreshRun] = None
     last_success: Optional[RefreshRun] = None
+
+
+class CollectionStatus(CollectionRefresh):
+    history_available: bool
+    knowledge_id: str
+    name: str
+
+
+class RefreshPreview(PageRefreshPreview):
+    knowledge_id: str
+    name: str
+    source: str

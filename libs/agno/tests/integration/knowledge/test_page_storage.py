@@ -3141,6 +3141,87 @@ def docs_site(engine, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_preview_discovery_without_publication(docs_site, monkeypatch):
+    from sqlalchemy import inspect
+
+    from agno.knowledge import DocsKnowledge
+
+    docs, site = docs_site
+    db = docs.db
+    index = docs.index_url
+    embedder = docs.vector_db.embedder
+    tables = inspect(db.db_engine).get_table_names(schema=db.db_schema)
+    empty = docs.preview_refresh(reindex=True)
+    assert (empty.published, empty.discovered, empty.new, empty.needs_inspection) == (0, 2, 2, 0)
+    assert empty.complete and empty.reindex and not empty.shrink_blocked
+    assert await docs._apublished_page_count() == 0
+    assert not embedder.calls and inspect(db.db_engine).get_table_names(schema=db.db_schema) == tables
+
+    site[index] += "\n- [Extra](extra.md)"
+    site[docs.url + "/extra.md"] = "# Extra\n\nMore information."
+    assert docs.refresh().updated == 3
+    before = docs.inspect_page_source()
+    calls = list(embedder.calls)
+    fetched = []
+
+    def fetch(self, url, max_bytes):
+        fetched.append(url)
+        return site[url]
+
+    monkeypatch.setattr(PageSource, "fetch", fetch)
+    site[index] = "- [Agent](agent.md)\n- [New](new.md)"
+    # A process which has never called setup must still see the published catalog.
+    other = DocsKnowledge(db=db, name=docs.name, url=docs.url, public_url=docs.public_url, embedder=embedder)
+    preview = await other.apreview_refresh()
+    assert (preview.published, preview.discovered, preview.new, preview.needs_inspection) == (3, 2, 1, 1)
+    assert preview.potentially_removed == 2 and not preview.shrink_blocked
+    assert fetched == [index]
+    site[index] = "- [Agent](agent.md)"
+    assert docs.preview_refresh().shrink_blocked
+    assert not docs.preview_refresh(force=True).shrink_blocked
+    site[index] += "\n- [Bad](https://private.example.org/leak?token=secret)"
+    partial = await docs.apreview_refresh()
+    assert not partial.complete and partial.errors == ("incomplete_discovery", "invalid_index_entry")
+    assert partial.potentially_removed is None and partial.issue_count and "secret" not in partial.model_dump_json()
+    site[index] = ""
+    failure = docs.preview_refresh(force=True)
+    assert failure.discovered == 0 and not failure.complete and failure.errors == ("discovery_failed", "empty_index")
+    assert failure.potentially_removed is None and failure.shrink_blocked is None
+    assert set(fetched) == {index} and calls == embedder.calls
+    assert docs.inspect_page_source() == before and await docs._apublished_page_count() == 3
+
+
+def test_website_preview_skips_bodies_exports_and_removal_checks(website_site, monkeypatch):
+    from agno.knowledge.reader.utils import public_fetch
+
+    website, site = website_site
+    website.refresh()
+    before = website.inspect_page_source()
+    downloaded = []
+    original = public_fetch._fetch
+
+    async def fetch(target, max_bytes, **kwargs):
+        downloaded.append(target.removeprefix(website.url))
+        return await original(target, max_bytes, **kwargs)
+
+    monkeypatch.setattr(public_fetch, "_fetch", fetch)
+    site["/llms.txt"] = "- [New](/other.md)"
+    preview = website.preview_refresh()
+    assert preview.published == 3 and preview.new == 1 and preview.needs_inspection == 2
+    assert preview.potentially_removed == 1
+    site.clear()
+    assert not website.preview_refresh().complete
+    assert downloaded and set(downloaded) <= {
+        "/llms.txt",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/sitemap.md",
+        "/sitemap_index.xml",
+    }
+    assert before == website.inspect_page_source()
+
+
+@pytest.mark.asyncio
 async def test_docs_knowledge_refresh_and_revision_reads(docs_site):
     from agno.knowledge.page import SyncReport
 

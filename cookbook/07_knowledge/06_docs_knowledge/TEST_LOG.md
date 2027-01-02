@@ -197,3 +197,15 @@ an explicit setup call.
 **Result:** One excerpt message preceded the question in both runs. The wrapped message contained 16,000 characters within the 16,000-character budget. The read returned the revision from search. No live answer generation was used.
 
 ---
+
+### 04_refresh.py --dry-run
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/04_refresh.py --dry-run`
+with an empty PostgreSQL catalog and a local site listing 4,122 pages.
+
+**Result:** Preview reported 4,122 new paths. The site received one request for
+`llms.txt` and no requests for page bodies. No model credentials were supplied.
+
+---

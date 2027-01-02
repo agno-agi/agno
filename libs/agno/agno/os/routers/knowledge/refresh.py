@@ -25,6 +25,8 @@ from agno.os.job_queue import (
 )
 from agno.os.routers.knowledge.refresh_schemas import (
     CollectionRefresh,
+    CollectionStatus,
+    RefreshPreview,
     RefreshReceipt,
     RefreshReport,
     RefreshRequest,
@@ -288,7 +290,12 @@ def _result(row: Dict[str, Any]) -> RefreshRun:
     return run
 
 
-async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
+def _public_source(kb: _PageKnowledge) -> str:
+    # Without an explicit public URL, local development sources default to the private fetch origin.
+    return "" if kb.public_url.startswith("http://") and kb.public_url == kb.url else kb.public_url
+
+
+async def _collection_refresh(os: Any, kb: Any, *, include_untracked: bool = False) -> Optional[CollectionRefresh]:
     if not isinstance(kb, _PageKnowledge):
         return None
     key = _knowledge_id(kb)
@@ -296,7 +303,11 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
         return None
     db = _history_db(os)
     if db is None:
-        return None
+        if not include_untracked:
+            return None
+        return CollectionRefresh(
+            source=_public_source(kb), page_count=await kb._apublished_page_count(), actions=[], active=[]
+        )
 
     async def runs(status: Optional[RunStatus] = None, limit: Optional[int] = 32) -> List[RefreshRun]:
         rows, _ = await _db_call(
@@ -317,7 +328,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
     success = await runs(RunStatus.completed)
     active = await runs(RunStatus.pending, None) + await runs(RunStatus.running, None)
     return CollectionRefresh(
-        source=kb.public_url,
+        source=_public_source(kb),
         page_count=await kb._apublished_page_count(),
         actions=await _actions(os, key),
         active=active,
@@ -345,6 +356,53 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
 def _attach_refresh(router: APIRouter, os: Any) -> None:
     submission_lock: Optional[asyncio.Lock] = None
 
+    def check_query(request: Request) -> None:
+        if set(request.query_params) - {"knowledge_id"} or len(request.query_params.getlist("knowledge_id")) > 1:
+            raise HTTPException(422, "Only knowledge_id is accepted as a query parameter.")
+
+    @router.get("/knowledge/status", operation_id="get_knowledge_status")
+    async def get_knowledge_status(request: Request, knowledge_id: Optional[str] = None) -> List[CollectionStatus]:
+        """Return managed collections visible to the caller without contacting their sources."""
+        check_query(request)
+        inventory = _inventory(os)
+        if knowledge_id is not None and knowledge_id not in inventory:
+            raise HTTPException(404, "No matching DocsKnowledge or WebsiteKnowledge collection.")
+        results = []
+        for key, kb in inventory.items():
+            if knowledge_id is not None and knowledge_id != key:
+                continue
+            info = await _collection_refresh(os, kb, include_untracked=True)
+            if info is not None:
+                results.append(
+                    CollectionStatus(
+                        knowledge_id=key,
+                        name=kb.name or key,
+                        history_available=_history_db(os) is not None,
+                        **info.model_dump(),
+                    )
+                )
+        if knowledge_id is not None and not results:
+            raise HTTPException(403, "Permission to read this collection is required.")
+        return results
+
+    @router.post("/knowledge/refresh/preview", operation_id="preview_knowledge_refresh")
+    async def preview_knowledge_refresh(
+        request: Request, body: Optional[RefreshRequest] = None, knowledge_id: Optional[str] = None
+    ) -> RefreshPreview:
+        """Compare index links with published paths. No workflow, page downloads or embeddings."""
+        check_query(request)
+        _caller()
+        options = body or RefreshRequest()
+        kb = await _resolve(os, knowledge_id, options)
+        key = _knowledge_id(kb)
+        try:
+            preview = await kb.apreview_refresh(force=options.force, reindex=options.reindex)
+        except TimeoutError:
+            raise HTTPException(503, "Knowledge preview timed out or is busy. Try again later.") from None
+        except Exception:
+            raise HTTPException(503, "Could not inspect the knowledge catalog or discover its index.") from None
+        return RefreshPreview(knowledge_id=key, name=kb.name or key, source=_public_source(kb), **preview.model_dump())
+
     @router.post("/knowledge/refresh", status_code=202, operation_id="refresh_knowledge")
     async def refresh_knowledge(
         request: Request,
@@ -353,8 +411,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     ) -> RefreshReceipt:
         """Refresh a configured collection. Reindexing may incur additional embedding costs."""
-        if set(request.query_params) - {"knowledge_id"} or len(request.query_params.getlist("knowledge_id")) > 1:
-            raise HTTPException(422, "Only knowledge_id is accepted as a query parameter.")
+        check_query(request)
         options = body or RefreshRequest()
         caller = _caller()
         token = normalize_idempotency_key(idempotency_key)

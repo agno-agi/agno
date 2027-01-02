@@ -170,6 +170,7 @@ def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
 class PageSource:
     use_published_pages = False
     verify_removals = True
+    index_only = False
     max_pages = 20_000
     max_indexes = 100
     max_depth = 3
@@ -208,12 +209,14 @@ class PageSource:
         self.complete = True
         self.issues: List[str] = []
         self.issue_count = 0
+        self.issue_codes: set[str] = set()
         self.reader = LLMsTxtReader(skip_optional=False)
 
-    def _incomplete(self, issue: str) -> None:
+    def _incomplete(self, issue: str, code: str = "invalid_index_entry") -> None:
         """Mark discovery incomplete and keep a bounded sample of reasons for the warning."""
         self.complete = False
         self.issue_count += 1
+        self.issue_codes.add(code)
         if len(self.issues) < 20:
             self.issues.append(_loggable(issue, limit=1000))
 
@@ -353,13 +356,15 @@ class PageSource:
             if index in visited:
                 return
             if depth > self.max_depth or len(visited) >= self.max_indexes:
-                self._incomplete(f"{index}: skipped, nested index limit reached")
+                self._incomplete(f"{index}: skipped, nested index limit reached", "index_limit")
                 return
             visited.add(index)
             try:
                 content = self.fetch(index, self.max_index_bytes)
             except Exception as exc:
-                self._incomplete(f"{index}: fetch failed ({type(exc).__name__}: {_loggable(exc)})")
+                self._incomplete(
+                    f"{index}: fetch failed ({type(exc).__name__}: {_loggable(exc)})", "index_fetch_failed"
+                )
                 return
             # The reader's parser accepts sectioned indexes. A leading section also
             # exposes flat indexes without dropping their links as overview text.
@@ -367,7 +372,7 @@ class PageSource:
             for issue in issues:
                 self._incomplete(f"{index} {issue}")
             if not entries:
-                self._incomplete(f"{index}: no page links found")
+                self._incomplete(f"{index}: no page links found", "empty_index")
             for entry in entries:
                 if is_non_page_file(entry.url):
                     continue
@@ -413,7 +418,9 @@ class PageSource:
                         del pages[path]
                         raise ValueError("page_path_collision")
                     if len(pages) >= self.max_pages and path not in pages:
-                        self._incomplete(f"page limit of {self.max_pages} reached at {_loggable(entry.url)}")
+                        self._incomplete(
+                            f"page limit of {self.max_pages} reached at {_loggable(entry.url)}", "page_limit"
+                        )
                         continue
                     pages[path] = page
                 except Exception as exc:

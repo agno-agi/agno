@@ -411,7 +411,8 @@ class PublicMiddleware:
             # A verified deployment credential can reach only the native refresh routes.
             # The handlers check the collection grant and the owner of the specific run.
             refresh_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app and (
-                (method == "POST" and path == "/knowledge/refresh")
+                (method == "POST" and path in ("/knowledge/refresh", "/knowledge/refresh/preview"))
+                or (method == "GET" and path == "/knowledge/status")
                 or (method == "GET" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}", path))
                 or (method == "POST" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}/cancel", path))
             )
