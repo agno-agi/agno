@@ -66,7 +66,19 @@ docs = DocsKnowledge(name="Product docs", db=db, url=environ["DOCS_URL"])
 app = AgentOS(db=db, knowledge=[docs], queue=QueueConfig(durable=True, db=db)).get_app()
 ```
 
-Startup leaves the index alone. Run `agno knowledge refresh` or set
+AgentOS calls `await docs.asetup()` during startup. It creates or validates the
+storage tables and indexes, even if the collection has no pages yet. Each
+replica runs setup once per collection instance, including when several agents
+share it. PostgreSQL locks coordinate first setup across replicas. A setup
+error stops startup and identifies the collection in the logs.
+
+This also applies to `WebsiteKnowledge` and `Knowledge(page_store=...)`.
+Ordinary and remote collections skip this step. Remove any lifespan hook
+that only calls `asetup()`. To manage all database provisioning yourself,
+pass `auto_provision_dbs=False`.
+
+Startup never fetches, refreshes, reindexes or embeds pages. To publish content,
+run `agno knowledge refresh` or set
 `AGENTOS_URL` to the running server and run
 `python cookbook/05_agent_os/10_knowledge/refresh.py`. The client accepts an optional
 `KNOWLEDGE_ID` and uses `DEPLOYMENT_ID` as a retry key when set. Use a unique key

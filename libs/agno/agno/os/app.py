@@ -275,13 +275,18 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
     # Database initialization creates the parent table, so detect a fresh install first.
     create_credentials = await agent_os._should_provision_credentials()
-    if agent_os.auto_provision_dbs:
-        agent_os._initialize_sync_databases()
-        await agent_os._initialize_async_databases()
-    await agent_os._acheck_sandbox_tables()
-    # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
-    access_check = asyncio.create_task(agent_os._alog_repository_access())
+    access_check = None
     try:
+        if agent_os.auto_provision_dbs:
+            # Let page setup create the shared catalog under its PostgreSQL lock
+            # before general database provisioning can race it on another replica.
+            await agent_os._ainitialize_knowledge()
+            agent_os._initialize_sync_databases()
+            await agent_os._initialize_async_databases()
+        await agent_os._acheck_sandbox_tables()
+        # Reports what each sandboxed agent's GitHub token reaches. Start-up does not wait for it.
+        access_check = asyncio.create_task(agent_os._alog_repository_access())
+
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
@@ -289,12 +294,12 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
 
         yield
     finally:
-        # Also when start-up fails before it finishes.
-        access_check.cancel()
+        if access_check is not None:
+            access_check.cancel()
 
-    # Let in-flight cancel-persist tasks finish writing before the pool closes
-    await _drain_cancel_persist_tasks()
-    await agent_os._close_databases()
+        # Let in-flight cancel-persist tasks finish writing before the pool closes
+        await _drain_cancel_persist_tasks()
+        await agent_os._close_databases()
 
 
 @asynccontextmanager
@@ -600,7 +605,8 @@ class AgentOS:
             agents: List of agents to include in the OS
             teams: List of teams to include in the OS
             workflows: List of workflows to include in the OS
-            knowledge: List of knowledge bases to include in the OS
+            knowledge: Knowledge collections to register. Startup prepares page storage
+                without fetching pages, refreshing content or generating embeddings.
             interfaces: List of interfaces to include in the OS
             manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
                 on supported databases, including the Company routes and tools. Scheduling remains opt-in.
@@ -639,7 +645,8 @@ class AgentOS:
                 When unset, the existing PAT/JWT path is unchanged.
             base_app: Optional base FastAPI app to use for the AgentOS. All routes and middleware will be added to this app.
             on_route_conflict: What to do when a route conflict is detected in case a custom base_app is provided.
-            auto_provision_dbs: Whether to automatically provision databases
+            auto_provision_dbs: Whether to provision databases and prepare registered
+                page-backed Knowledge collections at startup.
             authorization: The authorization setup. Prefer ``Authorization(...)`` -- one object for
                 verification, roles, audit, and the admin API (see ``agno.os.authz.Authorization``).
                 ``True`` verifies with ``authorization_config`` or the JWT_* environment variables.
@@ -3594,6 +3601,17 @@ class AgentOS:
         # Initialize all discovered databases
         if self.auto_provision_dbs:
             self._pending_async_db_init = True
+
+    async def _ainitialize_knowledge(self) -> None:
+        """Prepare local page storage once per instance discovered by AgentOS."""
+        for knowledge in self.knowledge_instances:
+            if not isinstance(knowledge, Knowledge) or knowledge.page_store is None:
+                continue
+            try:
+                await knowledge.asetup()
+            except Exception:
+                log_error(f"Failed to prepare knowledge storage for {knowledge.name!r}")
+                raise
 
     def _initialize_sync_databases(self) -> None:
         """Initialize sync databases."""

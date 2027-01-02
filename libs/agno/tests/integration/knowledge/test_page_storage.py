@@ -3416,6 +3416,37 @@ def test_docs_knowledge_concurrent_first_refresh(docs_site):
     assert counts == [(2, 0), (2, 2)] and len(docs.vector_db.embedder.calls) == 2
 
 
+def test_agentos_replicas_prepare_empty_storage_without_indexing(docs_site, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    from fastapi.testclient import TestClient
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS
+
+    docs, _ = docs_site
+    fetch = Mock(side_effect=AssertionError("startup fetched a page"))
+    monkeypatch.setattr(PageSource, "fetch", fetch)
+
+    def start_replica():
+        db = PostgresDb(db_engine=create_engine(docs.db.db_engine.url), db_schema=docs.db.db_schema)
+        embedder = RecordingEmbedder()
+        collection = DocsKnowledge(db=db, url=docs.url, embedder=embedder)
+        app = AgentOS(knowledge=[collection], telemetry=False).get_app()
+        assert not collection._page_ready
+        with TestClient(app):
+            assert collection._page_ready
+            assert not collection.list_pages().pages
+        assert not embedder.calls
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        replicas = [workers.submit(start_replica) for _ in range(2)]
+        for replica in replicas:
+            replica.result()
+    fetch.assert_not_called()
+
+
 def test_docs_knowledge_agentos(docs_site):
     from fastapi.testclient import TestClient
 

@@ -214,6 +214,7 @@ def test_declared_deployment_credential(db, monkeypatch, revoked):
     secret = "local-test-signing-key-for-fixture-only"
     kb = collection()
     kb.db = db
+    kb.asetup = AsyncMock()  # This test substitutes SQLite for the page catalog.
     key = _knowledge_id(kb)
     role = Role("deploy", scopes=[f"knowledge:{key}:refresh"])
     account = ServiceAccount("worker", role)
