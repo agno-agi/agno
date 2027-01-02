@@ -302,13 +302,9 @@ def test_public_typing_contract(tmp_path):
         "mypy",
         str(fixture),
         "--config-file",
-        str(root / "libs/agno/pyproject.toml"),
-        "--follow-imports=silent",
+        str(fixture.with_suffix(".ini")),
     ]
-    # Check the public calls in this fixture while retaining imported type information.
-    # Dependency implementation diagnostics belong to the repository-wide mypy check.
-    # A cold check follows the adapter and native SDK type graphs. CI can take longer
-    # than 90 seconds; use a private cache to exercise that path and reuse it below.
+    # Reuse the private cache for the invalid call below.
     env = dict(os.environ, MYPYPATH=str(root / "libs/agno"), MYPY_CACHE_DIR=str(tmp_path / "mypy-cache"))
     result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr

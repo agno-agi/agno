@@ -68,7 +68,10 @@ logger = logging.getLogger(__name__)
 
 
 def get_knowledge_router(
-    knowledge_instances: List[Union[Knowledge, RemoteKnowledge]], settings: AgnoAPISettings = AgnoAPISettings()
+    knowledge_instances: List[Union[Knowledge, RemoteKnowledge]],
+    settings: AgnoAPISettings = AgnoAPISettings(),
+    *,
+    agent_os: Any = None,
 ) -> APIRouter:
     """Create knowledge router with comprehensive OpenAPI documentation for content management endpoints."""
     router = APIRouter(
@@ -83,7 +86,11 @@ def get_knowledge_router(
             503: {"description": "No knowledge base is configured on this AgentOS"},
         },
     )
-    return attach_routes(router=router, knowledge_instances=knowledge_instances)
+    if agent_os is not None:
+        from agno.os.routers.knowledge.refresh import _attach_refresh
+
+        _attach_refresh(router, agent_os)
+    return attach_routes(router=router, knowledge_instances=knowledge_instances, agent_os=agent_os)
 
 
 def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], content: Optional[Content] = None) -> None:
@@ -94,7 +101,9 @@ def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], conte
         raise HTTPException(status_code=400, detail="Managed pages can only be changed through page synchronization.")
 
 
-def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, RemoteKnowledge]]) -> APIRouter:
+def attach_routes(
+    router: APIRouter, knowledge_instances: List[Union[Knowledge, RemoteKnowledge]], agent_os: Any = None
+) -> APIRouter:
     @router.post(
         "/knowledge/content",
         response_model=ContentResponseSchema,
@@ -849,7 +858,9 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
                     metadata=dict(strip_agno_metadata(existing.metadata) or {}) or None,
                     user_id=existing.user_id,
                 )
-                candidate.content_hash = knowledge._build_content_hash(candidate)
+                candidate.content_hash = await knowledge._ainsert_hash(
+                    candidate, parent_id=get_agno_metadata(existing.metadata, "parent_id")
+                )
                 candidate.id = generate_id(candidate.content_hash)
                 if candidate.id == content_id:
                     background_tasks.add_task(process_content, knowledge, candidate, None, None, None, None)
@@ -859,6 +870,27 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
             )
         if not isinstance(source_url, str) or not source_url:
             raise HTTPException(status_code=400, detail="Content has no source URL to refresh from")
+
+        if get_agno_metadata(existing.metadata, "source_type") == "website_ingest":
+            from agno.knowledge._ingest_storage import page_id, refresh_url
+            from agno.knowledge.reader._website_ingest import _validate
+
+            if page_id(knowledge, source_url, existing.user_id) != content_id:
+                raise HTTPException(status_code=404, detail="Page not found in this knowledge base")
+            try:
+                fetch_url = refresh_url(existing)
+                # Reject a stale source before acknowledging background work.
+                _validate(fetch_url, knowledge.allowed_hosts)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            background_tasks.add_task(
+                knowledge.aingest,
+                url=fetch_url,
+                max_pages=1,
+                user_id=existing.user_id,
+                allowed_hosts=[urlparse(source_url).hostname or ""],
+            )
+            return ContentResponseSchema(id=content_id, name=existing.name, status=ContentStatus.PROCESSING)
 
         # Rebuild the exact Content the original insert built, so the refresh lands on the
         # same row. The name is part of the row hash, so try the stored name and the
@@ -1559,7 +1591,10 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
                     )
                     for config in remote_configs
                 ]
+        from agno.os.routers.knowledge.refresh import _collection_refresh
+
         return ConfigResponseSchema(
+            refresh=await _collection_refresh(agent_os, knowledge) if agent_os is not None else None,
             readers=reader_schemas,
             vector_dbs=vector_dbs,
             readersForType=types_of_readers,

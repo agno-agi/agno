@@ -36,7 +36,7 @@ def middleware(endpoint, **overrides):
     return PublicMiddleware(endpoint, surface=surface, agent_os=os)
 
 
-async def invoke(app, body=None, headers=None, messages=None):
+async def invoke(app, body=None, headers=None, messages=None, *, client_host="127.0.0.1"):
     body = body or urlencode({"message": "How do I handle RunError?", "stream": "true"}).encode()
     scope = {
         "type": "http",
@@ -44,7 +44,7 @@ async def invoke(app, body=None, headers=None, messages=None):
         "path": "/agents/docs/runs",
         "query_string": b"",
         "headers": [(b"content-type", b"application/x-www-form-urlencoded"), *(headers or [])],
-        "client": ("127.0.0.1", 100),
+        "client": (client_host, 100),
         "scheme": "http",
         "server": ("testserver", 80),
         "app": SimpleNamespace(state=SimpleNamespace()),

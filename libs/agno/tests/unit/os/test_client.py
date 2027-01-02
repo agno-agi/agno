@@ -999,3 +999,48 @@ async def test_get_session_runs_keeps_positional_arguments():
         params = mock_get.call_args.kwargs["params"]
         assert params == {"db_id": "db-1", "table": "table-1"}
         assert mock_get.call_args.kwargs["headers"] == {"X-Test": "1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_native_refresh_client(sync):
+    from agno.client import Wait
+    from agno.run.base import RunStatus
+
+    client = AgentOSClient("https://local.invalid")
+    pending = {"run_id": "r", "knowledge_id": "docs", "status": "PENDING", "created_at": 1}
+    done = dict(pending, status="CANCELLED")
+    calls = []
+
+    def request(method, path, **kwargs):
+        calls.append((method, path))
+        if path == "/knowledge/refresh":
+            assert kwargs["params"] == {"knowledge_id": "docs"}
+            assert kwargs["headers"] == {"Idempotency-Key": "release"}
+            assert kwargs["data"] == {"reason": "deploy", "force": True, "reindex": True}
+            return pending
+        return done if path.endswith("/cancel") or len(calls) > 3 else pending
+
+    client._request = request
+    client._arequest = AsyncMock(side_effect=request)
+
+    async def call(method, *args, **kwargs):
+        if sync:
+            return getattr(client, method + "_sync")(*args, **kwargs)
+        return await getattr(client, method)(*args, **kwargs)
+
+    receipt = await call(
+        "refresh_knowledge", "docs", reason="deploy", force=True, reindex=True, idempotency_key="release"
+    )
+    assert receipt.run_id == "r"
+    assert (await call("get_knowledge_refresh", "r")).status == RunStatus.pending
+    assert (await call("cancel_knowledge_refresh", "r")).status == RunStatus.cancelled
+    assert (await call("wait_for_knowledge_refresh", "r", wait=Wait(timeout=1))).status == RunStatus.cancelled
+    assert calls == [
+        ("POST", "/knowledge/refresh"),
+        ("GET", "/knowledge/refresh/r"),
+        ("POST", "/knowledge/refresh/r/cancel"),
+        ("GET", "/knowledge/refresh/r"),
+    ]
+    with pytest.raises(ValueError, match="different refresh"):
+        await call("get_knowledge_refresh", "wrong")

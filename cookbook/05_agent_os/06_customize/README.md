@@ -39,7 +39,7 @@ Every example listens on port 7777. Start one at a time.
 ## API documentation
 
 By default, AgentOS serves Swagger UI at `/docs`, ReDoc at `/redoc`, and the
-OpenAPI schema at `/openapi.json`. Pass `docs_enabled` directly to `AgentOS`
+OpenAPI schema at `/openapi.json`. Pass `api_docs` directly to `AgentOS`
 to serve them only in development.
 
 ```python
@@ -50,23 +50,29 @@ from agno.os import AgentOS, AgentOSSettings
 agent_os = AgentOS(
     agents=agents,
     db=db,
-    docs_enabled=os.getenv("RUNTIME_ENV", "dev") == "dev",
+    api_docs=os.getenv("RUNTIME_ENV", "dev") == "dev",
     settings=AgentOSSettings(os_security_key=os.environ["OS_SECURITY_KEY"]),
 )
 ```
 
-If you omit `docs_enabled`, AgentOS uses `settings.docs_enabled`, which
-defaults to the `DOCS_ENABLED` environment variable or `True` when unset.
-Passing `True` or `False` directly overrides that value for this instance
-and leaves the supplied settings unchanged. Existing imports of
-`AgnoAPISettings` from `agno.os.settings` still work.
+`AgentOS(api_docs=...)` overrides `settings.api_docs_enabled` for this
+instance. Set `API_DOCS_ENABLED=false` to disable docs through the environment.
+Both `AgentOS` and `AgentOSSettings` still accept `docs_enabled`, and
+`DOCS_ENABLED` still works as a fallback.
+
+If you use an environment prefix, use `pydantic-settings>=2.13` or pass
+`api_docs` directly to `AgentOS`. Older versions ignore the prefix
+for both names and can leave docs enabled.
+
+Use `OSManager(access_docs=True)` separately to give Super Agent access to
+Agno's documentation.
 
 If you supply a FastAPI `base_app`, it keeps its own docs routes unless you
-pass `docs_enabled=False` directly to `AgentOS`. Passing it also puts
+pass `api_docs=False` directly to `AgentOS`. Passing it also puts
 `/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect` behind the
 same authentication as other routes, so your own handlers at those paths
 need a token. Explicit authentication exclusions still apply. Without
-`docs_enabled=False`, those four paths stay public.
+`api_docs=False`, those four paths stay public.
 
 ## Run the servers
 

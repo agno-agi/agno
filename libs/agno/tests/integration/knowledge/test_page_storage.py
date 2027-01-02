@@ -3846,7 +3846,7 @@ async def test_compact_context_retains_sections_across_republication(docs_site, 
     docs, site = docs_site
     assert docs.refresh().updated == 2
     docs.search_result_format = SearchResultFormat(score_field="confidence", score_precision=3)
-    context = docs.context()
+    context = docs.context(expand_pages=True)
     search = docs.search_tool()
     saved = (await search.ainvoke(query=" Agent  ", alternatives=["agent"])).structured_content
     hit = saved["results"][0]
@@ -3929,6 +3929,31 @@ def test_docs_named_storage_reopens_explicit_index(docs_site):
     assert reopened.refresh().updated == 1
     assert "New section." in original.read_full_page(page.path)
     assert not neighbor.list_pages().pages
+
+
+def test_targeted_first_refresh_claims_catalog_without_a_full_sync(docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    template, _ = docs_site
+    options = dict(db=template.content_db, id="manual", url=template.url, embedder=RecordingEmbedder())
+    first = DocsKnowledge(**options, files_table="first_files")
+    other = DocsKnowledge(**options, files_table="other_files")
+    other.setup()
+    assert first.refresh(paths=["/agent.md"]).updated == 1
+    with pytest.raises(ValueError, match="another filesystem"):
+        other.refresh()
+    status = first.get_status()
+    assert status.last_sync is status.sync_status is status.last_refreshed_at is None
+    assert first.refresh().updated == 1
+
+
+def test_targeted_website_refresh_skips_removal_probes(website_site, monkeypatch):
+    from agno.knowledge.page._website_source import WebsitePageSource
+
+    website, _ = website_site
+    assert website.refresh().updated == 3
+    monkeypatch.setattr(WebsitePageSource, "_verify_removals", lambda *_: pytest.fail("unexpected removal probe"))
+    assert website.refresh(paths=["/pricing.md"]).deleted == 0
 
 
 @pytest.mark.parametrize("separate_vectors", [False, True])
@@ -4122,3 +4147,855 @@ def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
     finally:
         docs._pages().engine.dispose()
         db.db_engine.dispose()
+
+
+@pytest.fixture
+def website_site(engine, monkeypatch):
+    import httpx
+
+    from agno.knowledge import WebsiteKnowledge
+    from agno.knowledge.reader.utils import public_fetch
+
+    monkeypatch.setattr(PageSource, "retry_base_seconds", 0)
+    db = PostgresDb(db_engine=engine, db_schema="website_" + uuid4().hex[:10])
+    url = "https://www.example.org"
+    site = {
+        "/": "<main>Home</main>",
+        "/llms.txt": "- [Start](/start.md)\n- [Prices](/pricing.md)",
+        "/sitemap.xml": "<urlset><url><loc>/pricing</loc></url></urlset>",
+        "/pricing.md": "# Pricing\n\nThe service costs five credits.",
+        "/start.md": "# Setup\n\nInstallation instructions.",
+    }
+
+    async def fetch(target, max_bytes, **kwargs):
+        assert target.startswith(url + "/")
+        path = target[len(url) :]
+        body = site.get(path, 404)
+        if isinstance(body, tuple):
+            status, location = body
+            if status == 200:
+                return target, b"<rss/>", location
+            destination = url + location if location.startswith("/") else None
+            raise public_fetch.PublicRedirectError("Moved", target=destination, permanent=status in (301, 308))
+        if isinstance(body, int):
+            httpx.Response(body, request=httpx.Request("GET", target)).raise_for_status()
+        return target, body.encode(), "text/html" if path == "/" else "text/plain"
+
+    monkeypatch.setattr(public_fetch, "_fetch", fetch)
+    return WebsiteKnowledge(db=db, url=url, embedder=RecordingEmbedder()), site
+
+
+@pytest.mark.asyncio
+async def test_website_refresh_search_context_and_read(website_site):
+    import json
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.run.agent import RunInput
+
+    website, site = website_site
+    website.setup()
+    await website.asetup()
+    counts = []
+    report = await website.arefresh(validate_discovery=lambda n, old: counts.append((n, old)))
+    assert report.updated == 3 and counts == [(3, 0)]
+    calls = website.vector_db.embedder.calls
+    assert len(calls) == 3
+    assert website.refresh().status == "unchanged" and len(calls) == 3
+    assert list(website.stream_refresh(reindex=True))[-1].updated == 3 and len(calls) == 6
+    assert [event async for event in website.astream_refresh()][-1].status == "unchanged"
+    assert len(calls) == 6
+
+    search = website.search_tool(name="search_website")
+    read = await website.aread_tool()
+    query = "Installation"
+    hit = search.invoke(query=query).structured_content["results"][0]
+    assert hit["path"] == "/start.md" and hit["url"] == website.url + "/start.md"
+    assert hit == (await search.ainvoke(query=query)).structured_content["results"][0]
+    args = dict(path=hit["path"], revision=hit["revision"])
+    first = read.invoke(**args, max_chars=5).structured_content
+    rest = (await read.ainvoke(**args, offset=first["next_offset"])).structured_content
+    assert first["path"] == rest["path"] == "/start.md"
+    assert first["text"] + rest["text"] == site["/start.md"]
+    assert rest["next_offset"] is None
+    assert website.read_page("/pricing").url == website.url + "/pricing"
+
+    default = website.context()
+    excerpts = default(RunInput(input_content=query))
+    assert 'path="/start.md" coverage="excerpts"' in excerpts
+    assert excerpts == await default.__acall__(RunInput(input_content=query))
+
+    context = website.context(include_previous_query=True, expand_pages=True)
+    evidence = context(RunInput(input_content=query))
+    assert site["/start.md"] in evidence and 'path="/start.md" coverage="full"' in evidence
+    assert evidence == await context.__acall__(RunInput(input_content=query))
+    evaluation = await SearchEval(
+        search=search, cases=[SearchCase(query, ["/start.md"])], corpus=website, match_on="path"
+    ).arun()
+    assert evaluation.corpus_revision and evaluation.results[0].first_rank == 1
+
+    before = len(calls)
+    site["/start.md"] += " Revised."
+    assert website.refresh().updated == 1 and len(calls) == before + 1
+    changed = await read.ainvoke(**args)
+    assert changed.is_error and json.loads(changed.content)["error"] == "page_changed"
+    assert "Revised." in read.invoke(path="/start.md").content
+
+
+def test_website_failed_partial_truncated_and_deleted(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    read = website.read_tool()
+    original = read.invoke(path="/start.md").structured_content
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/sitemap.xml"] = "<urlset><url><loc>/</loc></url></urlset>"
+    site["/start.md"] = 503
+    del site["/pricing.md"]
+    report = website.refresh()
+    assert report.failed == 1 and report.deleted == 0
+    assert read.invoke(path="/start.md").structured_content == original
+    assert "five credits" in website.read_page("/pricing").text
+
+    site["/start.md"] = original["text"]
+    site["/llms.txt"] += "\n- [Missing](/_llms/part.txt)"
+    report = website.refresh()
+    assert report.status == "partial" and "incomplete_discovery" in report.errors and not report.deleted
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = "# Pricing\nStill here"
+    assert website.refresh().status == "unchanged"
+    assert "five credits" in website.read_page("/pricing").text
+    site["/pricing.md"] = 410
+    assert website.refresh().deleted == 1
+    assert read.invoke(path="/pricing").is_error
+    assert website.refresh().status == "unchanged"
+
+
+def test_website_concurrent_refresh_has_one_writer(website_site):
+    from concurrent.futures import ThreadPoolExecutor
+
+    website, _ = website_site
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reports = list(pool.map(lambda _: website.refresh(), range(2)))
+    assert sorted(report.status for report in reports) == ["completed", "unchanged"]
+    assert len(website.vector_db.embedder.calls) == 3
+
+
+def test_website_preserves_known_pair_and_last_good_revision(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    site["/pricing"] = "Still available"
+    del site["/sitemap.xml"]
+    assert website.refresh().status == "unchanged"
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/pricing") == original
+
+    site["/pricing.md"] = "# Heading only"
+    assert website.refresh().failed == 1
+    assert website.read_page("/pricing") == original
+
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Still available"
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+    site["/pricing"] = 404
+    assert website.refresh().deleted == 1
+
+
+def test_website_keeps_markdown_identity_across_rendered_fallback(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Temporary rendered page."
+    assert website.refresh().updated == 1
+    del site["/sitemap.xml"]
+    site["/pricing.md"] = "# Pricing\n\nRestored page."
+    report = website.refresh()
+    assert report.status == "completed" and report.updated == 1
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/pricing").text == site["/pricing.md"]
+
+
+@pytest.mark.parametrize("html_only", [False, True])
+def test_website_does_not_prune_restored_markdown_after_fallback(website_site, html_only):
+    website, site = website_site
+    if html_only:
+        assert website.refresh().updated == 3
+        site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Temporary rendered page."
+    assert website.refresh().updated == (1 if html_only else 3)
+    del site["/sitemap.xml"]
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing"] = 404
+    site["/pricing.md"] = "# Pricing\n\nRestored page."
+    assert website.refresh().deleted == 0
+    assert website.read_page("/pricing").text == "Temporary rendered page."
+
+
+def test_website_aggregate_removal_and_unavailable_export(website_site):
+    website, site = website_site
+    export = "/llms-full.txt"
+    remaining = f"# Support\nURL: {website.url}/support\nContact support."
+    site[export] = f"# Old plan\nURL: {website.url}/old\nRetired plan.\n" + remaining
+    assert website.refresh().updated == 5
+    original = website.read_page("/old")
+
+    # An unavailable export preserves its pages without blocking an independent deletion.
+    site[export] = 503
+    site["/llms.txt"] = "- [Prices](/pricing.md)"
+    del site["/start.md"]
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_page("/old") == original
+
+    # The export is readable again. Verify the omitted page itself before removing it.
+    site[export] = remaining
+    site["/old"] = "Still live."
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/old") == original
+    site["/old"] = 404
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/old").is_error
+    assert website.read_page("/support").text == remaining
+
+
+def test_website_fumadocs_preserves_candidates_and_updates_citations(website_site):
+    website, site = website_site
+    advertised, derived, rendered = "/llms.mdx/teams/overview", "/teams/overview.md", "/teams/overview"
+    link = f"\n- [Teams]({advertised})"
+    site["/llms.txt"] += link
+    site[derived] = "# Teams\n\nManage team members."
+    assert website.refresh().updated == 4
+    assert website.read_page(rendered).url == website.url + derived
+
+    del site[derived]
+    site[rendered] = "<html><main>Temporary rendered page.</main></html>"
+    assert website.refresh().updated == 1
+    previous = website.read_page(rendered)
+    assert previous.url == website.url + rendered
+
+    site["/llms.txt"] = site["/llms.txt"].removesuffix(link)
+    del site[rendered]
+    site[derived] = "# Teams\n\nRestored Markdown."
+    report = website.refresh()
+    assert report.status == "unchanged" and not report.deleted
+    assert website.read_page(rendered) == previous
+
+    site["/llms.txt"] += link
+    site["/sitemap.md"] = f"- [Teams]({derived})"
+    site[advertised] = "# Teams\n\nCollaboration settings."
+    assert website.refresh().updated == 1
+    assert len(website.list_pages().pages) == 4
+    hit = website.search_tool().invoke(query="Collaboration").structured_content["results"][0]
+    read = website.read_tool().invoke(path=rendered).structured_content
+    assert hit["url"] == read["url"] == website.url + advertised
+    assert read["text"] == site[advertised]
+    assert website.refresh().status == "unchanged"
+
+
+@pytest.mark.parametrize("retired", ["Outdated prices.", 403, 404, (301, "/plans")])
+def test_website_retired_markdown_cannot_override_an_advertised_page(website_site, retired):
+    website, site = website_site
+    assert website.refresh().updated == 3
+
+    # The site stopped advertising Markdown but still lists the live pricing page.
+    site["/llms.txt"] = "- [Start](/start.md)\n- [Plans](/plans)"
+    site["/plans"] = "Subscription plans."
+    site["/pricing.md"] = retired
+    site["/pricing"] = "Updated prices."
+    report = website.refresh()
+    assert report.status == "completed" and not report.deleted
+    assert website.read_page("/pricing").text == "Updated prices."
+    website = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing").text == "Updated prices."
+
+
+@pytest.mark.parametrize("rendered", ["Updated prices.", 404])
+def test_website_markdown_redirect_checks_the_rendered_page_before_pruning(website_site, rendered):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] += "\n- [Plans](/plans)"
+    site["/plans"] = "Subscription plans."
+    site["/pricing.md"] = (301, "/plans")
+    site["/pricing"] = rendered
+    report = website.refresh()
+    assert report.status == "completed"
+    if rendered == 404:
+        assert report.deleted == 1 and report.skipped == 1
+    else:
+        assert not report.deleted and website.read_page("/pricing").text == rendered
+
+
+def test_website_fumadocs_after_advertised_route_disappears(website_site):
+    website, site = website_site
+    original = site["/llms.txt"]
+    site["/llms.txt"] += "\n- [Team](/llms.mdx/team)"
+    site["/team"] = "Rendered team page."
+    assert website.refresh().updated == 4
+    site["/llms.txt"] = original
+    site["/sitemap.md"] = "- [Team](/team.md)"
+    site["/team"] = "Updated team page."
+    report = website.refresh()
+    assert report.status == "completed"
+    assert website.read_page("/team").text == site["/team"]
+
+
+def test_website_listed_alias_requires_published_replacement(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    site["/llms.txt"] = "- [Start](/start.md)\n- [Plans](/plans)"
+    del site["/pricing.md"]
+    site["/pricing"] = (301, "/plans")
+    for failure in (404, (301, "/pricing")):
+        site["/plans"] = failure
+        report = website.refresh()
+        assert report.status == "partial" and not report.deleted
+        assert website.read_page("/pricing") == original
+    site["/plans"] = "Current subscription plans."
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1 and report.skipped == 1
+    assert website.read_page("/plans").text == site["/plans"]
+    assert website.refresh().status == "unchanged"
+
+
+def test_website_root_redirect_retains_only_that_page(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    site["/llms.txt"] = 403
+    site["/sitemap.xml"] = "<urlset><url><loc>/plans</loc></url></urlset>"
+    site["/plans"] = "The new plans."
+    site["/pricing"] = (301, "/")
+    del site["/pricing.md"], site["/start.md"]
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_page("/pricing") == original
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    site["/pricing"] = 410
+    assert website.refresh().deleted == 1
+
+
+def test_website_citations_follow_live_urls_across_restarts(website_site):
+    website, site = website_site
+    site["/pricing"] = "Five credits."
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    del site["/sitemap.xml"]
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+
+    # Losing an index does not prove that the public URL is dead. A 404 does.
+    site["/pricing"] = 404
+    site["/pricing.md"] = "# Pricing\n\nSeven credits."
+    assert website.refresh().updated == 1
+
+    def check_restart(expected_url, query):
+        restarted = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+        assert restarted.refresh().status == "unchanged"
+        hit = restarted.search_tool().invoke(query=query).structured_content["results"][0]
+        assert hit["path"] == "/pricing"
+        read = restarted.read_tool().invoke(path=hit["path"], revision=hit["revision"]).structured_content
+        assert read["url"] == hit["url"] == website.url + expected_url
+        assert query in read["text"]
+
+    check_restart("/pricing.md", "Seven")
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url></urlset>"
+    site["/pricing"] = "Eleven credits."
+    assert website.refresh().updated == 1
+    check_restart("/pricing", "Eleven")
+
+
+def test_website_unconfirmed_removals_do_not_block_confirmed_deletions(website_site):
+    website, site = website_site
+    site["/llms.txt"] += "\n- [Private](/private)\n- [Moved](/moved)"
+    site["/private"] = "Private content."
+    site["/moved"] = "Original page."
+    assert website.refresh().updated == 5
+    site["/llms.txt"] = "- [New](/new)"
+    site["/new"] = "New page."
+    del site["/sitemap.xml"], site["/start.md"], site["/pricing.md"]
+    site["/pricing"] = "Still available."
+    site["/private"] = 403
+    site["/moved"] = (302, "/login")
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/private").text == "Private content."
+    assert website.read_page("/moved").text == "Original page."
+    assert "five credits" in website.read_page("/pricing").text
+    site["/private"] = site["/moved"] = site["/pricing"] = 410
+    assert website.refresh().deleted == 3
+
+
+def test_website_skips_only_new_non_pages(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = "- [Prices](/pricing.md)\n- [Login](/login)\n- [Feed](/feed)\n- [Old](/old)"
+    del site["/start.md"]
+    site["/login"] = '<html><main><form><input type="password"></form></main></html>'
+    site["/feed"] = (200, "application/rss+xml")
+    site["/old"] = (302, "/")
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1 and report.skipped == 3
+    assert website.refresh().status == "unchanged"
+    original = website.read_page("/pricing")
+    site["/pricing.md"] = 403
+    for failure in (site["/login"], site["/feed"], site["/old"], 503):
+        site["/pricing"] = failure
+        report = website.refresh()
+        assert report.status == "partial" and report.failed == 1
+        assert website.read_page("/pricing") == original
+    site["/pricing"] = "New rendered price."
+    assert website.refresh().updated == 1
+    assert website.read_page("/pricing").text == site["/pricing"]
+
+
+def test_website_navigation_redirects_and_new_markdown_preserve_page_identity(website_site):
+    website, site = website_site
+    del site["/llms.txt"], site["/sitemap.xml"]
+    site["/"] = '<main>Home <a href="/docs">Docs</a><a href="/forum">Forum</a><a href="/team/">Team</a></main>'
+    site["/docs"] = (301, "/docs/intro")
+    site["/docs/intro"] = "Introduction."
+    site["/forum"] = (301, "https://community.example.org/")
+    site["/team/"] = "Our team."
+    report = website.refresh()
+    assert report.status == "completed" and report.updated == 3
+    assert website.read_page("/docs/intro").text == "Introduction."
+    site["/llms.txt"] = "- [Team](/team.md)\n- [Docs](/docs/intro.md)"
+    site["/team.md"] = "# Team\n\nUpdated team."
+    site["/docs/intro.md"] = "# Introduction\n\nNew introduction."
+    assert website.refresh().status == "completed"
+    assert website.refresh().status == "unchanged"
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/team").text == site["/team.md"]
+    assert website.read_page("/team").url == website.url + "/team/"
+
+
+def test_website_new_pair_cannot_prune_a_published_markdown_page_on_sign_in(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_tool().invoke(path="/start.md").structured_content
+    assert "Installation" in original["text"]
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url><url><loc>/start</loc></url></urlset>"
+    site["/start.md"] = 404
+    site["/start"] = '<html><main><form><input type="password"></form></main></html>'
+    report = website.refresh()
+    assert report.status == "partial" and not report.deleted
+    assert website.read_tool().invoke(path="/start.md").structured_content == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_website_rendered_redirect_checks_historical_markdown(website_site, listed):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Updated rendered prices."
+    assert website.refresh().updated == 1
+    original = website.read_page("/pricing")
+
+    website = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+    assert (await website.arefresh()).status == "unchanged"
+    site["/pricing.md"] = "# Pricing\n\nRestored Markdown."
+    site["/pricing"] = (301, "/plans")
+    site["/plans"] = "Current plans."
+    pricing = "<url><loc>/pricing</loc></url>" if listed else ""
+    site["/sitemap.xml"] = f"<urlset>{pricing}<url><loc>/plans</loc></url></urlset>"
+
+    report = await website.arefresh()
+    assert report.status == "completed" and not report.deleted
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing", revision=original.revision) == original
+    site["/pricing.md"] = 410
+    assert website.refresh().deleted == 1
+    assert website.read_tool().invoke(path="/pricing").is_error
+
+
+@pytest.mark.parametrize(
+    "redirect,live,listed",
+    [("/pricing.md", "/pricing", False), ("/pricing", "/pricing.md", False), ("/pricing", "/pricing.md", True)],
+)
+def test_website_retained_page_does_not_require_skipped_replacement(website_site, redirect, live, listed):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    del site["/llms.txt"], site["/start.md"]
+    pricing = "<url><loc>/pricing</loc></url>" if listed else ""
+    site["/sitemap.xml"] = f"<urlset>{pricing}<url><loc>/plans</loc></url></urlset>"
+    site[redirect] = (301, "/plans")
+    site[live] = "Still available."
+    site["/plans"] = '<html><main><form><input type="password"></form></main></html>'
+
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert set(report.skipped_paths) == ({"/plans.md", "/pricing.md"} if listed else {"/plans.md"})
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+
+    # Once the live copy disappears, publication of the replacement is required.
+    site[live] = 404
+    report = website.refresh()
+    assert "unpublished_replacement" in report.errors and not report.deleted
+    assert website.read_page("/pricing") == original
+    site["/plans"] = "Subscription plans."
+    assert website.refresh().deleted == 1
+
+
+@pytest.mark.parametrize(
+    "markdown", [403, '<html><main><form><input type="password"></form></main></html>'], ids=["forbidden", "sign-in"]
+)
+@pytest.mark.parametrize("skip_replacement", [False, True])
+def test_website_unconfirmed_markdown_survives_rendered_redirect(website_site, markdown, skip_replacement):
+    website, site = website_site
+    assert website.refresh().updated == 3
+
+    site["/pricing.md"] = markdown
+    site["/pricing"] = "Updated rendered prices."
+    assert website.refresh().updated == 1
+    original = website.read_page("/pricing")
+    assert original.text == site["/pricing"]
+
+    site["/llms.txt"] = "- [Prices](/pricing.md)"
+    del site["/start.md"]
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url><url><loc>/plans</loc></url></urlset>"
+    site["/pricing"] = (301, "/plans")
+    site["/plans"] = (302, "/login") if skip_replacement else "Subscription plans."
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing", revision=original.revision) == original
+
+    site["/pricing.md"] = 404
+    if skip_replacement:
+        report = website.refresh()
+        assert "unpublished_replacement" in report.errors and not report.deleted
+        site["/plans"] = "Subscription plans."
+    assert website.refresh().deleted == 1
+    assert website.read_tool().invoke(path="/pricing").is_error
+
+
+@pytest.mark.asyncio
+async def test_exact_paths_never_prune_or_overwrite_full_sync_status(corpus):
+    knowledge, _, site = corpus
+    index = "https://docs.example.com/llms.txt"
+    other = "https://docs.example.com/other.md"
+    site[index] += f"\n- [Other]({other})"
+    site[other] = "# Other\n\nMore details."
+    report = knowledge.sync_pages(url=index)
+    assert report.indexed == report.updated == 2
+    site[index] = site[index].splitlines()[0]
+    site["https://docs.example.com/agent.md"] += "Updated."
+    with pytest.raises(ValueError, match="missing"):
+        await knowledge.async_sync_pages(url=index, paths=["/agent.md", "/other.md"])
+    report = await knowledge.async_sync_pages(url=index, paths=["/agent.md"])
+    assert report.changed == 1 and report.indexed == report.deleted == 0
+    assert {p.path for p in knowledge.list_pages().pages} == {"/agent.md", "/other.md"}
+    assert knowledge.get_status().last_sync["indexed"] == 2
+
+
+def test_managed_status_follows_namespace_across_name_changes(corpus):
+    knowledge, _, _ = corpus
+    knowledge.sync_pages(url="https://docs.example.com/llms.txt")
+    reopened = Knowledge(
+        name="Renamed", db=knowledge.db, page_store=knowledge.page_store, vector_db=knowledge.vector_db
+    )
+    reopened.setup()
+    assert len(reopened.list_pages().pages) == 1
+    assert reopened.get_status().content_count == 1
+
+    other = Knowledge(
+        name=knowledge.name,
+        db=knowledge.db,
+        page_store=FileSystem(knowledge.db, namespace="other-" + uuid4().hex[:8]),
+        vector_db=knowledge.vector_db,
+    )
+    other.setup()
+    assert other.get_status().content_count == 0
+
+
+@pytest.mark.asyncio
+async def test_manager_queued_refresh_rejects_replaced_source(docs_site):
+    import json
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS, OSManager
+    from agno.os.manager.background_runs import BackgroundRunTools
+    from agno.run import RunContext
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    docs, site = docs_site
+    server = AgentOS(
+        db=docs.db,
+        knowledge=[docs],
+        telemetry=False,
+        manager=OSManager(
+            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
+        ),
+    )
+    app = server.get_app()
+    tools = next(t for t in server.manager.tools if isinstance(t, KnowledgeManagementTools))
+    runner = next(t for t in server.manager.tools if isinstance(t, BackgroundRunTools))
+    runner.astart_background_run = AsyncMock(return_value='{"started": true, "run_id": "queued"}')
+    ctx = RunContext(run_id="r", session_id="s")
+    await tools.arefresh_knowledge(ctx)
+    submitted = json.loads(runner.astart_background_run.await_args.args[2])
+    url = "https://example.org/replacement"
+    site[url + "/llms.txt"] = "- [Other](other.md)"
+    site[url + "/other.md"] = "# Other\n\nReplacement site."
+    replacement = DocsKnowledge(db=docs.db, name=docs.name, url=url, embedder=RecordingEmbedder())
+    server.knowledge = [replacement]
+    server.resync(app)
+    with pytest.raises(ValueError, match="changed"):
+        await server._workflows[0].arun(input=submitted)
+    assert not replacement.list_pages().pages
+
+
+@pytest.mark.asyncio
+async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site, website_site):
+    import json
+
+    from agno.os import AgentOS, OSManager
+    from agno.run import RunContext
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    docs, guide = docs_site
+    website, site = website_site
+    guide[docs.url + "/llms.txt"] += "\n- [Extra](extra.md)"
+    guide[docs.url + "/extra.md"] = "# Extra\n\nOther instructions."
+    assert docs.refresh().indexed == 3
+    # A partial index is unsafe to prune from, but one exact repair is safe.
+    guide[docs.url + "/llms.txt"] = "- [Agent](agent.md)\n- [Broken](#)"
+    assert website.refresh().indexed == 3
+    os = AgentOS(
+        db=docs.db,
+        knowledge=[docs, website],
+        manager=OSManager(
+            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
+        ),
+        telemetry=False,
+    )
+    tools = next(t for t in os.manager.tools if isinstance(t, KnowledgeManagementTools))
+    ctx = RunContext(run_id="test", session_id="test")
+    targets = json.loads(await tools.alist_knowledge_bases(ctx))["knowledge_bases"]
+    assert len(targets) == 2
+    assert "ingest_url" not in tools.functions
+    assert not json.loads(await tools.arefresh_knowledge(ctx))["ok"]
+    ids = {t["type"]: t["id"] for t in targets}
+    old_docs = docs.read_page("/agent.md")
+    old_pricing = website.read_page("/pricing")
+    guide[docs.url + "/agent.md"] += "# New guide\n\nLearn to write tools."
+    site["/pricing.md"] = "# Pricing\n\nThe service costs ten credits."
+    workflow = os._workflows[0]
+    for kind, path in (("DocsKnowledge", "/agent.md"), ("WebsiteKnowledge", "/pricing")):
+        result = await workflow.arun(
+            input={"operation": "refresh_content", "knowledge_id": ids[kind], "content_ids": [path]}
+        )
+        report = json.loads(result.content)
+        assert report["ok"] and report["changed"] == 1 and report["deleted"] == 0
+        if kind == "DocsKnowledge":
+            assert report["status"] == "completed" and report["warnings"] == ["incomplete_discovery"]
+            assert docs.read_page("/agent.md").revision != old_docs.revision
+            assert website.read_page("/pricing") == old_pricing
+        else:
+            assert website.read_page("/pricing").revision != old_pricing.revision
+    status = json.loads(await tools.aget_knowledge_status(ctx, ids["DocsKnowledge"]))
+    assert status["content_count"] == 3 and status["last_sync"]["indexed"] == 3
+    with pytest.raises(ValueError, match="less than half"):
+        await workflow.arun(input={"operation": "refresh_knowledge", "knowledge_id": ids["DocsKnowledge"]})
+    assert len(docs.list_pages().pages) == 3
+
+
+@pytest.mark.asyncio
+async def test_native_refresh_counts_only_published_pages(docs_site):
+    import httpx
+
+    from agno.os import AgentOS
+
+    docs, site = docs_site
+    app = AgentOS(db=docs.db, knowledge=[docs], telemetry=False).get_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as api:
+        del site[docs.url + "/tools.md"]
+        assert (await docs.arefresh()).failed == 1
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["page_count"] == len(docs.list_pages().pages) == 1
+
+        # A failed update keeps the previously published page available.
+        del site[docs.url + "/agent.md"]
+        assert (await docs.arefresh()).failed == 2
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["page_count"] == len(docs.list_pages().pages) == 1
+
+
+@pytest.mark.asyncio
+async def test_native_refresh_published_history_and_worker_restart(engine, monkeypatch):
+    """Restart the queue between acceptance and claim, with no model or network access."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import PageMoved
+    from agno.os import AgentOS, QueueConfig
+    from agno.os.job_queue import QueueWorker, queue_lifespan
+
+    site = "https://local.example.org"
+    pages = {f"{site}/{i}.md": f"# Test {i}\n\nExample {i}." for i in range(4)}
+    index = list(pages)
+    requests = []
+    redirects = set()
+
+    def fetch(self, url, max_bytes):
+        requests.append(url)
+        if url == site + "/llms.txt":
+            return "\n".join(f"- [Example]({p})" for p in index)
+        if url in redirects:
+            raise PageMoved(site + "/login")
+        return pages[url]
+
+    monkeypatch.setattr(PageSource, "fetch", fetch)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    embedder = RecordingEmbedder()
+
+    def server():
+        db = PostgresDb(db_engine=engine, id="native-refresh")
+        kb = DocsKnowledge(name="Product", db=db, url=site, namespace="native", embedder=embedder)
+        os = AgentOS(id="native", db=db, knowledge=[kb], queue=QueueConfig(durable=True, db=db), telemetry=False)
+        return os, os.get_app(), kb
+
+    def client(app):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+
+    os, app, kb = server()
+    headers = {"Idempotency-Key": "promotion"}
+    async with queue_lifespan(app, os), client(app) as api:
+        assert (await api.get("/health")).status_code == 200
+        assert (await api.get("/info")).status_code == 200
+        response = await api.post("/knowledge/refresh", headers=headers)
+        assert response.status_code == 202, response.text
+        assert not embedder.calls and not requests
+
+    os, app, kb = server()
+    async with queue_lifespan(app, os), client(app) as api:
+        worker = app.state.queue_worker
+
+        async def finish(receipt):
+            assert receipt.status_code == 202, receipt.text
+            run_id = receipt.json()["run_id"]
+            job = await worker.store.claim_job(worker.worker_id, os.queue.lock_grace_seconds)
+            assert job and job["id"] == run_id
+            await worker._execute_claimed(job)
+            status = await api.get("/knowledge/refresh/" + run_id)
+            assert status.status_code == 200, status.text
+            return status.json()
+
+        assert (await api.post("/knowledge/refresh", headers=headers)).json() == response.json()
+        initial = await finish(response)
+        assert initial["status"] == "COMPLETED", initial
+        assert initial["report"]["new"] == 4 and len(embedder.calls) == 4
+        repeat = await finish(await api.post("/knowledge/refresh"))
+        assert repeat["report"]["status"] == "unchanged" and len(embedder.calls) == 4
+        reindex = await finish(await api.post("/knowledge/refresh", json={"reindex": True}))
+        assert reindex["status"] == "COMPLETED" and len(embedder.calls) == 8
+        pages[index[0]] += "\nNew section."
+        changed = await finish(await api.post("/knowledge/refresh"))
+        assert changed["report"]["changed"] == changed["report"]["updated"] == 1
+        assert changed["report"]["new"] == 0 and len(embedder.calls) == 9
+
+        redirects.update(index)
+        for force in (False, True):
+            blocked = await finish(await api.post("/knowledge/refresh", json={"force": force}))
+            assert blocked["status"] == "ERROR" and "no pages" in blocked["error"], blocked
+            assert "redirect" in blocked["error"]
+            assert len(kb.list_pages().pages) == 4
+        redirects.remove(index[0])
+        blocked = await finish(await api.post("/knowledge/refresh"))
+        assert blocked["status"] == "ERROR" and "less than half" in blocked["error"], blocked
+        assert len(kb.list_pages().pages) == 4
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["last_success"]["run_id"] == changed["run_id"]
+        allowed = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert allowed["status"] == "COMPLETED" and allowed["report"]["removed"] == 3
+        redirects.clear()
+        restored = await finish(await api.post("/knowledge/refresh"))
+        assert restored["report"]["new"] == 3
+
+        index.pop()
+        missing = pages.pop(index[-1])
+        failed = await finish(await api.post("/knowledge/refresh"))
+        assert failed["status"] == "ERROR" and failed["report"]["failed"] == 1, failed
+        assert len(kb.list_pages().pages) == 4
+        pages[index[-1]] = missing
+        del index[1:]
+        guarded = await finish(await api.post("/knowledge/refresh", json={"reindex": True}))
+        assert guarded["status"] == "ERROR" and "4" in guarded["error"] and "1" in guarded["error"], guarded
+        assert len(kb.list_pages().pages) == 4
+        forced = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert forced["report"]["removed"] == 3, forced
+        index.clear()
+        empty = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert empty["status"] == "ERROR" and len(kb.list_pages().pages) == 1
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["page_count"] == 1
+        assert history["last_success"]["run_id"] == forced["run_id"]
+        assert history["last_attempt"]["run_id"] == empty["run_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_stage", [None, "dispatch", "write", "read"])
+async def test_concurrent_refresh_idempotency_across_app_instances(engine, monkeypatch, failure_stage):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import SyncReport
+    from agno.os import AgentOS
+
+    db = PostgresDb(db_engine=engine, id="concurrent-refresh")
+    kb = DocsKnowledge(db=db, url="https://example.org", embedder=RecordingEmbedder())
+    kb.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
+
+    def replica():
+        app = AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+
+    async with replica() as first, replica() as second:
+        headers = {"Idempotency-Key": str(uuid4())}
+        if failure_stage in ("write", "read"):
+            method = "upsert_run" if failure_stage == "write" else "get_run"
+            with monkeypatch.context() as failure:
+                failure.setattr(db, method, Mock(side_effect=RuntimeError(f"{failure_stage} failed")))
+                rejected = await first.post("/knowledge/refresh", headers=headers)
+                assert rejected.status_code == 503, rejected.text
+                kb.arefresh.assert_not_called()
+        if failure_stage == "dispatch":
+            from agno.workflow import Workflow
+
+            with monkeypatch.context() as failure:
+                failure.setattr(Workflow, "arun", AsyncMock(side_effect=RuntimeError("dispatch failed")))
+                with pytest.raises(RuntimeError, match="dispatch failed"):
+                    await first.post("/knowledge/refresh", headers=headers)
+        a, b = await asyncio.gather(
+            first.post("/knowledge/refresh", headers=headers), second.post("/knowledge/refresh", headers=headers)
+        )
+        assert a.status_code == b.status_code == 202, (a.text, b.text)
+        assert a.json() == b.json()
+        for _ in range(100):
+            result = await second.get("/knowledge/refresh/" + a.json()["run_id"])
+            if result.json()["status"] == "COMPLETED":
+                break
+            await asyncio.sleep(0.05)
+        assert result.json()["status"] == "COMPLETED", result.text
+        kb.arefresh.assert_awaited_once()

@@ -207,6 +207,7 @@ def test_search(surrealdb_vector: SurrealDb, mock_surrealdb_client: MagicMock) -
     # Set up mock search results
     mock_surrealdb_client.query.return_value = [
         {
+            "content_id": "source_1",
             "content": "Tom Kha Gai is a Thai coconut soup with chicken",
             "meta_data": {"cuisine": "Thai", "type": "soup", "name": "tom_kha"},
             "distance": 0.1,
@@ -222,6 +223,7 @@ def test_search(surrealdb_vector: SurrealDb, mock_surrealdb_client: MagicMock) -
     results = surrealdb_vector.search("Thai food", limit=2)
 
     assert len(results) == 2
+    assert results[0].content_id == "source_1"
     assert results[0].content == "Tom Kha Gai is a Thai coconut soup with chicken"
     assert results[1].content == "Green curry is a spicy Thai curry with coconut milk"
 
@@ -344,6 +346,7 @@ async def test_async_search(async_surrealdb_vector: SurrealDb, mock_async_surrea
     # Set up mock search results
     mock_async_surrealdb_client.query.return_value = [
         {
+            "content_id": "source_1",
             "content": "Tom Kha Gai is a Thai coconut soup with chicken",
             "meta_data": {"cuisine": "Thai", "type": "soup", "name": "tom_kha"},
             "distance": 0.1,
@@ -358,6 +361,7 @@ async def test_async_search(async_surrealdb_vector: SurrealDb, mock_async_surrea
     # Test search
     results = await async_surrealdb_vector.async_search("Thai food", limit=2)
     assert len(results) == 2
+    assert results[0].content_id == "source_1"
     assert results[0].content == "Tom Kha Gai is a Thai coconut soup with chicken"
     assert results[1].content == "Green curry is a spicy Thai curry with coconut milk"
 

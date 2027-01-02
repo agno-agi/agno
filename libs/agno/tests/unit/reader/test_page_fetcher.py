@@ -262,7 +262,7 @@ class StubFallback:
 
 def test_backend_resolves_to_none_without_key_or_packages(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
-    monkeypatch.setattr("agno.knowledge.reader.page_fetcher.find_spec", lambda name: None)
+    monkeypatch.setattr("agno.knowledge.fetcher.parallel.find_spec", lambda name: None)
     fallback = StubFallback()
     fetcher = ParallelPageFetcher(fallback=fallback)
 
@@ -275,7 +275,7 @@ def test_backend_resolves_to_none_without_key_or_packages(monkeypatch):
 @pytest.mark.asyncio
 async def test_no_backend_delegates_async_to_fallback(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
-    monkeypatch.setattr("agno.knowledge.reader.page_fetcher.find_spec", lambda name: None)
+    monkeypatch.setattr("agno.knowledge.fetcher.parallel.find_spec", lambda name: None)
     fallback = StubFallback()
     fetcher = ParallelPageFetcher(fallback=fallback)
 
@@ -287,7 +287,7 @@ async def test_no_backend_delegates_async_to_fallback(monkeypatch):
 
 def test_no_backend_delegates_sync_to_fallback(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
-    monkeypatch.setattr("agno.knowledge.reader.page_fetcher.find_spec", lambda name: None)
+    monkeypatch.setattr("agno.knowledge.fetcher.parallel.find_spec", lambda name: None)
     fallback = StubFallback()
     fetcher = ParallelPageFetcher(fallback=fallback)
 
@@ -400,6 +400,20 @@ async def test_per_page_fallback_keeps_ok_pages_and_merges_attempts():
     ]
     # Only the failed page was refetched.
     assert fallback.async_calls == [(["https://a.com/bad"], None)]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_fallback_only_retries_requested_pages_missing_from_their_batch(asynchronous):
+    urls = ["https://a.com/one", "https://a.com/two"]
+    extra = FetchedPage(url="https://a.com/extra", error="unexpected", extractor="parallel")
+    cached = FetchedPage(url=urls[1], content="second", extractor="parallel")
+    backend = StubBackend([lambda _: [extra], lambda _: [cached]], fetch_batch_limit=1)
+    fallback = StubFallback()
+    fetcher = ParallelPageFetcher(backend=backend, fallback=fallback, concurrency=1)
+    pages = asyncio.run(fetcher.afetch_many(urls)) if asynchronous else fetcher.fetch_many(urls)
+    assert fallback.async_calls + fallback.sync_calls == [([urls[0]], None)]
+    assert [p.content for p in pages] == ["fallback:" + urls[0], "second"]
+    assert cached.attempts == []
 
 
 def test_duplicate_urls_fetched_once_result_matches_input_order():
@@ -601,3 +615,27 @@ def test_missing_pypdf_names_the_extra(monkeypatch):
     assert not page.ok
     assert page.error == "pdf support requires the `agno[pdf]` extra (pypdf)"
     assert page.attempts == [{"extractor": "httpx", "outcome": page.error}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_website_extraction_preserves_pdf_and_charset(monkeypatch, parallel):
+    from agno.knowledge.ingestion import Candidate
+    from agno.knowledge.reader._website_ingest import _extract
+    from agno.knowledge.reader.utils import public_fetch
+
+    urls = ["https://example.com/doc.pdf", "https://example.com/guide"]
+
+    async def download(url, max_bytes):
+        if url == urls[0]:
+            return url, _build_pdf(PDF_TEXT), "application/pdf"
+        return url, b"<main>Caf\xe9</main>", "text/html; charset=iso-8859-1"
+
+    monkeypatch.setattr(public_fetch, "_fetch", download)
+    fetcher = (
+        ParallelPageFetcher(backend=StubBackend([lambda _: []], fetch_batch_limit=2))
+        if parallel
+        else HttpxPageFetcher()
+    )
+    pages = await _extract([Candidate(url) for url in urls], page_fetcher=fetcher)
+    assert [page.content for page in pages] == [PDF_TEXT, "Café"]

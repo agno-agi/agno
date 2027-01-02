@@ -464,6 +464,32 @@ def test_calculate_metrics_counts_runs_kept_in_the_legacy_runs_column():
     assert (alice_row["runs_count"], alice_row["input_tokens"]) == (1, 10)
 
 
+@pytest.mark.parametrize("delete", [False, True])
+def test_knowledge_write_preserves_a_concurrent_clients_insert(monkeypatch, delete):
+    from agno.db.schemas.knowledge import KnowledgeRow
+
+    db, other = _new_db(), _new_db()
+    row = KnowledgeRow(name="first", description="")
+    concurrent = KnowledgeRow(name="second", description="")
+    if delete:
+        db.upsert_knowledge_content(row)
+
+    write = db._write_json_file
+
+    def write_after_other_client(*args, **kwargs):
+        monkeypatch.setattr(db, "_write_json_file", write)
+        other.upsert_knowledge_content(concurrent)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(db, "_write_json_file", write_after_other_client)
+    if delete:
+        db.delete_knowledge_content(row.id)
+    else:
+        db.upsert_knowledge_content(row)
+    assert db.get_knowledge_content(concurrent.id) == concurrent
+    assert db.get_knowledge_content(row.id) == (None if delete else row)
+
+
 def test_an_aggregate_metrics_write_made_since_the_read_is_never_written_over(monkeypatch):
     """Ensure an aggregate metrics write made by another process since the read is never written over"""
     db = _new_db()

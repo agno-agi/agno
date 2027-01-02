@@ -15,7 +15,7 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error
+from agno.vectordb.base import VectorDb, embed_before_replace, exact_owner_search, is_rate_limit_error
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -399,6 +399,19 @@ class Qdrant(VectorDb):
             user_id (Optional[str]): Owner of these chunks. ``None`` writes to the shared bucket
         """
         self._validate_batch_size(batch_size)
+        if self.search_type in (SearchType.vector, SearchType.hybrid):
+            for document in documents:
+                document.embed(embedder=self.embedder)
+        self._insert_preembedded(content_hash, documents, filters, user_id=user_id, batch_size=batch_size)
+
+    def _insert_preembedded(
+        self,
+        content_hash: str,
+        documents: List[Document],
+        filters: Optional[Dict[str, Any]],
+        user_id: Optional[str] = None,
+        batch_size: Optional[int] = None,
+    ) -> None:
         # create() only runs for collections that don't exist, so pre-v3 ones are ensured here
         self._ensure_user_id_payload_index_sync()
         log_debug(f"Inserting {len(documents)} documents")
@@ -417,13 +430,11 @@ class Qdrant(VectorDb):
 
             if self.search_type == SearchType.vector:
                 # For vector search, maintain backward compatibility with unnamed vectors
-                document.embed(embedder=self.embedder)
                 vector = document.embedding  # type: ignore
             else:
                 # For other search types, use named vectors
                 vector = {}
                 if self.search_type in [SearchType.hybrid]:
-                    document.embed(embedder=self.embedder)
                     vector[self.dense_vector_name] = document.embedding
 
                 if self.search_type in [SearchType.keyword, SearchType.hybrid]:
@@ -864,6 +875,12 @@ class Qdrant(VectorDb):
         ``IsEmptyCondition`` matches a ``user_id`` that is null as well as one that is absent.
         """
         # Only ``None`` is unscoped — an empty string is an owner like any other
+        if exact_owner_search.get():
+            if user_id is None:
+                return models.Filter(must=[models.IsEmptyCondition(is_empty=models.PayloadField(key=self.USER_ID_KEY))])
+            return models.Filter(
+                must=[models.FieldCondition(key=self.USER_ID_KEY, match=models.MatchValue(value=user_id))]
+            )
         if user_id is None:
             return None
         return models.Filter(

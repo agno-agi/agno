@@ -487,7 +487,7 @@ def test_cors_origin_merging(test_agent: Agent):
     # Mock AgentOS settings with different origins
     with patch("agno.os.app.AgnoAPISettings") as mock_settings_class:
         mock_settings = Mock()
-        mock_settings.docs_enabled = True
+        mock_settings.api_docs_enabled = True
         mock_settings.cors_origin_list = ["https://agno.com", "http://localhost:3000"]
         mock_settings_class.return_value = mock_settings
 
