@@ -175,3 +175,13 @@ live pass.
 **Result:** Both numbered drafts loaded with the expected instructions. The original stayed unchanged and the Studio agent had no published version.
 
 ---
+
+### README.md shared toolkit example
+
+**Status:** PASS
+
+**Description:** Loaded the example in AgentOS with SQLite and copied both agents through the HTTP route offline.
+
+**Result:** Both requests returned 201 with one CalculatorTools instance shared by the agents and registry.
+
+---

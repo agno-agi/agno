@@ -54,7 +54,10 @@ def _check_tools(source: Agent, rebuilt: Agent) -> None:
     for async_mode in (False, True):
         if _tool_behavior(source, async_mode) != _tool_behavior(rebuilt, async_mode):
             mode = "async" if async_mode else "sync"
-            raise ValueError(f"Register the same {mode} tool implementations and settings before copying this agent.")
+            raise ValueError(
+                f"The registered {mode} tools differ from the agent's implementations or settings. "
+                "For toolkits, pass the same toolkit instance to Registry(tools=[...]) and every agent that uses it."
+            )
 
 
 def _same_model_settings(source: Model, restored: Model) -> bool:

@@ -24,6 +24,7 @@ from agno.run.agent import RunInput, RunOutput
 from agno.session.agent import AgentSession
 from agno.tools import Toolkit, tool
 from agno.tools._studio_copy import _same_model_settings
+from agno.tools.calculator import CalculatorTools
 from agno.tools.studio import StudioTools
 
 
@@ -351,6 +352,24 @@ def test_async_tool_guard_survives_copy_and_edit(studio, guard):
         agent = get_agent_by_id(studio.db, "experiment", version=version, registry=studio.registry, strict=True)
         assert getattr(parse_tools(agent, agent.tools, agent.model, async_mode=True)[0], guard)
         assert not getattr(parse_tools(agent, agent.tools, agent.model)[0], guard)
+
+
+def test_copy_route_explains_how_to_share_a_toolkit_instance(studio):
+    calculator = CalculatorTools()
+    source = studio.registry.agents[0]
+    source.tools = [CalculatorTools()]
+    os = AgentOS(id="studio", db=studio.db, agents=[source], registry=Registry(tools=[calculator]), goals=False)
+    client = TestClient(os.get_app())
+    body = {"new_agent_id": "clone", "name": "Clone"}
+
+    response = client.post("/components/original/copy", json=body)
+    assert response.status_code == 400
+    assert "same toolkit instance" in response.json()["detail"]
+    assert "Registry(tools=" in response.json()["detail"]
+    assert studio.db.get_component("clone") is None
+
+    source.tools = [calculator]
+    assert client.post("/components/original/copy", json=body).status_code == 201
 
 
 def test_copy_refuses_different_runtime_settings_on_the_same_callable(studio):

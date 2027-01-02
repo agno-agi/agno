@@ -41,6 +41,22 @@ persistence and only requires `AgentOS(registry=...)`.
 
 Use `Registry(tools=[search_docs])` to make a tool available to Studio. AgentOS
 can discover a tool on a running agent without making it available to builders.
+
+For toolkits, create one instance and pass it to the registry and each agent
+that uses it. Methods on separate instances can use different credentials or
+directories, so Studio refuses to substitute one instance's methods for another's.
+
+```python
+from agno.agent import Agent
+from agno.registry import Registry
+from agno.tools.calculator import CalculatorTools
+
+calculator = CalculatorTools()
+registry = Registry(tools=[calculator])
+analyst = Agent(id="analyst", tools=[calculator])
+planner = Agent(id="planner", tools=[calculator])
+```
+
 For page context, register the named collection with `Registry(knowledge=[docs])`.
 Studio shows that collection as `page_context_knowledge_name` in `get_component`.
 Changing or clearing `knowledge_name` leaves the per-turn page search in place.
