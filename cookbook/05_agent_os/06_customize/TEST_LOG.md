@@ -150,13 +150,13 @@ returned 200 in development. In production mode, they returned 401 without
 a key and 404 with the key. In both modes, `/config` returned 401 without
 a key and 200 with the key. The CORS preflight allowed the configured origin.
 
-## 2027-01-01
+## 2027-01-02
 
 ### cors_and_security_key.py
 
 **Status:** PASS
 
-**Description:** Tested `api_docs_enabled` in `06_customize/cors_and_security_key.py`
+**Description:** Tested `api_docs` in `06_customize/cors_and_security_key.py`
 with FastAPI TestClient in development and production.
 
 **Result:** Authenticated requests to `/docs`, `/redoc`, `/openapi.json` and

@@ -581,7 +581,7 @@ class AgentOS:
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
         *,
         goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
-        api_docs_enabled: Optional[bool] = None,
+        api_docs: Optional[bool] = None,
         docs_enabled: Optional[bool] = None,
         evals: Optional[List[EvalSuite]] = None,
     ):
@@ -609,12 +609,12 @@ class AgentOS:
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
             settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
-            api_docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
+            api_docs: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
                 Overrides ``settings.api_docs_enabled``, which defaults to ``API_DOCS_ENABLED``, then ``DOCS_ENABLED``,
                 then ``True``.
                 Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app`` and puts
                 those paths behind authentication.
-            docs_enabled: Deprecated alias for ``api_docs_enabled``. An explicit ``api_docs_enabled`` takes precedence.
+            docs_enabled: Deprecated alias for ``api_docs``. An explicit ``api_docs`` takes precedence.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -728,7 +728,7 @@ class AgentOS:
         self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
-        self._api_docs_enabled = api_docs_enabled if api_docs_enabled is not None else docs_enabled
+        self._api_docs = api_docs if api_docs is not None else docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
@@ -2441,8 +2441,8 @@ class AgentOS:
     def get_app(self) -> FastAPI:
         # Pick up caller changes before routers capture settings for authentication.
         overrides = {}
-        if self._api_docs_enabled is not None:
-            overrides["api_docs_enabled"] = self._api_docs_enabled
+        if self._api_docs is not None:
+            overrides["api_docs_enabled"] = self._api_docs
         if self.authorization and not self.settings.authorization_enabled:
             overrides["authorization_enabled"] = True
         if overrides:
@@ -2468,7 +2468,7 @@ class AgentOS:
             if self._base_app_prepared:
                 return fastapi_app
 
-            if self._api_docs_enabled is False:
+            if self._api_docs is False:
                 for route in _fastapi_docs_routes(fastapi_app):
                     fastapi_app.router.routes.remove(route)
 
@@ -3172,8 +3172,8 @@ class AgentOS:
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
         public_paths = ["/", "/health", "/info"]
-        # The docs paths stay public unless the caller passed api_docs_enabled=False.
-        if self._api_docs_enabled is not False:
+        # The docs paths stay public unless the caller passed api_docs=False.
+        if self._api_docs is not False:
             public_paths += ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
         interface_prefixes: List[str] = []
         if self.interfaces:

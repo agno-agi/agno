@@ -35,23 +35,25 @@ def test_settings_imports():
 
 
 def test_existing_positional_arguments_keep_their_positions():
-    parameters = list(signature(AgentOS).parameters)
-    assert parameters[20:23] == ["settings", "lifespan", "mcp"]
-    assert signature(AgentOS).parameters["api_docs_enabled"].kind is Parameter.KEYWORD_ONLY
-    assert signature(AgentOS).parameters["docs_enabled"].kind is Parameter.KEYWORD_ONLY
+    parameters = signature(AgentOS).parameters
+    assert list(parameters)[20:23] == ["settings", "lifespan", "mcp"]
+    assert "api_docs_enabled" not in parameters
+    assert parameters["api_docs"].kind is Parameter.KEYWORD_ONLY
+    assert parameters["api_docs"].default is None
+    assert parameters["docs_enabled"].kind is Parameter.KEYWORD_ONLY
 
 
 @pytest.mark.parametrize(
     "settings_value, options, enabled",
     [
         (None, {}, True),
-        (None, {"api_docs_enabled": False}, False),
+        (None, {"api_docs": False}, False),
         (True, {"docs_enabled": False}, False),
-        (True, {"api_docs_enabled": False, "docs_enabled": True}, False),
-        (False, {"api_docs_enabled": True, "docs_enabled": False}, True),
+        (True, {"api_docs": False, "docs_enabled": True}, False),
+        (False, {"api_docs": True, "docs_enabled": False}, True),
         (False, {}, False),
-        (False, {"api_docs_enabled": True}, True),
-        (True, {"api_docs_enabled": False}, False),
+        (False, {"api_docs": True}, True),
+        (True, {"api_docs": False}, False),
     ],
 )
 def test_docs_routes(settings_value, options, enabled):
@@ -106,7 +108,7 @@ def test_environment_defaults_and_direct_override(monkeypatch, env_var):
     assert AgentOSSettings(api_docs_enabled=True).api_docs_enabled is True
     monkeypatch.setenv("OS_SECURITY_KEY", "test-key")
     assert _os().settings.api_docs_enabled is False
-    client = TestClient(_os(api_docs_enabled=True).get_app())
+    client = TestClient(_os(api_docs=True).get_app())
     assert client.get("/docs").status_code == 200
     assert client.get("/config").status_code == 401
     assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
@@ -116,7 +118,7 @@ def test_docs_override_preserves_shared_settings_and_auth(monkeypatch):
     monkeypatch.setenv("METRICS_CALCULATION_INTERVAL_SECONDS", "123")
     settings = AgentOSSettings(os_security_key="test-key", cors_origin_list=["https://example.com"])
     original = settings.model_dump()
-    server = _os(settings=settings, api_docs_enabled=False)
+    server = _os(settings=settings, api_docs=False)
     client = TestClient(server.get_app())
     assert server.settings.model_dump() == {**original, "api_docs_enabled": False}
     assert server.settings.metrics_calculation_interval_seconds == 123
@@ -129,7 +131,7 @@ def test_docs_override_preserves_shared_settings_and_auth(monkeypatch):
 
 @pytest.mark.parametrize(
     "options, late_docs_value, expected_status",
-    [({}, False, 404), ({"api_docs_enabled": False}, True, 404), ({"api_docs_enabled": True}, False, 200)],
+    [({}, False, 404), ({"api_docs": False}, True, 404), ({"api_docs": True}, False, 200)],
 )
 def test_settings_updated_before_get_app(options, late_docs_value, expected_status):
     settings = AgnoAPISettings()
@@ -152,7 +154,7 @@ def test_frozen_settings_support_docs_and_authorization_overrides():
     secret = "local-test-signing-key-for-agentos-docs"
     auth = Authorization(verification_keys=[secret], algorithm="HS256")
     settings = FrozenSettings()
-    server = _os(settings=settings, api_docs_enabled=False, authorization=auth)
+    server = _os(settings=settings, api_docs=False, authorization=auth)
     client = TestClient(server.get_app())
     token = create_dev_token("operator", secret=secret, scopes=["agent_os:admin"])
     assert client.get("/docs", headers={"Authorization": f"Bearer {token}"}).status_code == 404
@@ -170,7 +172,7 @@ def test_authorization_does_not_mutate_caller_settings(monkeypatch):
     assert settings.authorization_enabled is False
 
 
-def test_omitting_api_docs_enabled_preserves_existing_fastapi_routes(monkeypatch):
+def test_omitting_api_docs_preserves_existing_fastapi_routes(monkeypatch):
     monkeypatch.setenv("API_DOCS_ENABLED", "false")
     client = TestClient(_os(base_app=FastAPI(docs_url="/swagger")).get_app())
     for path in ("/swagger", "/redoc", "/openapi.json"):
@@ -193,7 +195,7 @@ def test_base_app_docs_stay_public_without_direct_override(monkeypatch, use_jwt)
     assert client.get("/config").status_code == 401
 
 
-@pytest.mark.parametrize("option", ["api_docs_enabled", "docs_enabled"])
+@pytest.mark.parametrize("option", ["api_docs", "docs_enabled"])
 def test_disabled_docs_on_existing_fastapi_app(option):
     base_app = FastAPI(docs_url="/swagger")
 
@@ -223,7 +225,7 @@ def _base_app_with_own_docs_handlers():
 
 def test_disabled_docs_paths_require_the_same_key_as_other_routes():
     settings = AgentOSSettings(os_security_key="test-key")
-    server = _os(base_app=_base_app_with_own_docs_handlers(), settings=settings, api_docs_enabled=False)
+    server = _os(base_app=_base_app_with_own_docs_handlers(), settings=settings, api_docs=False)
     client = TestClient(server.get_app())
     for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 401
@@ -254,7 +256,7 @@ def test_disabled_docs_respect_explicit_auth_exclusions():
 
     secret = "local-test-signing-key-for-agentos-docs"
     auth = Authorization(verification_keys=[secret], algorithm="HS256", excluded_route_paths=["/docs"])
-    client = TestClient(_os(base_app=base_app, api_docs_enabled=False, authorization=auth).get_app())
+    client = TestClient(_os(base_app=base_app, api_docs=False, authorization=auth).get_app())
     assert client.get("/docs").json() == "Guide"
     assert client.get("/redoc").status_code == 401
     token = create_dev_token("operator", secret=secret, scopes=["agent_os:admin"])

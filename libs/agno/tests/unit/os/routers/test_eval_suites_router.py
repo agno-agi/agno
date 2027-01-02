@@ -497,7 +497,7 @@ def test_scheduled_eval_suite_runs_as_the_schedule_owner(db):
 
 def test_eval_routes_keep_instance_settings_after_resync(db, suite):
     settings = AgentOSSettings()
-    os = AgentOS(agents=[suite.agent], db=db, evals=[suite], settings=settings, api_docs_enabled=False, telemetry=False)
+    os = AgentOS(agents=[suite.agent], db=db, evals=[suite], settings=settings, api_docs=False, telemetry=False)
     settings.os_security_key = "test-eval-key"
     app = os.get_app()
     client = TestClient(app)
