@@ -224,8 +224,10 @@ async def test_sdk_lifecycle(tmp_path, sync):
                 assert await call("get_saved_eval_suite", suite.id) == suite
                 page = await call("list_saved_eval_suites", limit=1)
                 assert page.data[0].id == suite.id and "cases" not in page.data[0].model_dump()
-                run = await call("run_saved_eval_suite", suite.id, **TARGET)
+                run = await call("run_saved_eval_suite", suite.id, **TARGET, case_name="follow-up")
                 assert run.eval_input["suite_revision"] == 1
+                assert [case["name"] for case in run.eval_data["cases"]] == ["lookup", "follow-up"]
+                assert run.eval_data["sampled"] and run.eval_data["manifest"]["filtered"] == ["control"]
                 suite.name = "New name"
                 updated = await call("update_saved_eval_suite", suite.id, suite, expected_revision=1)
                 assert updated.revision == 2 and updated.name == suite.name
@@ -260,6 +262,47 @@ def test_comparison_uses_saved_checks_and_conversation_history(client):
         assert {row.name: row.outcome for row in offline.cases} == expected
         assert offline.summary.comparable == list(expected.values()).count("unchanged")
         assert offline.summary.pass_rate_delta == 0
+
+
+def test_timeout_and_expected_tool_order_do_not_hide_a_regression(client):
+    case = {**DEFINITION["cases"][0], "expected_tool_calls": ["lookup", "track"]}
+    definition = {"name": "Orders", "cases": [case]}
+    path = URL + "/" + client.post(URL, json=definition).raise_for_status().json()["id"]
+
+    async def both_tools(*args, **kwargs):
+        async for output in _tool_run(*args, **kwargs):
+            output.tools.append(ToolExecution(tool_call_id="second", tool_name="track", tool_args={}))
+            yield output
+
+    with patch.object(Agent, "arun", both_tools):
+        before = client.post(path + "/runs", json=TARGET).raise_for_status().json()
+    case["expected_tool_calls"].reverse()
+    definition["default_timeout"] = 180
+    client.put(path, json=definition, params={"expected_revision": 1}).raise_for_status()
+    with patch.object(Agent, "arun", _tool_run):
+        after = client.post(path + "/runs", json={**TARGET, "revision": 2}).raise_for_status().json()
+    result = client.get(f"/eval-runs/{after['id']}/comparison", params={"baseline_run_id": before["id"]})
+    comparison = compare_saved(after["eval_data"], before["eval_data"])
+    assert result.raise_for_status().json() == comparison.model_dump(mode="json")
+    assert comparison.summary.counts == {"regressed": 1}
+    assert comparison.summary.pass_rate_delta == -1
+
+
+def test_saved_selection_includes_prior_turns_and_filters_other_cases(client):
+    definition = deepcopy(DEFINITION)
+    definition["cases"][1]["tags"] = ["smoke"]
+    definition["cases"].append({**definition["cases"][0], "name": "later"})
+    path = URL + "/" + client.post(URL, json=definition).raise_for_status().json()["id"]
+    with patch.object(Agent, "arun", _tool_run):
+        full = client.post(path + "/runs", json=TARGET).raise_for_status().json()
+        run = client.post(path + "/runs", json={**TARGET, "tag": "smoke"}).raise_for_status().json()
+        assert client.post(path + "/runs", json={**TARGET, "tag": "unknown"}).status_code == 400
+    cases = run["eval_data"]["cases"]
+    assert [case["name"] for case in cases] == ["lookup", "follow-up"]
+    assert cases[0]["session_id"] == cases[1]["session_id"]
+    assert len(run["eval_input"]["suite_definition"]["cases"]) == 4
+    diff = compare_saved(run["eval_data"], full["eval_data"])
+    assert diff.summary.sampled and diff.summary.counts == {"unchanged": 2}
 
 
 def test_invalid_tags_and_revisions_are_rejected_before_writes(client):

@@ -51,8 +51,17 @@ def saved_case_fingerprints(definition: Dict[str, Any]) -> Dict[str, str]:
     for case in definition["cases"]:
         label = case["conversation"]
         previous = history.get(label) if label else None
-        checks = {k: v for k, v in case.items() if k not in ("name", "sources", "tags", "conversation")}
-        checks["timeout_seconds"] = case["timeout_seconds"] or definition["default_timeout"]
+        # Compare what the target was asked and how its answer was scored. Timeouts
+        # already surface as errors and reliability matches a set of tool names.
+        checks = {"input": case["input"]}
+        if case["expected_tool_calls"]:
+            checks["expected_tool_calls"] = sorted(set(case["expected_tool_calls"]))
+            checks["allow_additional_tool_calls"] = case["allow_additional_tool_calls"]
+        if case["criteria"]:
+            for key in ("criteria", "judge_mode", "judge_model_provider", "judge_model_id"):
+                checks[key] = case[key]
+            if case["judge_mode"] == "numeric":
+                checks["judge_threshold"] = case["judge_threshold"]
         payload = json.dumps([previous, checks], sort_keys=True)
         fingerprints[case["name"]] = hashlib.sha256(payload.encode()).hexdigest()
         if label:
@@ -71,7 +80,7 @@ def _bind_target(saved: SavedEvalSuite, target: SavedEvalSuiteRunInput) -> EvalS
         options["version"] = target.version
     sessions: Dict[str, str] = {}
     cases = []
-    for case in saved.cases:
+    for case in target._select(saved):
         # A conversation label never resolves to an existing session. Unlabelled cases get
         # the runner's usual independent session.
         session_id = None
@@ -85,6 +94,8 @@ def _bind_target(saved: SavedEvalSuite, target: SavedEvalSuiteRunInput) -> EvalS
                 session_id=session_id,
             )
         )
+    if not cases:
+        raise HTTPException(status_code=400, detail="No cases match the given tag or name")
     body = EvalSuiteInput(name=saved.name, cases=cases, default_timeout=saved.default_timeout, **options)
     body._saved_definition = saved
     return body

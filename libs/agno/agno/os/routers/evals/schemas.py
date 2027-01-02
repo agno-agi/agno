@@ -326,6 +326,25 @@ class SavedEvalSuiteRunInput(BaseModel):
         None, strict=True, ge=1, le=2**31 - 1, description="Pinned target version on servers supporting versioned evals"
     )
 
+    tag: Optional[str] = Field(
+        None, min_length=1, description="Run matching cases and their earlier conversation turns"
+    )
+    case_name: Optional[str] = Field(None, min_length=1, description="Run this case and its earlier conversation turns")
+
+    def _select(self, suite: SavedEvalSuite) -> List[SavedEvalCase]:
+        # Walk backwards so a selected follow-up includes its setup, never later turns.
+        conversations = set()
+        selected = []
+        for case in reversed(suite.cases):
+            matches = (self.tag is None or self.tag in case.tags) and (
+                self.case_name is None or case.name == self.case_name
+            )
+            if matches or case.conversation in conversations:
+                selected.append(case)
+                if case.conversation:
+                    conversations.add(case.conversation)
+        return selected[::-1]
+
     @model_validator(mode="after")
     def validate_target(self) -> "SavedEvalSuiteRunInput":
         if bool(self.agent_id) == bool(self.team_id):

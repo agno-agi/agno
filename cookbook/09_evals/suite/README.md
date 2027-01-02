@@ -98,6 +98,9 @@ and reads the exact original check from the completed run.
   `team_id`. The response is a normal eval run. It includes the definition
   and revision in `eval_input`. Add `?background=true` for long suites and
   poll `GET /eval-runs/{id}` using the ID from the 202 response.
+  Set `tag` or `case_name` in the run body to select cases. A selected follow-up
+  also runs all earlier turns in its conversation. Omitted cases stay out of
+  comparisons with the full suite.
   Executing a suite requires `evals:read`,
   `evals:write` and permission to run the target.
 - Replace the full definition with `PUT` or remove it with `DELETE` at
@@ -120,7 +123,7 @@ from agno.client import AgentOSClient
 
 
 async def rerun(suite_id: str, agent_id: str):
-    client = AgentOSClient(base_url="http://localhost:8000")
+    client = AgentOSClient(base_url="http://localhost:7777")
     suite = await client.get_saved_eval_suite(suite_id)
     run = await client.run_saved_eval_suite(
         suite.id, revision=suite.revision, agent_id=agent_id, background=True
@@ -139,5 +142,12 @@ If the suite has since changed, review the latest definition before rerunning.
 Compare two runs of the same suite with
 `await client.get_eval_run_comparison(candidate.id, baseline_run_id=baseline.id)`.
 A suite rename or a change to tags or sources keeps the cases comparable.
-A different question, check, timeout or earlier prompt in the conversation
+A different question, check or earlier prompt in the conversation
 marks the affected case as `changed` and excludes it from the pass rate delta.
+Reordering expected tools or adjusting a timeout preserves comparisons.
+An actual timeout still counts as an error.
+
+A schedule can post the same run body to the saved suite run endpoint. The
+scheduler records the eval run ID and marks the schedule run failed if the
+checks fail. With authorization enabled, scheduling this endpoint requires
+admin access.

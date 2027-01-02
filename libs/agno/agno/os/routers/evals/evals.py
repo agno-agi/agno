@@ -140,12 +140,14 @@ async def _require_eval_read(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Reading a baseline requires evals:read")
 
 
-async def _baseline(request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, suite_id: str) -> Dict[str, Any]:
+async def _baseline(
+    request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, inputs: Dict[str, Any]
+) -> Dict[str, Any]:
     await _require_eval_read(request)
     row = await aread_eval_suite_run(db, run_id, user_id=get_scoped_user_id(request))
     if not row:
         raise HTTPException(status_code=404, detail="Baseline run not found")
-    if not valid_baseline(row, suite_id):
+    if not valid_baseline(row, inputs.get("suite_id")):
         raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
     return row
 
@@ -427,7 +429,7 @@ def attach_routes(
             or baseline_id == candidate_run_id
         ):
             raise HTTPException(status_code=400, detail="Select two distinct suite runs")
-        baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
+        baseline = await _baseline(request, db, baseline_id, inputs)
         try:
             return compare_runs(
                 candidate_run_id,
@@ -983,7 +985,7 @@ def attach_routes(
         )
         baseline_id = eval_input.get("baseline_run_id")
         if baseline_id:
-            await _baseline(request, db, baseline_id, eval_suite.id)
+            await _baseline(request, db, baseline_id, eval_input)
         selected = eval_suite._resolve(tag=tag, name=name)
         if not selected:
             raise HTTPException(status_code=400, detail="No cases match the given tag or name")
@@ -999,9 +1001,6 @@ def attach_routes(
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
         manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
-        if manifest is not None and "suite_revision" in eval_input:
-            manifest["suite_revision"] = eval_input["suite_revision"]
-            manifest["case_fingerprints"] = saved_case_fingerprints(eval_input["suite_definition"])
         if len(selected) < len(eval_suite.cases):
             manifest = {**(manifest or {}), "sampled": True}
         # A case pinned to a session must not write into another user's session, as on the run routes.
@@ -1015,6 +1014,16 @@ def attach_routes(
                     session_type=SessionType.AGENT if case.agent is not None else SessionType.TEAM,
                     is_admin=caller_is_admin(request),
                 )
+
+        if manifest is not None and "suite_revision" in eval_input:
+            # Saved selections are bound before dispatch, so recover the omitted names
+            # from the full snapshot for comparisons with other samples.
+            fingerprints = saved_case_fingerprints(eval_input["suite_definition"])
+            names = set(manifest["cases"])
+            manifest["suite_revision"] = eval_input["suite_revision"]
+            manifest["case_fingerprints"] = {name: fingerprints[name] for name in names}
+            manifest["filtered"] = [name for name in fingerprints if name not in names]
+            manifest["sampled"] = bool(manifest["filtered"])
 
         if background:
             # A db without the update method could never replace the running row, so it is refused up front,

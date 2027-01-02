@@ -487,7 +487,7 @@ async def aread_eval_suite_run(
     return cast(Optional[Dict[str, Any]], eval_run)
 
 
-def valid_baseline(row: Optional[Dict[str, Any]], suite_id: str) -> bool:
+def valid_baseline(row: Optional[Dict[str, Any]], suite_id: Optional[str]) -> bool:
     return bool(
         row
         and row.get("eval_type") == "suite"
@@ -771,9 +771,12 @@ async def arun_queued_eval_suite(
     if not selected:
         raise EvalError("No cases match the given tag or name")
     selected = apply_case_overrides(selected, payload.get("overrides") or {})
-    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else saved.get("manifest")
+    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else None
     if len(selected) < len(eval_suite.cases):
         manifest = {**(manifest or {}), "sampled": True}
+    if "suite_revision" in (eval_run.get("eval_input") or {}):
+        # Saved runs carry the exact selection and checks accepted before dispatch.
+        manifest = saved["manifest"]
     if any(row.get("cancelled") for row in saved.get("cases", [])):
         raise RunCancelledException(job["id"])
     finished = [CaseResult._from_dict(c) for c in saved.get("cases", []) if not c.get("skipped")]

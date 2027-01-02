@@ -3338,17 +3338,21 @@ class AgentOSClient:
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
         version: Optional[int] = None,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
         background: bool = False,
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> EvalSchema:
-        """Run a saved revision against one agent or team. With background=True, poll the returned run ID."""
+        """Run a saved revision. Selecting by tag or case_name includes earlier turns in each
+        matching conversation. With background=True, poll the returned run ID.
+        """
         data = await self._arequest(
             "POST",
             f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}/runs",
             data=SavedEvalSuiteRunInput(
-                revision=revision, agent_id=agent_id, team_id=team_id, version=version
+                revision=revision, agent_id=agent_id, team_id=team_id, version=version, tag=tag, case_name=case_name
             ).model_dump(exclude_none=True),
             params=_saved_suite_params(db_id=db_id, table=table, background=background or None),
             headers=headers,
@@ -3363,17 +3367,21 @@ class AgentOSClient:
         agent_id: Optional[str] = None,
         team_id: Optional[str] = None,
         version: Optional[int] = None,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
         background: bool = False,
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> EvalSchema:
-        """Run a saved revision against one agent or team. With background=True, poll the returned run ID."""
+        """Run a saved revision. Selecting by tag or case_name includes earlier turns in each
+        matching conversation. With background=True, poll the returned run ID.
+        """
         data = self._request(
             "POST",
             f"/saved-eval-suites/{_segment(suite_id, 'suite_id')}/runs",
             data=SavedEvalSuiteRunInput(
-                revision=revision, agent_id=agent_id, team_id=team_id, version=version
+                revision=revision, agent_id=agent_id, team_id=team_id, version=version, tag=tag, case_name=case_name
             ).model_dump(exclude_none=True),
             params=_saved_suite_params(db_id=db_id, table=table, background=background or None),
             headers=headers,
