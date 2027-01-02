@@ -303,7 +303,7 @@ def service(db, live=False):
             if member.id == "platform-builder"
         )
         builder.model = Builder(id="offline-builder", provider="local")
-    return TestClient(server.get_app(), headers=headers("editor", GRANTS)), server, docs
+    return TestClient(server.get_app()), server, docs
 
 
 def checked(response):
@@ -362,7 +362,13 @@ def main(folder, live=False):
             form["session_id"] = "maintainer-chat"
         if not live:
             print("You     ", message)
-        reply = checked(client.post("/teams/superagent/runs", data=form))["content"]
+        response = client.post(
+            "/teams/superagent/runs", data=form, headers=headers("editor", GRANTS)
+        )
+        if live and not response.is_success:
+            print("Request failed", response.status_code, response.text[:500])
+            return
+        reply = checked(response)["content"]
         print("Super   ", reply)
         return reply
 
@@ -381,6 +387,15 @@ def main(folder, live=False):
                 if message == "/quit":
                     break
                 if message:
+                    if message == "/review" or (
+                        message.startswith("/review ") and not HISTORY
+                    ):
+                        print(
+                            "Use /review followed by a question."
+                            if HISTORY
+                            else "History review is unavailable."
+                        )
+                        continue
                     private = HISTORY and message.startswith("/review ")
                     chat(
                         message[len("/review ") :] if private else message,

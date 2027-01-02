@@ -284,11 +284,36 @@ async def test_local_unauthenticated_preview_matches_api(tmp_path):
     assert await adraft_preview_identity(other.request) == ("bob", False)
 
 
-def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path, monkeypatch):
+@pytest.mark.parametrize("background", [False, True])
+def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path, monkeypatch, background):
+    from queue import Queue
+
     import jwt
 
+    from agno.job_queue.config import QueueConfig
+    from agno.job_queue.store import InMemoryQueueStore
     from agno.os.middleware.jwt import JWTMiddleware
     from agno.os.routers.evals import evals
+
+    replies = Queue()
+
+    class Chat(LocalModel):
+        def invoke(self, messages, **kwargs):
+            tools = {f["function"]["name"] for f in kwargs.get("tools", [])}
+            if messages[-1].role == "tool":
+                if "run_eval_suite" in tools:
+                    replies.put(messages[-1].content)
+                return ModelResponse(role="assistant", content=messages[-1].content)
+            if "run_eval_suite" in tools:
+                name, args = "run_eval_suite", {"suite_id": sid, "revision": 1, "agent_id": "docs"}
+            else:
+                name, args = "delegate_task_to_member", {"member_id": "platform-builder", "task": "Run Guide"}
+            return ModelResponse(
+                role="assistant",
+                tool_calls=[
+                    {"id": uuid4().hex, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                ],
+            )
 
     db = SqliteDb(db_file=str(tmp_path / "tenant.db"))
     model = LocalModel(id="local", provider="local")
@@ -297,9 +322,13 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
         db=db,
         agents=[Agent(id="docs", db=db, model=model, tools=[lookup])],
         authorization=False,
+        manager=OSManager(manage_evals=True, access_docs=False, model=Chat(id="chat", provider="local")),
+        queue=QueueConfig(durable=True, db=InMemoryQueueStore()),
         goals=False,
         telemetry=False,
     )
+    builder = next(m for m in server.manager.members if m.id == "platform-builder")
+    builder.model = Chat(id="builder", provider="local")
     app = server.get_app()
     secret = "a-test-key-long-enough-for-hs256"
     app.add_middleware(
@@ -323,13 +352,6 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
 
     monkeypatch.setattr(evals, "arun_cases", capture)
 
-    @app.post("/test-chat")
-    async def chat():
-        try:
-            return json.loads(await tools.arun_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
-        except PermissionError:
-            return {"denied": True}
-
     def headers(**extra):
         token = jwt.encode(
             {"sub": "alice", "org": "one", "tenant": "A", "aud": "test", **extra}, secret, algorithm="HS256"
@@ -337,9 +359,19 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
         return {"Authorization": "Bearer " + token}
 
     with TestClient(app) as client:
-        assert client.post("/test-chat", headers=headers(bound="chat")).json() == {"denied": True}
+
+        def run(**claims):
+            response = client.post(
+                "/teams/superagent/runs",
+                data={"message": "Run Guide", "stream": "false", "background": str(background).lower()},
+                headers=headers(**claims),
+            )
+            assert response.status_code == (202 if background else 200), response.text[:250]
+            return replies.get(timeout=8)
+
+        assert "Access denied" in run(bound="chat")
         assert not seen
-        result = client.post("/test-chat", headers=headers()).json()
+        result = json.loads(run())
         assert result.get("ok"), result
         assert seen[0].dependencies == {"org": "one"}
         assert seen[0].session_state == {"tenant": "A"}

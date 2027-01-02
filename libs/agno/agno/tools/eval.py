@@ -47,9 +47,11 @@ def _apply_claims(request: Request) -> None:
 
     live = _request_overrides.get()
     if live is not None:
-        for key, value in live(request.state.user_id).items():
-            setattr(request.state, key, value)
-        return
+        overrides = live()
+        if overrides and overrides["user_id"] == request.state.user_id:
+            for key, value in overrides["values"].items():
+                setattr(request.state, key, value)
+            return
 
     # Direct Python calls and workers can carry a verified authority without a live request.
     claims = request.state.claims

@@ -1,8 +1,9 @@
 """Bind verified request identity to SDK tool authorization."""
 
 import json
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
 from urllib.parse import unquote
 
 from starlette.requests import HTTPConnection
@@ -16,9 +17,20 @@ from agno.run.schedule import schedule_dispatch
 
 # A JWT can bind sessions and tenant inputs even when the deployment does not
 # enforce roles. Keep those constraints separate from tool permissions.
-_request_overrides: ContextVar[Optional[Callable[[Optional[str]], Dict[str, Any]]]] = ContextVar(
+_request_overrides: ContextVar[Optional[Callable[[], Dict[str, Any]]]] = ContextVar(
     "request_run_overrides", default=None
 )
+_OVERRIDES_KEY = "_agno_request_overrides"
+
+
+@contextmanager
+def _job_overrides(payload: Dict[str, Any]) -> Iterator[None]:
+    overrides = payload.get(_OVERRIDES_KEY)
+    token = _request_overrides.set((lambda: overrides) if overrides else None)
+    try:
+        yield
+    finally:
+        _request_overrides.reset(token)
 
 
 def _snapshot_goal_id(snapshot: Dict[str, Any]) -> Optional[str]:
@@ -196,15 +208,16 @@ class RunAuthorizationMiddleware:
                     return unquote(value)
             return None
 
-        def run_overrides(user_id: Optional[str]) -> Dict[str, Any]:
+        def run_overrides() -> Dict[str, Any]:
             state = request.state
-            if not getattr(state, "authenticated", False) or getattr(state, "user_id", None) != user_id:
+            if not getattr(state, "authenticated", False):
                 return {}
-            return {
+            overrides = {
                 key: getattr(state, key)
                 for key in ("session_id", "dependencies", "session_state")
                 if getattr(state, key, None) is not None
             }
+            return {"user_id": getattr(state, "user_id", None), "values": overrides} if overrides else {}
 
         overrides_token = _request_overrides.set(run_overrides)
         # A nested AgentOS request may bypass public admission or have no public surface.
