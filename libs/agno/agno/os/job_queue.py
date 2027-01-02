@@ -4665,6 +4665,11 @@ async def queue_lifespan(app: Any, agent_os: Any):
         from agno.workflow import Workflow, WorkflowFactory
 
         scope = scope or {}
+        # Private operations are never registered as chat, MCP or runnable workflow targets.
+        if component_type == "workflow" and scope.get("source") == "knowledge_refresh":
+            from agno.os.routers.knowledge.refresh import _refresh_workflow
+
+            return _refresh_workflow(agent_os, app, component_id)
         # The ticket's source is authoritative in every direction: a
         # db-sourced ticket must not run a registry component that a newer
         # deploy registered under the same id, a factory-sourced ticket runs

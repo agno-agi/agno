@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import json
-from typing import Literal, Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from pydantic.json_schema import SkipJsonSchema
+
+
+@dataclass(frozen=True)
+class _PageCountGuard:
+    """A discovery check that can also run on the remaining pages before pruning."""
+
+    check: Callable[[int, int], None]
+
+    def __call__(self, discovered: int, published: int) -> None:
+        self.check(discovered, published)
 
 
 class PageSearchConfig(BaseModel):

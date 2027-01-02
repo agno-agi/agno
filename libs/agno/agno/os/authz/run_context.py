@@ -124,9 +124,15 @@ async def _check_job_credential(app: Any, authority: Optional[RunAuthorization],
     if authority is None or not authority.context._credential_id:
         return
     context = authority.context
-    if not await _refresh_credential_role(app, context) or not await authority.provider.acheck(
-        replace(context, resource_type=job["component_type"] + "s", resource_id=job["component_id"], action="run")
-    ):
+    if not await _refresh_credential_role(app, context):
+        raise InputCheckError("Service account no longer authorized to execute this job")
+    # Native refresh runs are private workflows. A deployment identity needs the
+    # collection grant here and in the executor, never a generic workflow grant.
+    resource, ident, action = job["component_type"] + "s", job["component_id"], "run"
+    payload = job.get("payload") or {}
+    if resource == "workflows" and (payload.get("scope") or {}).get("source") == "knowledge_refresh":
+        resource, ident, action = "knowledge", payload["input"]["knowledge_id"], "refresh"
+    if not await authority.provider.acheck(replace(context, resource_type=resource, resource_id=ident, action=action)):
         raise InputCheckError("Service account no longer authorized to execute this job")
 
 

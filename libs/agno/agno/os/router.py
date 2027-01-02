@@ -232,7 +232,7 @@ def get_base_router(
                 user_id=get_scoped_user_id(request) or getattr(request.state, "user_id", None),
                 agents=agents_in_scope,
             ),
-            knowledge=_knowledge_report(os),
+            knowledge=await _knowledge_with_actions(os),
             evals=os._get_evals_config(),
             metrics=os._get_metrics_config(),
             agents=agent_summaries,
@@ -370,6 +370,18 @@ def _telemetry_is_on(os: "AgentOS") -> bool:
     if env is not None:
         return bool(flags) and env.lower() == "true"
     return any(flags)
+
+
+async def _knowledge_with_actions(os: "AgentOS") -> KnowledgeReport:
+    from agno.os.routers.knowledge.refresh import _actions, _inventory
+
+    # Per-caller permissions belong only on this response, never on shared config.
+    report = _knowledge_report(os)
+    managed = _inventory(os)
+    for collection in report.knowledge_instances or []:
+        if collection.id in managed:
+            collection.refresh_actions = await _actions(os, collection.id)
+    return report
 
 
 def _knowledge_report(os: "AgentOS") -> KnowledgeReport:

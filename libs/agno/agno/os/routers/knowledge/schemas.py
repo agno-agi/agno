@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from agno.os.routers.knowledge.refresh_schemas import CollectionRefresh
 from agno.os.schema import PaginationInfo
 
 
@@ -242,6 +243,7 @@ class SourceFilesResponseSchema(BaseModel):
 
 
 class ConfigResponseSchema(BaseModel):
+    refresh: Optional[CollectionRefresh] = None
     readers: Optional[Dict[str, ReaderSchema]] = Field(None, description="Available content readers")
     readersForType: Optional[Dict[str, List[str]]] = Field(None, description="Mapping of content types to reader IDs")
     chunkers: Optional[Dict[str, ChunkerSchema]] = Field(None, description="Available chunking strategies")
