@@ -1258,12 +1258,12 @@ class JsonDb(BaseDb):
                 f"JsonDb doesn't support efficient bulk operations, falling back to individual upserts for {len(memories)} memories"
             )
             # Fall back to individual upserts
+            # Forward the flag only when set, so overrides without the parameter keep working
+            extra_kwargs = {"preserve_updated_at": True} if preserve_updated_at else {}
             results = []
             for memory in memories:
                 if memory is not None:
-                    result = self.upsert_user_memory(
-                        memory, deserialize=deserialize, preserve_updated_at=preserve_updated_at
-                    )
+                    result = self.upsert_user_memory(memory, deserialize=deserialize, **extra_kwargs)
                     if result is not None:
                         results.append(result)
             return results

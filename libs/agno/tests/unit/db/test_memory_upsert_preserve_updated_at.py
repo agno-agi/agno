@@ -37,3 +37,15 @@ def test_upsert_memories_default_overwrites_updated_at(backend: str) -> None:
 
         found = db.get_user_memories(user_id="demo")
         assert all(m.updated_at > 1700000200 for m in found)
+
+
+@pytest.mark.parametrize("backend", [InMemoryDb, JsonDb])
+def test_upsert_memories_supports_overrides_without_preserve_updated_at(backend, tmp_path) -> None:
+    class CustomDb(backend):
+        def upsert_user_memory(self, memory, deserialize=True):
+            return super().upsert_user_memory(memory, deserialize=deserialize)
+
+    db = CustomDb() if backend is InMemoryDb else CustomDb(db_path=str(tmp_path))
+
+    assert len(db.upsert_memories(_rows())) == 2
+    assert len(db.get_user_memories(user_id="demo")) == 2

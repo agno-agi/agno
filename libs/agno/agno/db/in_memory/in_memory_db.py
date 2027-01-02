@@ -1025,12 +1025,12 @@ class InMemoryDb(BaseDb):
             log_info(f"In-memory database: processing {len(memories)} memories with individual upsert operations")
             # For in-memory database, individual upserts are actually efficient
             # since we're just manipulating Python lists and dictionaries
+            # Forward the flag only when set, so overrides without the parameter keep working
+            extra_kwargs = {"preserve_updated_at": True} if preserve_updated_at else {}
             results = []
             for memory in memories:
                 if memory is not None:
-                    result = self.upsert_user_memory(
-                        memory, deserialize=deserialize, preserve_updated_at=preserve_updated_at
-                    )
+                    result = self.upsert_user_memory(memory, deserialize=deserialize, **extra_kwargs)
                     if result is not None:
                         results.append(result)
             return results
