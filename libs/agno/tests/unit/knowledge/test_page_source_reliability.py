@@ -342,7 +342,27 @@ def test_page_moved_to_another_markdown_url_is_followed(monkeypatch):
     assert seen == ["/old.md", "/new/old.md"]
 
 
-def test_index_redirects_are_still_followed(monkeypatch):
+@pytest.mark.parametrize("target", ["/guide.md", "/llms-full.txt", "/_llms/llms-full.txt"])
+def test_preview_rejects_non_index_redirects_before_download(monkeypatch, target):
+    seen = []
+
+    def handle(request):
+        seen.append(request.url.path)
+        if request.url.path == "/llms.txt":
+            return httpx.Response(307, headers={"location": "/docs/llms.txt"})
+        if request.url.path == "/docs/llms.txt":
+            return httpx.Response(302, headers={"location": target})
+        return httpx.Response(200, text="- [Guide](/guide.md)")
+
+    source, _ = _source_with(monkeypatch, handle)
+    source.index_only = True
+    with pytest.raises(SyncFailed):
+        source.discover()
+    assert not source.complete and seen == ["/llms.txt", "/docs/llms.txt"]
+
+
+@pytest.mark.parametrize("index_only", [True, False])
+def test_index_redirects_are_still_followed(monkeypatch, index_only):
     def handle(request):
         if request.url.path == "/llms.txt":
             return httpx.Response(307, headers={"location": "/docs/llms.txt"})
@@ -351,6 +371,7 @@ def test_index_redirects_are_still_followed(monkeypatch):
         )
 
     source, _ = _source_with(monkeypatch, handle)
+    source.index_only = index_only
     assert source.fetch("https://docs.example.com/llms.txt", 1000).startswith("- [A]")
 
 

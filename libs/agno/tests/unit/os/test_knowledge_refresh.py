@@ -612,6 +612,53 @@ async def test_status_and_preview_are_scoped_and_never_submit(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_local_refresh_source_preserves_config_and_hides_fetch_origin(db):
+    docs = DocsKnowledge(
+        name="Local",
+        url="http://host.docker.internal:8000/docs",
+        db=PostgresDb(db_url="postgresql+psycopg://localhost/offline"),
+    )
+    docs._apublished_page_count = AsyncMock(return_value=0)
+    docs.aget_valid_filters = AsyncMock(return_value=[])
+    docs.apreview_refresh = AsyncMock(
+        return_value=PageRefreshPreview(
+            published=0,
+            discovered=1,
+            new=1,
+            needs_inspection=0,
+            potentially_removed=0,
+            complete=True,
+            issue_count=0,
+            reindex=False,
+            force=False,
+            shrink_blocked=False,
+        )
+    )
+    async with client(AgentOS(db=db, knowledge=[docs], telemetry=False).get_app()) as api:
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["source"] == docs.public_url
+        status = await api.get("/knowledge/status")
+        preview = await api.post("/knowledge/refresh/preview")
+        assert status.json()[0]["source"] == preview.json()["source"] == ""
+        assert docs.url not in status.text + preview.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,code", [(ValueError, 409), (RuntimeError, 503), (TimeoutError, 503)])
+async def test_preview_errors_log_only_collection_and_type(db, monkeypatch, failure, code):
+    docs = collection()
+    docs.apreview_refresh = AsyncMock(side_effect=failure("private.example.org?token=secret"))
+    warnings = []
+    monkeypatch.setattr("agno.os.routers.knowledge.refresh.log_warning", warnings.append)
+    async with client(AgentOS(db=db, knowledge=[docs], telemetry=False).get_app()) as api:
+        response = await api.post("/knowledge/refresh/preview")
+        assert response.status_code == code
+        assert docs.id in warnings[0] and failure.__name__ in warnings[0]
+        assert "secret" not in response.text + str(warnings)
+        docs.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_status_without_managed_collections(db):
     app = AgentOS(db=db, telemetry=False).get_app()
     async with client(app) as api:

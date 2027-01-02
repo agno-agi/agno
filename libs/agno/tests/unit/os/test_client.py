@@ -1075,6 +1075,7 @@ async def test_knowledge_status_and_preview_client(sync):
             force=False,
             reindex=True,
             shrink_blocked=True,
+            future_field="ignored",
         )
 
     client._request = request

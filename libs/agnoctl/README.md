@@ -82,7 +82,9 @@ agno knowledge refresh --verify
 
 `agno knowledge status` lists readable collections, their public source, published
 page count, latest successful refresh, latest attempt, active runs and available
-actions. History covers AgentOS runs. Pages published directly by the SDK count
+actions. When a local development site has no separate `public_url`, status and
+preview hide the fetch URL and return an empty `source` in JSON.
+History covers AgentOS runs. Pages published directly by the SDK count
 toward the total even when there is no recorded run. Status reads the catalog
 and history without contacting the site. If either read fails, the CLI reports
 the available data and exits nonzero. An unavailable count is `null` in JSON.
@@ -106,8 +108,10 @@ probes. A real refresh may find additional pages or encounter redirects. The
 shrink check applies to the preview count. A real refresh checks again under
 the collection lock. Incomplete discovery leaves potential removals unknown
 (`null`). When published pages depend on a skipped website export or HTML
-navigation, the shrink decision is also unknown. A blocked or incomplete preview exits nonzero and includes its counts
-in JSON. Even with `--reindex`, a dry run never queues a job or generates embeddings.
+navigation, the shrink decision is also unknown. An empty documentation index
+blocks refresh even with `--force`. A blocked or incomplete preview exits nonzero
+and includes its counts in JSON. Even with `--reindex`, a dry run never queues
+a job or generates embeddings.
 
 With only Docker installed, use the API service name from your Compose file.
 

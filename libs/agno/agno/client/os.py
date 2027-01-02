@@ -329,6 +329,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
         as_form: bool = False,
         deadline: Optional[float] = None,
+        redirect: bool = True,
     ) -> Any:
         """Execute synchronous HTTP request.
 
@@ -361,7 +362,9 @@ class AgentOSClient:
         sync_client = get_default_sync_client()
 
         try:
-            response = request_sync(sync_client, method, url, self.timeout, deadline=deadline, **kwargs)
+            response = request_sync(
+                sync_client, method, url, self.timeout, deadline=deadline, redirect=redirect, **kwargs
+            )
             response.raise_for_status()
 
             # Return None for empty responses (204 No Content, etc.)
@@ -389,6 +392,7 @@ class AgentOSClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         as_form: bool = False,
+        redirect: bool = True,
     ) -> Any:
         """Execute asynchronous HTTP request.
 
@@ -423,7 +427,7 @@ class AgentOSClient:
         try:
             response = await async_client.request(method, url, timeout=self.timeout, follow_redirects=False, **kwargs)
             # Never replay a background submission, even for a same-origin 307.
-            if not (as_form and data and data.get("background") is True):
+            if redirect and not (as_form and data and data.get("background") is True):
                 response = await follow_redirects(async_client, response)
             response.raise_for_status()
 
@@ -3646,6 +3650,7 @@ class AgentOSClient:
         data = await self._arequest(
             "POST",
             "/knowledge/refresh/preview",
+            redirect=False,
             data=options.model_dump(exclude_none=True),
             params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
             headers=headers,
@@ -3731,6 +3736,7 @@ class AgentOSClient:
         data = self._request(
             "POST",
             "/knowledge/refresh/preview",
+            redirect=False,
             data=options.model_dump(exclude_none=True),
             params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
             headers=headers,

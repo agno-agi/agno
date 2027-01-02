@@ -329,7 +329,7 @@ async def _collection_refresh(os: Any, kb: Any) -> Optional[CollectionRefresh]:
         return None
     history = await _refresh_history(db, key, kb)
     return CollectionRefresh(
-        source=_public_source(kb),
+        source=kb.public_url,
         page_count=await kb._apublished_page_count(),
         actions=await _actions(os, key),
         **history.model_dump(),
@@ -418,9 +418,15 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
         key = kb.id
         try:
             preview = await kb.apreview_refresh(force=options.force, reindex=options.reindex)
-        except TimeoutError:
-            raise HTTPException(503, "Knowledge preview timed out or is busy. Try again later.") from None
-        except Exception:
+        except Exception as exc:
+            # Source URLs and database diagnostics may contain credentials.
+            log_warning(f"Knowledge preview failed for {key} ({type(exc).__name__})")
+            if isinstance(exc, TimeoutError):
+                raise HTTPException(503, "Knowledge preview timed out or is busy. Check index availability.") from None
+            if isinstance(exc, ValueError):
+                raise HTTPException(
+                    409, "Cannot preview this collection. Check its source and storage configuration."
+                ) from None
             raise HTTPException(503, "Could not inspect the knowledge catalog or discover its index.") from None
         return RefreshPreview(knowledge_id=key, name=kb.name or key, source=_public_source(kb), **preview.model_dump())
 
@@ -446,7 +452,7 @@ def _attach_refresh(router: APIRouter, os: Any) -> None:
             kb = await _resolve(os, selected, options)
             # Resolving first preserves the usual ambiguity check for multi-collection deployments.
             if require_read and not await _allowed(os, kb.id, "read"):
-                raise HTTPException(403, "Verification requires read access to this collection. No refresh submitted.")
+                raise HTTPException(403, "Verification requires read access to this collection.")
             return kb
 
         async def prior_receipt() -> Optional[RefreshReceipt]:

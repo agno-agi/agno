@@ -227,6 +227,9 @@ class PageSource:
             raise ValueError("invalid_source_destination")
         return urlunsplit(parts._replace(netloc=self.origin))
 
+    def _is_index(self, target: str) -> bool:
+        return target.endswith("/llms.txt") or target.startswith(self.base + "/_llms/")
+
     def _request_url(self, url: str, parts: SplitResult) -> str:
         if self.local_origin is not None:
             # Only Docker's host alias needs the system resolver. Pin localhost
@@ -261,6 +264,8 @@ class PageSource:
             try:
                 for redirect in range(4):
                     self.budget.remaining()
+                    if self.index_only and (not self._is_index(current) or current.endswith("/llms-full.txt")):
+                        raise SyncFailed()
                     parts = urlsplit(current)
                     pinned = self._request_url(current, parts)
                     remaining = min(deadline - time.monotonic(), self.budget.remaining())
@@ -383,7 +388,7 @@ class PageSource:
                     if not target.startswith(self.base + "/"):
                         raise ValueError("invalid_source_destination")
                     relative = target[len(self.base) :]
-                    if relative.endswith("/llms.txt") or relative.startswith("/_llms/"):
+                    if self._is_index(target):
                         queue.append((target, depth + 1))
                         continue
                     # Fumadocs links can identify the rendered page through an

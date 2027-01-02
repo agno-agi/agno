@@ -135,7 +135,7 @@ def test_status_in_compose(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda name: name)
     monkeypatch.setattr(agnoctl.http, "_transport_override", httpx.MockTransport(handle))
     assert json.loads(runner.invoke(app, ["knowledge", "status", "--json"]).stdout)["collections"] == []
-    empty = dict(knowledge_id="x", name="Docs", page_count=0, source="https://docs.example.org", active=[], actions=[])
+    empty = dict(knowledge_id="x", name="Docs", page_count=0, source="", active=[], actions=[])
     success = dict(run_id="previous", updated_at=20, created_at=10, status="COMPLETED")
     attempt = dict(
         run_id="partial",
@@ -165,6 +165,7 @@ def test_status_in_compose(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     for detail in (
         "Docs (x)",
+        "Local development source",
         "0 pages",
         "Site (y)",
         "4,120 pages",
@@ -234,8 +235,17 @@ def test_dry_run_never_submits_or_polls(monkeypatch, case):
         assert "Needs inspection" in human.stdout and "unchanged" not in human.stdout.lower()
 
 
-@pytest.mark.parametrize("count", [None, 0, 5])
-def test_verify_resolved_collection(monkeypatch, count):
+def test_invalid_dry_run_flags_skip_discovery(monkeypatch):
+    monkeypatch.setattr(knowledge, "operation_target", lambda *a, **kw: pytest.fail("Contacted AgentOS"))
+    result = runner.invoke(app, ["knowledge", "refresh", "--dry-run", "--verify", "--json"])
+    assert result.exit_code == 1 and "--verify" in json.loads(result.stdout)["error"]
+
+
+@pytest.mark.parametrize("counts", [[None, None], [None, 5], [0], [5]])
+def test_verify_resolved_collection(monkeypatch, counts):
+    monkeypatch.setattr(knowledge, "POLL_SECONDS", 0)
+    calls = []
+    remaining = iter(counts)
     monkeypatch.setenv("AGENTOS_URL", "http://localhost:8000")
     fake = FakeAgentOS()
     receipt = dict(run_id="abc", knowledge_id="docs", status="PENDING")
@@ -243,6 +253,7 @@ def test_verify_resolved_collection(monkeypatch, count):
     def handle(req):
         if req.url.path in ("/health", "/info"):
             return fake.handler(req)
+        calls.append(req.method)
         if req.method == "POST":
             assert req.url.path == "/knowledge/refresh" and req.url.params["require_read"] == "true"
             return httpx.Response(202, json=receipt)
@@ -251,11 +262,13 @@ def test_verify_resolved_collection(monkeypatch, count):
                 200, json=dict(receipt, status="COMPLETED", report=dict(status="unchanged", failed=0, uncertain=0))
             )
         assert req.url.path == "/knowledge/status" and req.url.params["knowledge_id"] == "docs"
+        count = next(remaining)
         return httpx.Response(
             200, json=[dict(knowledge_id="docs", page_count=count, error="Unavailable" if count is None else None)]
         )
 
     monkeypatch.setattr(agnoctl.http, "_transport_override", httpx.MockTransport(handle))
     result = runner.invoke(app, ["knowledge", "refresh", "--verify", "--json"])
-    assert result.exit_code == int(not count)
-    assert json.loads(result.stdout)["page_count"] == count
+    assert calls == ["POST", "GET"] + ["GET"] * len(counts)
+    assert result.exit_code == int(not counts[-1])
+    assert json.loads(result.stdout)["page_count"] == counts[-1]
