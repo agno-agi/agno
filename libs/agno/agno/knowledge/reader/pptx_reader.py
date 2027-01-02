@@ -33,9 +33,10 @@ def _shape_texts(shapes: Any) -> List[str]:
             continue
         if isinstance(shape, GraphicFrame) and shape.has_table:
             for row in shape.table.rows:
-                row_text = "\t".join("" if cell.is_spanned else cell.text.strip() for cell in row.cells).strip()
-                if row_text:
-                    texts.append(row_text)
+                cells = ["" if cell.is_spanned else " ".join(cell.text.split()) for cell in row.cells]
+                # Keep leading empty cells so values stay under their column headers
+                if any(cells):
+                    texts.append("\t".join(cells).rstrip())
             continue
         text = getattr(shape, "text", "")
         if text and text.strip():
