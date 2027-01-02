@@ -133,11 +133,15 @@ delegates eval work to it. To give the same tools to another agent, use
   For tool routing, use `expected_tool_calls` alone. Adding `criteria` runs a model judge.
 - “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
   `compare_with` when running. Both runs must use the same suite revision.
+- “Show recent evaluations for the support team.” Filter runs with
+  `get_evals(team_id="support")` or use `agent_id` for an individual agent.
 
 Give maintainers `evals:read`, `evals:write` and run permission for each target.
 Use synthetic cases and test-safe targets. Test sessions are fresh, but real
 tools can still write to external services and model calls can incur charges.
-Each chat execution runs at most 20 cases by default.
+Each chat execution runs at most 20 cases by default. Use a sign-in that
+allows fresh sessions. AgentOS keeps the caller’s tenant settings for each
+case and refuses a run if the verified request and run identities disagree.
 
 Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
 models drive real manager chat requests and database operations. With private

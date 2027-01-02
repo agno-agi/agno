@@ -1,11 +1,14 @@
 """Save, run and compare reusable AgentOS eval suites in conversation."""
 
-import asyncio
+import atexit
 import json
+from contextlib import ExitStack
 from dataclasses import dataclass
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 from weakref import ref
 
+from anyio.from_thread import BlockingPortal, start_blocking_portal
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 
@@ -21,6 +24,24 @@ from agno.utils.log import log_error
 
 if TYPE_CHECKING:
     from agno.os import AgentOS
+
+
+_portal: Optional[BlockingPortal] = None
+_portal_lock = Lock()
+
+
+def _sync_portal() -> BlockingPortal:
+    """Keep cached async target clients on one loop across sync runs and toolkit copies.
+
+    AnyIO copies the caller's context into each call, including its authorization.
+    """
+    global _portal
+    with _portal_lock:
+        if _portal is None:
+            stack = ExitStack()
+            _portal = stack.enter_context(start_blocking_portal())
+            atexit.register(stack.close)
+        return _portal
 
 
 @dataclass
@@ -48,7 +69,11 @@ def _apply_claims(request: Request) -> None:
     live = _request_overrides.get()
     if live is not None:
         overrides = live()
-        if overrides and overrides["user_id"] == request.state.user_id:
+        if overrides:
+            if overrides["user_id"] != request.state.user_id:
+                raise PermissionError("The evaluation caller does not match the verified request identity.")
+            if overrides["values"].get("session_id") is not None:
+                raise PermissionError("Saved suites require fresh sessions.")
             for key, value in overrides["values"].items():
                 setattr(request.state, key, value)
             return
@@ -134,7 +159,7 @@ async def _answer(action: Awaitable[Dict[str, Any]]) -> str:
     except ValueError as exc:
         message = str(exc)
     except Exception as exc:
-        log_error(f"Eval operation failed: {type(exc).__name__}")
+        log_error(f"Eval operation failed: {type(exc).__name__}. Set AGNO_LOG_TRACEBACKS=true for details.")
         message = "Evaluation failed. Check the AgentOS logs."
     return json.dumps({"ok": False, "error": message})
 
@@ -196,9 +221,12 @@ class EvalTools(Toolkit):
         limit: int = 10,
         page: int = 1,
         _agno_run_context: Optional[RunContext] = None,
+        team_id: Optional[str] = None,
     ) -> str:
-        """Call without filters to list saved suites. suite_id returns a suite and recent runs. agent_id alone lists runs only. Pass run_id for answers and compare_with for a baseline run ID. Pages start at 1, limit 1 to 50."""
-        return asyncio.run(self.aget_evals(suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context))
+        """Call without filters to list saved suites. suite_id returns a suite and recent runs. Use agent_id or team_id to filter runs by target. Pass run_id for answers and compare_with for a baseline run ID. Pages start at 1, limit 1 to 50."""
+        return _sync_portal().call(
+            self.aget_evals, suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context, team_id
+        )
 
     @requires_permission()
     async def aget_evals(
@@ -210,8 +238,11 @@ class EvalTools(Toolkit):
         limit: int = 10,
         page: int = 1,
         _agno_run_context: Optional[RunContext] = None,
+        team_id: Optional[str] = None,
     ) -> str:
-        return await _answer(self._get(suite_id, run_id, compare_with, agent_id, limit, page, _agno_run_context))
+        return await _answer(
+            self._get(suite_id, run_id, compare_with, agent_id, team_id, limit, page, _agno_run_context)
+        )
 
     async def _get(
         self,
@@ -219,14 +250,19 @@ class EvalTools(Toolkit):
         run_id: Optional[str],
         compare_with: Optional[str],
         agent_id: Optional[str],
+        team_id: Optional[str],
         limit: int,
         page: int,
         ctx: Optional[RunContext],
     ) -> Dict[str, Any]:
-        access = await self._access(ctx, "GET", "/eval-runs" if run_id or agent_id else "/saved-eval-suites", "read")
+        access = await self._access(
+            ctx, "GET", "/eval-runs" if run_id or agent_id or team_id else "/saved-eval-suites", "read"
+        )
         db = access.db
+        if agent_id and team_id:
+            raise ValueError("Choose one agent_id or team_id.")
         if run_id:
-            if suite_id or agent_id:
+            if suite_id or agent_id or team_id:
                 raise ValueError("Use run_id alone or with compare_with.")
             row = await access.run(run_id)
             result = _summary(row)
@@ -258,7 +294,7 @@ class EvalTools(Toolkit):
             return result
         if compare_with or not 1 <= limit <= 50 or page < 1:
             raise ValueError("compare_with requires run_id. Use limit 1–50 and page >= 1.")
-        if not suite_id and not agent_id:
+        if not suite_id and not agent_id and not team_id:
             suites, total = await access.call(db.get_eval_suites, limit=limit, page=page)
             return {"suites": suites, "total": total}
         result = {}
@@ -269,6 +305,7 @@ class EvalTools(Toolkit):
             db.get_eval_runs,
             suite_id=suite_id,
             agent_id=agent_id,
+            team_id=team_id,
             eval_type=[EvalType.SUITE],
             limit=limit,
             page=page,
@@ -286,7 +323,7 @@ class EvalTools(Toolkit):
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
         """Create a saved suite or replace all cases using suite_id and expected_revision. Every case including controls needs name, input and either nonempty expected_tool_calls or criteria. Use expected_tool_calls alone for tool checks. Adding criteria invokes a model judge. Each case sends exactly one user turn. Split follow-ups into separate cases with the same conversation label. Omit the label for independent cases."""
-        return asyncio.run(self.asave_eval_suite(name, cases, suite_id, expected_revision, _agno_run_context))
+        return _sync_portal().call(self.asave_eval_suite, name, cases, suite_id, expected_revision, _agno_run_context)
 
     @requires_permission()
     async def asave_eval_suite(
@@ -337,8 +374,8 @@ class EvalTools(Toolkit):
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
         """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Returns expected and actual tools per case. The target's tools really execute."""
-        return asyncio.run(
-            self.arun_eval_suite(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
+        return _sync_portal().call(
+            self.arun_eval_suite, suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context
         )
 
     @requires_permission()

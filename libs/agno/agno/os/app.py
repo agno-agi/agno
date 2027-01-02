@@ -2953,8 +2953,9 @@ class AgentOS:
         if self.base_app is not None:
             self._base_app_prepared = True
 
-        if self._manager is not None:
-            self._schedule_app = fastapi_app
+        # Standalone EvalTools also use this app. Keep middleware installed by
+        # the application after get_app(), including its user isolation policy.
+        self._schedule_app = fastapi_app
         return fastapi_app
 
     async def _should_provision_credentials(self) -> bool:

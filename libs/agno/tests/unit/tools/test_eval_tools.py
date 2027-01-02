@@ -100,6 +100,7 @@ def test_tool_surface_and_parity(server):
         other.process_entrypoint()
         assert fn.parameters == other.parameters
         assert "_agno_run_context" not in str(fn.parameters)
+    assert "team_id" in tools.functions["get_evals"].parameters["properties"]
 
 
 def test_opt_in_only(tmp_path):
@@ -372,12 +373,110 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
             assert response.status_code == (202 if background else 200), response.text[:250]
             return replies.get(timeout=8)
 
-        assert "Access denied" in run(bound="chat")
+        assert "fresh sessions" in run(bound="chat")
         assert not seen
         result = json.loads(run())
         assert result.get("ok"), result
         assert seen[0].dependencies == {"org": "one"}
         assert seen[0].session_state == {"tenant": "A"}
+
+
+@pytest.mark.parametrize("user", [None, "other"])
+def test_eval_refuses_to_drop_verified_tenant_overrides(tmp_path, user):
+    from agno.os.authz.run_context import _job_overrides
+
+    db = SqliteDb(db_file=str(tmp_path / "tenant.db"))
+    server = AgentOS(db=db, goals=False, telemetry=False, authorization=False)
+    ctx = RunContext(run_id="r", session_id="chat", user_id="alice")
+    tools = EvalTools(server)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    values = {"dependencies": {"org": "one"}, "session_state": {"tenant": "A"}}
+    with _job_overrides({"_agno_request_overrides": {"user_id": user, "values": values}}):
+        with pytest.raises(PermissionError, match="identity"):
+            tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx)
+
+
+def test_standalone_tools_use_the_app_with_manual_isolation(tmp_path, monkeypatch):
+    from agno.os.middleware.jwt import JWTMiddleware
+
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "standalone.db")), manager=False, telemetry=False)
+    tools = EvalTools(server)
+    app = server.get_app()
+    app.add_middleware(
+        JWTMiddleware,
+        verification_keys=["local-fixture-key-of-at-least-32-bytes"],
+        algorithm="HS256",
+        authorization=False,
+        user_isolation=True,
+    )
+    monkeypatch.setattr(server, "get_app", lambda: pytest.fail("Rebuilt the served app"))
+    alice = RunContext(run_id="a", session_id="a", user_id="alice")
+    bob = RunContext(run_id="b", session_id="b", user_id="bob")
+    with TestClient(app):
+        sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=alice))["suite_id"]
+        assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=alice))["ok"]
+        assert not json.loads(tools.get_evals(suite_id=sid, _agno_run_context=bob))["ok"]
+        assert json.loads(tools.get_evals(_agno_run_context=bob))["total"] == 0
+
+
+def test_sync_runs_reuse_target_http_client_loop(server, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    loops = []
+
+    async def respond(request):
+        loops.append(asyncio.get_running_loop())
+        return httpx.Response(200, text="ok")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+    async def stream(self, **kwargs):
+        await client.get("https://local.test/")
+        yield self.invoke(**kwargs)
+
+    monkeypatch.setattr(LocalModel, "ainvoke_stream", stream)
+    ctx = actor()
+    tools = EvalTools(server)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    try:
+        first = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        second = json.loads(
+            EvalTools(server).run_eval_suite(sid, 1, "docs", compare_with=first["run_id"], _agno_run_context=ctx)
+        )
+        assert first["summary"]["passed"] == second["summary"]["passed"] == 1
+        assert len(loops) >= 2 and len(set(loops)) == 1
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_team_run_filter(server, monkeypatch):
+    from agno.models.response import ToolExecution
+    from agno.run.base import RunStatus
+    from agno.run.team import TeamRunOutput
+    from agno.team import Team
+
+    async def run(self, *args, **kwargs):
+        yield TeamRunOutput(
+            content="Guide",
+            status=RunStatus.completed,
+            tools=[ToolExecution(tool_call_id="call", tool_name="lookup", tool_args={})],
+        )
+
+    monkeypatch.setattr(Team, "arun", run)
+    server.teams.append(Team(id="helpers", members=server.agents, model=server.agents[0].model))
+    server.resync(server._manager_app)
+    tools = EvalTools(server)
+    ctx = actor(grants=[*GRANTS, "teams:helpers:run"])
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    result = json.loads(tools.run_eval_suite(sid, 1, team_id="helpers", _agno_run_context=ctx))
+    assert result["ok"] and result["summary"]["passed"] == 1, result
+    runs = json.loads(tools.get_evals(team_id="helpers", _agno_run_context=ctx))
+    assert runs["total"] == 1 and runs["runs"][0]["run_id"] == result["run_id"]
+    assert json.loads(tools.get_evals(team_id="other", _agno_run_context=ctx))["total"] == 0
+    assert json.loads(tools.get_evals(team_id="helpers", _agno_run_context=actor("bob")))["total"] == 0
+    assert not json.loads(tools.get_evals(team_id="helpers", agent_id="docs", _agno_run_context=ctx))["ok"]
 
 
 def test_chat_demo_reuses_event_loop_and_handles_run_errors(tmp_path, monkeypatch):
