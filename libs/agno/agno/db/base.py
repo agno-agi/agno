@@ -387,6 +387,11 @@ class BaseDb(ABC):
         else:
             self.metrics_refreshes_table_name = "agno_metrics_refreshes"
         self.eval_table_name = eval_table or "agno_eval_runs"
+        self.eval_suites_table_name = (
+            bound_index_name(type(self).__name__, self.eval_table_name, "_suites")
+            if self.eval_table_name != "agno_eval_runs"
+            else "agno_eval_suites"
+        )
         self.knowledge_table_name = knowledge_table or "agno_knowledge"
         self.trace_table_name = traces_table or "agno_traces"
         self.span_table_name = spans_table or "agno_spans"
@@ -1067,6 +1072,31 @@ class BaseDb(ABC):
         Returns:
             Optional[KnowledgeRow]: The upserted knowledge row, or None if the operation fails.
         """
+        raise NotImplementedError
+
+    # --- Saved eval suites ---
+    def create_eval_suite(self, definition: Dict[str, Any], user_id: Optional[str] = None) -> Dict[str, Any]:
+        """Save a new target-independent definition with a server-generated id."""
+        raise NotImplementedError
+
+    def get_eval_suite(self, suite_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Read the current definition visible to this user."""
+        raise NotImplementedError
+
+    def get_eval_suites(
+        self, *, user_id: Optional[str] = None, limit: int = 20, page: int = 1
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List suite summaries without loading case inputs."""
+        raise NotImplementedError
+
+    def update_eval_suite(
+        self, suite_id: str, definition: Dict[str, Any], *, expected_revision: int, user_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Replace the requested revision or raise EvalSuiteConflict."""
+        raise NotImplementedError
+
+    def delete_eval_suite(self, suite_id: str, *, expected_revision: int, user_id: Optional[str] = None) -> bool:
+        """Delete a saved definition without removing its historical runs."""
         raise NotImplementedError
 
     # --- Evals ---
@@ -3094,6 +3124,11 @@ class AsyncBaseDb(ABC):
         else:
             self.metrics_refreshes_table_name = "agno_metrics_refreshes"
         self.eval_table_name = eval_table or "agno_eval_runs"
+        self.eval_suites_table_name = (
+            bound_index_name(type(self).__name__, self.eval_table_name, "_suites")
+            if self.eval_table_name != "agno_eval_runs"
+            else "agno_eval_suites"
+        )
         self.knowledge_table_name = knowledge_table or "agno_knowledge"
         self.trace_table_name = traces_table or "agno_traces"
         self.span_table_name = spans_table or "agno_spans"
@@ -3639,6 +3674,31 @@ class AsyncBaseDb(ABC):
     @abstractmethod
     async def upsert_knowledge_content(self, knowledge_row: KnowledgeRow):
         """Upsert knowledge content in the database."""
+        raise NotImplementedError
+
+    # --- Saved eval suites ---
+    async def create_eval_suite(self, definition: Dict[str, Any], user_id: Optional[str] = None) -> Dict[str, Any]:
+        """Save a new target-independent definition with a server-generated id."""
+        raise NotImplementedError
+
+    async def get_eval_suite(self, suite_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Read the current definition visible to this user."""
+        raise NotImplementedError
+
+    async def get_eval_suites(
+        self, *, user_id: Optional[str] = None, limit: int = 20, page: int = 1
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List suite summaries without loading case inputs."""
+        raise NotImplementedError
+
+    async def update_eval_suite(
+        self, suite_id: str, definition: Dict[str, Any], *, expected_revision: int, user_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Replace the requested revision or raise EvalSuiteConflict."""
+        raise NotImplementedError
+
+    async def delete_eval_suite(self, suite_id: str, *, expected_revision: int, user_id: Optional[str] = None) -> bool:
+        """Delete a saved definition without removing its historical runs."""
         raise NotImplementedError
 
     # --- Evals ---

@@ -81,3 +81,29 @@ Use `scorers=[...]` for multiple checks. Shared checks run first, followed by
 case checks and then the single `scorer` when supplied. Use distinct names for
 checks on the same case. `select()` returns the original case definitions.
 Use `suite.run(tag="smoke")` for a sample that keeps the target and defaults.
+
+### Save a suite in the database
+
+Run `python cookbook/09_evals/suite/saved_suite.py` offline. A local model calls
+a read-only order tool. The example saves a check, runs it, edits the question
+and reads the exact original check from the completed run.
+
+- `POST /saved-eval-suites` saves a name and cases in PostgreSQL or SQLite.
+  Use synthetic or sanitized inputs. Give related turns the same `conversation`
+  label to run them in order in a fresh session. Optional `sources` document
+  the reference material for maintainers.
+- `GET /saved-eval-suites` lists summaries. Read the cases and current revision
+  with `GET /saved-eval-suites/{id}`.
+- `POST /saved-eval-suites/{id}/runs` accepts a revision and one `agent_id` or
+  `team_id`. The response is a normal eval run. It includes the definition
+  and revision in `eval_input`. Executing a suite requires `evals:read`,
+  `evals:write` and permission to run the target.
+- Replace the full definition with `PUT` or remove it with `DELETE` at
+  `/saved-eval-suites/{id}?expected_revision=1`. Stale edits and runs return
+  HTTP 409. Historical runs retain their own snapshots.
+
+Use a test deployment with safe tools and isolated data. A fresh session
+does not prevent the target from writing memories or calling external tools.
+AgentOSClient offers `create_saved_eval_suite`, `list_saved_eval_suites`,
+`get_saved_eval_suite`, `update_saved_eval_suite`, `delete_saved_eval_suite`
+and `run_saved_eval_suite`. Append `_sync` for the synchronous methods.

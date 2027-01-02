@@ -65,3 +65,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** Both cases listed. Repeated after the runner cleanup. Both answers improved and the link score increased by one in each case. No hosted model was called.
 
 ---
+
+### saved_suite.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/suite/saved_suite.py` offline with a temporary SQLite database and a local model.
+
+**Result:** The agent called the order lookup tool and passed. Replacing the definition created revision 2. The saved run retained revision 1 and the original question.
+
+---

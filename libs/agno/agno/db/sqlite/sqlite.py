@@ -443,6 +443,7 @@ class SqliteDb(BaseDb):
             (self.aggregate_metrics_table_name, "aggregate_metrics"),
             (self.metrics_refreshes_table_name, "metrics_refreshes"),
             (self.eval_table_name, "evals"),
+            (self.eval_suites_table_name, "eval_suites"),
             (self.knowledge_table_name, "knowledge"),
             (self.versions_table_name, "versions"),
             (self.components_table_name, "components"),
@@ -779,6 +780,13 @@ class SqliteDb(BaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.metrics_refreshes_table
+
+        elif table_type == "eval_suites":
+            return self._get_or_create_table(
+                table_name=self.eval_suites_table_name,
+                table_type="eval_suites",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         elif table_type == "evals":
             self.eval_table = self._get_or_create_table(
@@ -4484,6 +4492,56 @@ class SqliteDb(BaseDb):
         except Exception as e:
             log_error(f"Error upserting knowledge content: {str(e)}")
             raise e
+
+    # -- Saved eval suites --
+    def create_eval_suite(self, definition: Dict[str, Any], user_id: Optional[str] = None) -> Dict[str, Any]:
+        from agno.db.sql.eval_suites import insert_suite
+
+        table = self._get_table_on_first_use("eval_suites", self.eval_suites_table_name)
+        if table is None:
+            raise ValueError("Evaluation suites table unavailable")
+        with self.Session() as sess, sess.begin():
+            return insert_suite(sess, table, definition, user_id)
+
+    def get_eval_suite(self, suite_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.eval_suites import read_suite
+
+        table = self._get_table("eval_suites")
+        if table is None:
+            return None
+        with self.Session() as sess:
+            return read_suite(sess, table, suite_id, user_id)
+
+    def get_eval_suites(
+        self, *, user_id: Optional[str] = None, limit: int = 20, page: int = 1
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.eval_suites import list_suites
+
+        table = self._get_table("eval_suites")
+        if table is None:
+            return [], 0
+        with self.Session() as sess:
+            return list_suites(sess, table, user_id, limit, page)
+
+    def update_eval_suite(
+        self, suite_id: str, definition: Dict[str, Any], *, expected_revision: int, user_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.eval_suites import change_suite
+
+        table = self._get_table("eval_suites")
+        if table is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return change_suite(sess, table, suite_id, expected_revision, user_id, definition)
+
+    def delete_eval_suite(self, suite_id: str, *, expected_revision: int, user_id: Optional[str] = None) -> bool:
+        from agno.db.sql.eval_suites import change_suite
+
+        table = self._get_table("eval_suites")
+        if table is None:
+            return False
+        with self.Session() as sess, sess.begin():
+            return change_suite(sess, table, suite_id, expected_revision, user_id) is not None
 
     # -- Eval methods --
 
