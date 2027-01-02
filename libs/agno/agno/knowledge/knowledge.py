@@ -1919,7 +1919,11 @@ class Knowledge(RemoteKnowledge):
         return await self._aupdate_content(content, user_id=user_id)
 
     def remove_content_by_id(
-        self, content_id: str, user_id: Optional[str] = None, _seen: Optional[Set[str]] = None
+        self,
+        content_id: str,
+        user_id: Optional[str] = None,
+        _seen: Optional[Set[str]] = None,
+        _parent: Optional[Content] = None,
     ) -> bool:
         """Remove one content row and its vectors; cascades through a site row's pages.
 
@@ -1937,11 +1941,15 @@ class Knowledge(RemoteKnowledge):
 
         self.vector_db = cast(VectorDb, self.vector_db)
         # Ownership lives on the contents row, so a vector-only knowledge base has nothing to check
-        content = self.get_content_by_id(content_id, user_id=user_id) if self.contents_db is not None else None
-        if self.contents_db is not None and content is None:
-            # An unscoped caller can clean up orphan vectors, but a hidden row isn't an orphan.
-            if user_id is not None or self._catalog_row(content_id, user_id) is not None:
-                return False
+        row = self._catalog_row(content_id, user_id) if self.contents_db is not None else None
+        # A stale child reference is already detached. Only its current parent may cascade a delete.
+        if _parent is not None and not self._owns_upload(row, _parent, _parent.id):
+            return True
+        if row is not None and self._other_collection(row):
+            return False
+        if self.contents_db is not None and row is None and user_id is not None:
+            return False
+        content = self._content_row_to_content(row) if row is not None else None
         if content is not None and self._content_is_shared(content, user_id):
             return False
         if content is not None and _is_managed_page(content.file_type, content.metadata):
@@ -1957,7 +1965,7 @@ class Knowledge(RemoteKnowledge):
         if isinstance(children, list):
             for child_id in children:
                 if isinstance(child_id, str) and child_id not in seen:
-                    if not self.remove_content_by_id(child_id, user_id=user_id, _seen=seen):
+                    if not self.remove_content_by_id(child_id, user_id=user_id, _seen=seen, _parent=content):
                         surviving_children.append(child_id)
         if surviving_children and content is not None:
             # Some pages could not be removed: the parent stays as the retry anchor,
@@ -2031,16 +2039,24 @@ class Knowledge(RemoteKnowledge):
         await self._aupdate_content(update)
 
     async def aremove_content_by_id(
-        self, content_id: str, user_id: Optional[str] = None, _seen: Optional[Set[str]] = None
+        self,
+        content_id: str,
+        user_id: Optional[str] = None,
+        _seen: Optional[Set[str]] = None,
+        _parent: Optional[Content] = None,
     ) -> bool:
         """Async version of :meth:`remove_content_by_id` (see there for the return contract)."""
         if self.page_store is not None:
             raise ValueError("Managed pages must be changed through sync_pages")
-        content = await self.aget_content_by_id(content_id, user_id=user_id) if self.contents_db is not None else None
-        if self.contents_db is not None and content is None:
-            # An unscoped caller can clean up orphan vectors, but a hidden row isn't an orphan.
-            if user_id is not None or await self._acatalog_row(content_id, user_id) is not None:
-                return False
+        row = await self._acatalog_row(content_id, user_id) if self.contents_db is not None else None
+        # See the matching ownership check in remove_content_by_id.
+        if _parent is not None and not self._owns_upload(row, _parent, _parent.id):
+            return True
+        if row is not None and self._other_collection(row):
+            return False
+        if self.contents_db is not None and row is None and user_id is not None:
+            return False
+        content = self._content_row_to_content(row) if row is not None else None
         if content is not None and self._content_is_shared(content, user_id):
             return False
         if content is not None and _is_managed_page(content.file_type, content.metadata):
@@ -2054,7 +2070,7 @@ class Knowledge(RemoteKnowledge):
         if isinstance(children, list):
             for child_id in children:
                 if isinstance(child_id, str) and child_id not in seen:
-                    if not await self.aremove_content_by_id(child_id, user_id=user_id, _seen=seen):
+                    if not await self.aremove_content_by_id(child_id, user_id=user_id, _seen=seen, _parent=content):
                         surviving_children.append(child_id)
         if surviving_children and content is not None:
             # See the matching branch in ``remove_content_by_id``.
@@ -4051,24 +4067,20 @@ class Knowledge(RemoteKnowledge):
         current_ids = set(child_ids)
         if content.id:
             current_ids.add(content.id)  # never prune the site row itself
-        if not discovery_incomplete:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    try:
-                        if self.contents_db is not None:
-                            stale = await self._acatalog_row(stale_id, content.user_id)
-                            if not self._owns_upload(stale, content, content.id):
-                                continue
-                        removed = await self.aremove_content_by_id(stale_id, user_id=content.user_id)
-                    except Exception as e:
-                        log_debug(f"Could not remove stale page row {stale_id}: {e}")
-                        removed = False
-                    if not removed:
-                        child_ids.append(stale_id)
-        else:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    child_ids.append(stale_id)
+        for stale_id in previous_children:
+            if stale_id in current_ids:
+                continue
+            try:
+                if discovery_incomplete:
+                    stale = await self._acatalog_row(stale_id, content.user_id)
+                    keep = self._owns_upload(stale, content, content.id)
+                else:
+                    keep = not await self.aremove_content_by_id(stale_id, user_id=content.user_id, _parent=content)
+            except Exception as e:
+                log_debug(f"Could not reconcile stale page row {stale_id}: {e}")
+                keep = True
+            if keep:
+                child_ids.append(stale_id)
 
         self._finalize_site_row_content(
             content,
@@ -4254,24 +4266,20 @@ class Knowledge(RemoteKnowledge):
         current_ids = set(child_ids)
         if content.id:
             current_ids.add(content.id)  # never prune the site row itself
-        if not discovery_incomplete:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    try:
-                        if self.contents_db is not None:
-                            stale = self._catalog_row(stale_id, content.user_id)
-                            if not self._owns_upload(stale, content, content.id):
-                                continue
-                        removed = self.remove_content_by_id(stale_id, user_id=content.user_id)
-                    except Exception as e:
-                        log_debug(f"Could not remove stale page row {stale_id}: {e}")
-                        removed = False
-                    if not removed:
-                        child_ids.append(stale_id)
-        else:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    child_ids.append(stale_id)
+        for stale_id in previous_children:
+            if stale_id in current_ids:
+                continue
+            try:
+                if discovery_incomplete:
+                    stale = self._catalog_row(stale_id, content.user_id)
+                    keep = self._owns_upload(stale, content, content.id)
+                else:
+                    keep = not self.remove_content_by_id(stale_id, user_id=content.user_id, _parent=content)
+            except Exception as e:
+                log_debug(f"Could not reconcile stale page row {stale_id}: {e}")
+                keep = True
+            if keep:
+                child_ids.append(stale_id)
 
         self._finalize_site_row_content(
             content,

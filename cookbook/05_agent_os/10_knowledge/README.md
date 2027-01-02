@@ -129,8 +129,15 @@ unnamed. Set `isolate_vector_search=True` on each collection sharing a vector
 store to limit search to its own documents. Uploading the same file or URL
 to two collections gives each copy its own content ID. This includes the
 pages returned by a multi-page URL reader. Re-uploading preserves existing
-IDs for rows still owned by that collection and user. If an earlier upload
-replaced another collection’s row, re-ingest the URL in the affected collection.
+IDs for rows still owned by that collection and user.
+
+If an earlier upload overwrote another collection’s row, the catalog may
+list the URL in one collection while search returns it in the other.
+Re-uploading alone can leave those vectors in the wrong collection.
+First re-ingest the missing copy. If search is still wrong, confirm you
+can reload the source, then delete and re-upload just the affected URL
+or site in the collection that kept the old row. This rebuilds its vectors
+and gives that copy a new ID. Verify search in both collections.
 
 If you add a catalog to a vector-only collection or replace its catalog,
 restore the matching catalog rows or re-ingest into a fresh vector table.

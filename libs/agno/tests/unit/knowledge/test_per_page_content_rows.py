@@ -1297,3 +1297,37 @@ async def test_upgrade_reuses_only_pages_still_owned_by_the_site(vector_db, tmp_
     assert first in {key for key, _ in deleted}
     assert {r.id for r in _rows(kb)} == {other_site, second, stale}
     assert {other_site, second, stale}.isdisjoint(key for key, _ in deleted)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("same_collection", [False, True])
+@pytest.mark.parametrize("incomplete_refresh", [False, True])
+async def test_delete_ignores_pages_now_owned_by_another_site(
+    vector_db, tmp_path, use_async, same_collection, incomplete_refresh
+):
+    kb = _kb(tmp_path, vector_db)
+    other = kb if same_collection else Knowledge(name="Manual", db=kb.db, vector_db=vector_db)
+    reader = FakePagesReader({PAGE_ONE: "one", PAGE_TWO: "two"})
+    kb.insert(url=SITE_URL, reader=reader)
+    site = _site_row(_rows(kb))
+    owned = set(_child_rows(_rows(kb)))
+    other.insert(name="sitemap.xml", url=SITE_URL, reader=reader)
+    other_ids = {row.id for row in _rows(kb)} - owned - {site.id}
+
+    # Legacy sites could still list pages that had since moved to a different parent.
+    kb._stamp_row_children(kb.get_content_by_id(site.id), list(_child_rows(_rows(kb))))
+    deleted = _record_deletes(vector_db)
+    if incomplete_refresh:
+        partial = IncompleteDiscoveryReader({PAGE_ONE: "one"})
+        if use_async:
+            await kb.ainsert(url=SITE_URL, reader=partial)
+        else:
+            kb.insert(url=SITE_URL, reader=partial)
+        assert set(get_agno_metadata(kb.get_content_by_id(site.id).metadata, "children")) == owned
+
+    if use_async:
+        assert await kb.aremove_content_by_id(site.id)
+    else:
+        assert kb.remove_content_by_id(site.id)
+    assert {row.id for row in _rows(kb)} == other_ids
+    assert {key for key, _ in deleted} == owned | {site.id}

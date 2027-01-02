@@ -63,6 +63,13 @@ class LocalVectors:
     def content_hash_exists(self, content_hash, user_id=None):
         return (user_id, content_hash) in self.rows
 
+    def delete_by_content_id(self, content_id, user_id=None):
+        for key, docs in list(self.rows.items()):
+            if key[0] == user_id and docs[0].content_id == content_id:
+                del self.rows[key]
+                return True
+        return False
+
     async def async_insert(self, content_hash, documents, filters=None, user_id=None):
         self.writes += 1
         for doc in documents:
@@ -212,25 +219,42 @@ def test_same_url_in_shared_catalog_preserves_legacy_owner_and_vectors(tmp_path,
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_refresh_reuses_the_selected_url_row(local, legacy):
+def test_upload_and_refresh_reuse_the_selected_site_and_pages(local, legacy, monkeypatch):
     from agno.db.schemas.knowledge import KnowledgeRow
     from agno.knowledge.content import Content
+    from agno.knowledge.reader.sitemap_reader import SitemapReader
 
-    client, kb, reader, vectors = local
-    source = Content(name="Guide", url=A, user_id="alice")
-    content_id = generate_id(kb._build_content_hash(source, scoped=not legacy))
-    kb.db.upsert_knowledge_content(
-        KnowledgeRow(
-            id=content_id,
-            name=source.name,
-            description="",
-            linked_to=kb.name,
-            user_id=source.user_id,
-            metadata={"_agno": {"source_url": A, "source_type": "url", "reader_id": "local"}},
+    client, kb, _, vectors = local
+    url = "https://example.invalid/sitemap.xml"
+    pages = {A: "first", B: "second"}
+
+    async def read(obj, name=None):
+        assert obj == url
+        return [Document(content=text, meta_data={"url": page, "source": "sitemap"}) for page, text in pages.items()]
+
+    reader = SitemapReader()
+    monkeypatch.setattr(reader, "async_read", read)
+    kb.readers["sitemap"] = reader
+    if legacy:
+        source = Content(name="Guide", url=url, user_id="alice")
+        old_id = generate_id(kb._build_content_hash(source, scoped=False))
+        kb.db.upsert_knowledge_content(
+            KnowledgeRow(id=old_id, name="Guide", description="", linked_to=kb.name, user_id="alice")
         )
-    )
-    response = client.post(f"/knowledge/content/{content_id}/refresh")
+
+    response = client.post("/knowledge/content", data={"name": "Guide", "url": url, "reader_id": "sitemap"})
     assert response.status_code == 202, response.text
-    assert reader.calls == [A] and vectors.writes == 1
-    assert [row.id for row in kb.get_content(user_id="alice")[0]] == [content_id]
-    assert next(iter(vectors.rows.values()))[0].content_id == content_id
+    site_id = response.json()["id"]
+    if legacy:
+        assert site_id == old_id
+    ids = {row.id for row in kb.get_content(user_id="alice")[0]}
+    assert len(ids) == 3 and site_id in ids
+
+    pages[A] = "updated"
+    for _ in range(2):
+        response = client.post(f"/knowledge/content/{site_id}/refresh")
+        assert response.status_code == 202, response.text
+        assert {row.id for row in kb.get_content(user_id="alice")[0]} == ids
+        assert {docs[0].content_id for docs in vectors.rows.values()} == ids - {site_id}
+        assert {docs[0].content for docs in vectors.rows.values()} == {"updated", "second"}
+    assert vectors.writes == 3
