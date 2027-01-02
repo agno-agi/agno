@@ -3494,6 +3494,29 @@ def test_agentos_reuses_custom_setup_but_revalidates_on_restart(docs_site, monke
     assert docs._page_engine.pool.checkedin() == 0
 
 
+@pytest.mark.parametrize("drop_table", [False, True])
+def test_agentos_rechecks_cached_catalog_on_restart(docs_site, drop_table):
+    from fastapi.testclient import TestClient
+
+    from agno.exceptions import SchemaMismatchError
+    from agno.os import AgentOS
+
+    docs, _ = docs_site
+    app = AgentOS(knowledge=[docs], telemetry=False).get_app()
+    with TestClient(app) as client:
+        assert client.get("/knowledge/content").status_code == 200
+
+    table = docs._page_catalog.fullname
+    with docs.db.db_engine.begin() as conn:
+        conn.execute(text(f"DROP TABLE {table}" if drop_table else f"ALTER TABLE {table} DROP COLUMN description"))
+    if drop_table:
+        with TestClient(app) as client:
+            assert client.get("/knowledge/content").status_code == 200
+    else:
+        with pytest.raises(SchemaMismatchError, match=docs.db.knowledge_table_name), TestClient(app):
+            pytest.fail("served an incompatible knowledge catalog")
+
+
 def test_docs_knowledge_agentos(docs_site):
     from fastapi.testclient import TestClient
 

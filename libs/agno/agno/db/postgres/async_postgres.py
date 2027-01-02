@@ -400,6 +400,8 @@ class AsyncPostgresDb(AsyncBaseDb):
     async def _create_all_tables(self):
         """Create all tables for the database."""
         tables_to_create = [
+            # Resolve concurrent creation of the version table before any other table needs a stamp.
+            (self.versions_table_name, "versions"),
             (self.session_table_name, "sessions"),
             (self.runs_table_name, "runs"),
             (self.memory_table_name, "memories"),
@@ -408,7 +410,6 @@ class AsyncPostgresDb(AsyncBaseDb):
             (self.metrics_refreshes_table_name, "metrics_refreshes"),
             (self.eval_table_name, "evals"),
             (self.knowledge_table_name, "knowledge"),
-            (self.versions_table_name, "versions"),
             (self.learnings_table_name, "learnings"),
             (self.schedules_table_name, "schedules"),
             (self.schedule_runs_table_name, "schedule_runs"),

@@ -276,17 +276,15 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
     # Database initialization creates the parent table, so detect a fresh install first.
     create_credentials = await agent_os._should_provision_credentials()
-    page_collections: List[Knowledge] = []
+    startup_knowledge = agent_os.knowledge_instances
     access_check = None
     try:
         if agent_os.auto_provision_dbs:
-            # Let page setup create the shared catalog under its PostgreSQL lock
-            # before general database provisioning can race it on another replica.
+            # Create the catalog under the page coordinator's lock before general provisioning.
             startup_at = getattr(app.state, "_agno_startup_at", monotonic())
-            for knowledge in agent_os.knowledge_instances:
+            for knowledge in startup_knowledge:
                 if not isinstance(knowledge, Knowledge) or knowledge.page_store is None:
                     continue
-                page_collections.append(knowledge)
                 # Honor setup in a custom lifespan, but revalidate on a later startup.
                 if getattr(knowledge, "_page_setup_at", 0) >= startup_at and getattr(knowledge, "_page_ready", False):
                     continue
@@ -314,8 +312,12 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     finally:
         if access_check is not None:
             access_check.cancel()
-        # Page storage has its own pool. Close the collections we started even after a resync.
-        for knowledge in page_collections:
+        # Custom lifespans and lazy reads can open pools independently of automatic setup.
+        # A resync replaces the discovery list, so include both versions.
+        collections = {id(k): k for k in (*startup_knowledge, *agent_os.knowledge_instances)}
+        for knowledge in collections.values():
+            if not isinstance(knowledge, Knowledge):
+                continue
             engine = getattr(knowledge, "_page_engine", None)
             if engine is not None:
                 try:
