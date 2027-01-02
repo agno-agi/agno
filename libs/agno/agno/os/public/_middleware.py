@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import zlib
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import PurePath
@@ -44,6 +45,22 @@ def _uuid(value: str) -> None:
             raise ValueError()
     except (ValueError, AttributeError) as exc:
         raise Rejected(400, "invalid_handle") from exc
+
+
+def _ip_identity(value: str, *, require_global: bool = False) -> str:
+    try:
+        address = ip_address(value)
+        if isinstance(address, IPv6Address):
+            if require_global and (address.scope_id is not None or address.is_site_local):
+                return "unknown"
+            address = address.ipv4_mapped or address
+        if require_global and (not address.is_global or address.is_multicast):
+            return "unknown"
+        if isinstance(address, IPv6Address):
+            return str(ip_network(f"{address}/64", strict=False))
+        return str(address)
+    except ValueError:
+        return "unknown"
 
 
 class PublicMiddleware:
@@ -94,13 +111,15 @@ class PublicMiddleware:
             if not isinstance(result, str) or len(result.encode()) > 256:
                 raise Rejected(503, "identity_unavailable")
             return result or "unknown"
-        try:
-            address = ip_address(request.client.host if request.client else "")
-            if isinstance(address, IPv6Address):
-                return str(address.ipv4_mapped or ip_network(str(address) + "/64", strict=False))
-            return str(address)
-        except ValueError:
-            return "unknown"
+        header = getattr(self.surface, "client_ip_header", None)
+        if header is not None:
+            # ASGI may preserve header casing. Count every occurrence before trusting a value.
+            key = header.lower().encode("ascii")
+            values = [value for name, value in request.headers.raw if name.lower() == key]
+            if len(values) != 1:
+                return "unknown"
+            return _ip_identity(values[0].decode("latin-1").strip(" \t"), require_global=True)
+        return _ip_identity(request.client.host if request.client else "")
 
     async def _body(self, receive: Any, maximum: int, seconds: float) -> bytes:
         body = bytearray()
@@ -389,9 +408,16 @@ class PublicMiddleware:
                 return
             from agno.os.middleware.jwt import _VERIFIED_API_JWT
 
+            # A verified deployment credential can reach only the native refresh routes.
+            # The handlers check the collection grant and the owner of the specific run.
+            refresh_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app and (
+                (method == "POST" and path == "/knowledge/refresh")
+                or (method == "GET" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}", path))
+                or (method == "POST" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}/cancel", path))
+            )
             if (
                 self.policy.authenticated_api
-                and getattr(request.state, "_agno_verified_api_jwt", None) is _VERIFIED_API_JWT
+                and (getattr(request.state, "_agno_verified_api_jwt", None) is _VERIFIED_API_JWT or refresh_account)
                 and not self.policy.is_mcp(path)
                 and path not in ("/", "/health", "/readyz")
             ):
@@ -433,7 +459,13 @@ class PublicMiddleware:
                 from agno.os.public._limits import WORKERS
 
                 await WORKERS.run(ready, seconds=3)
-                await JSONResponse({"status": "ok", "database": "ok", "request_limits": "ok"})(scope, receive, send)
+                readiness: dict[str, Any] = {"status": "ok", "database": "ok", "request_limits": "ok"}
+                if not self.policy.authenticated_api:
+                    # Public-only deployments keep /info closed. Advertise only the public transport.
+                    from agno.os.router import _mcp_info
+
+                    readiness["agentos_mcp"] = _mcp_info(self.agent_os, public_only=True).model_dump()
+                await JSONResponse(readiness)(scope, receive, send)
                 return
             if path in ("/agents", "/teams") and method == "GET":
                 await JSONResponse(

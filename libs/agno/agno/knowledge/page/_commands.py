@@ -32,7 +32,19 @@ Paths may omit the .md extension: `cat /concepts/agents` works.\
 class _CommandCorpus(Mapping[str, str]):
     def __init__(self, files: Mapping[str, str]):
         self.files = files
+        self.sources: dict[str, tuple[int, str]] = {}
+        self.summary_chars = 0
+        self.max_output = getattr(getattr(files, "filesystem", None), "max_output_chars", MAX_OUTPUT)
         self.status = {"errors": [], "partial": False, "truncated": False, "continuation": None, "stop_reason": None}
+
+    def mark(self, path: str, required: int) -> None:
+        """Minimum characters needed to see this page, excluding any search summary."""
+        if required > self.max_output or path in self.sources:
+            return
+        lookup = getattr(self.files, "_revision_for", None)
+        revision = lookup(path) if lookup else None
+        if revision:
+            self.sources[path] = (required, revision)
 
     def __getitem__(self, key):
         return self.files[key]
@@ -290,9 +302,10 @@ def _cmd_find(args: list[str], files: Mapping[str, str]) -> str:
     return "\n".join(matches) if matches else f"find: no files matching {pattern!r} under {_norm(root)}"
 
 
-def _read_files(paths: list[str], files: Mapping[str, str], render: Callable[[str, str], tuple[str, int]]) -> str:
+def _read_files(paths: list[str], files: _CommandCorpus, render: Callable[[str, str], tuple[str, int]]) -> str:
     """Apply `render` per file; its integer is the first rendered source line (one-based)."""
     parts = []
+    offset = 0
     single_page: tuple[str, int] | None = None
     for p in paths:
         try:
@@ -300,30 +313,35 @@ def _read_files(paths: list[str], files: Mapping[str, str], render: Callable[[st
         except CommandError as exc:
             _file_error(files, exc)
             parts.append(str(exc))
+            offset += len(parts[-1]) + 2
             continue
         rendered, first_source_line = render(resolved, files[resolved])
-        parts.append(f"==> {resolved} <==\n" + rendered)
+        header = f"==> {resolved} <==\n"
+        if rendered:
+            files.mark(resolved, offset + len(header) + 1)
+        parts.append(header + rendered)
+        offset += len(parts[-1]) + 2
         if len(paths) == 1:
             single_page = resolved, first_source_line
     output = "\n\n".join(parts)
     return _PageRead(output, *single_page) if single_page is not None else output
 
 
-def _cmd_cat(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_cat(args: list[str], files: _CommandCorpus) -> str:
     paths = _strip_flags(args, {"n", "s", "b"})
     if not paths:
         raise CommandError("usage: cat <file> ...")
     return _read_files(paths, files, lambda _p, content: (content, 1))
 
 
-def _cmd_head(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_head(args: list[str], files: _CommandCorpus) -> str:
     n, paths = _int_flag(args, "-n", default=10)
     if not paths:
         raise CommandError("usage: head [-n N] <file> ...")
     return _read_files(paths, files, lambda _p, content: ("\n".join(content.splitlines()[:n]), 1))
 
 
-def _cmd_tail(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_tail(args: list[str], files: _CommandCorpus) -> str:
     # `tail -n +N` (or -n+N) means "from line N to the end", as in GNU tail.
     from_start = any(
         (arg == "-n" and i + 1 < len(args) and args[i + 1].startswith("+")) or arg.startswith("-n+")
@@ -344,7 +362,7 @@ def _cmd_tail(args: list[str], files: Mapping[str, str]) -> str:
     return _read_files(paths, files, render)
 
 
-def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_wc(args: list[str], files: _CommandCorpus) -> str:
     flags = {a for a in args if a.startswith("-")}
     paths = [a for a in args if not a.startswith("-")]
     unknown = {f for f in flags if f not in ("-l", "-w", "-c", "-m")}
@@ -353,12 +371,14 @@ def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
     if not paths:
         raise CommandError("usage: wc [-l] <file> ...")
     lines = []
+    offset = 0
     for p in paths:
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
             _file_error(files, exc)
             lines.append(str(exc))
+            offset += len(lines[-1]) + 1
             continue
         content = files[resolved]
         counts = {"-l": len(content.splitlines()), "-w": len(content.split()), "-c": len(content)}
@@ -366,6 +386,8 @@ def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
             counts.values()
         )
         lines.append(" ".join(f"{c:>7}" for c in shown) + f" {resolved}")
+        files.mark(resolved, offset + len(lines[-1]))
+        offset += len(lines[-1]) + 1
     return "\n".join(lines)
 
 
@@ -402,7 +424,7 @@ def _rg_targets(roots: list[str], files: Mapping[str, str]) -> list[str]:
     return targets
 
 
-def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
+def _cmd_rg(args: list[str], files: _CommandCorpus) -> str:
     limits = getattr(files, "filesystem", None)
     max_output = getattr(limits, "max_output_chars", MAX_OUTPUT)
     max_pattern = getattr(limits, "max_pattern_chars", MAX_PATTERN_CHARS)
@@ -481,7 +503,7 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
     from agno.knowledge.page.filesystem import PageCorpus
 
     literal_pattern = "F" in flags or not regex.search(r"[.^$*+?{}\[\]\\|()]", positional[0])
-    page_corpus = files.files if isinstance(files, _CommandCorpus) else files
+    page_corpus = files.files
     if (
         isinstance(page_corpus, PageCorpus)
         and literal_pattern
@@ -533,14 +555,22 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
                     f"[stopped at {stop_reason}: {len(matches)} matching lines "
                     f"in {count} files so far; narrow the path]"
                 )
+            paths = [path for path, _, _ in matches]
             if "l" in flags:
-                entries = list(dict.fromkeys(path for path, _, _ in matches))
+                paths = entries = list(dict.fromkeys(paths))
             elif "c" in flags:
                 from collections import Counter
 
-                entries = [f"{path}:{count}" for path, count in Counter(path for path, _, _ in matches).items()]
+                counts = Counter(paths)
+                paths = list(counts)
+                entries = [f"{path}:{count}" for path, count in counts.items()]
             else:
                 entries = [f"{path}:{number}:{text}" for path, number, text in matches]
+            files.summary_chars = len(summary) + 1
+            offset = 0
+            for path, entry in zip(paths, entries):
+                files.mark(path, offset + len(path))
+                offset += len(entry) + 1
             return "\n".join([summary, *entries])
 
     targets = _rg_targets(roots, files)
@@ -595,6 +625,8 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
                         entries.append(f"{path}{sep}{j + 1}{sep}{lines[j]}")
             if before or after:
                 entries.append("--")
+        if entries and entries[0] != "--":
+            files.mark(path, out_chars + len(path))
         out.extend(entries)
         out_chars += sum(len(entry) + 1 for entry in entries)
         if truncated_by_time:
@@ -615,10 +647,11 @@ def _cmd_rg(args: list[str], files: Mapping[str, str]) -> str:
             f"[stopped at the output cap: {total_hits} matching lines in {matched_files} files so far; "
             "narrow the path or use rg -l]"
         )
+    files.summary_chars = len(summary) + 1
     return "\n".join([summary, *out])
 
 
-_COMMANDS: dict[str, Callable[[list[str], Mapping[str, str]], str]] = {
+_COMMANDS: dict[str, Callable[[list[str], _CommandCorpus], str]] = {
     "ls": _cmd_ls,
     "tree": _cmd_tree,
     "find": _cmd_find,
@@ -709,6 +742,7 @@ def _execute_command(command: str, files: _CommandCorpus) -> str:
     try:
         output = handler(argv[1:], files)
     except CommandError as exc:
+        files.sources.clear()
         # An empty index has no paths at all, so browsing one reports that instead of
         # a missing directory. Named paths and invalid usage keep their own error.
         replayed = _replay_on_root(command, exc, files) if empty else None
@@ -725,6 +759,7 @@ def _execute_command(command: str, files: _CommandCorpus) -> str:
         _error(files, exc.code)
         return str(exc)
     except (ValueError, RecursionError, OverflowError, MemoryError, TimeoutError) as exc:
+        files.sources.clear()
         _error(files, "command_failed")
         return f"{argv[0]}: could not run this command ({exc.__class__.__name__}: {exc})\n\n{USAGE}"
     if empty and not files.status["errors"]:
@@ -738,7 +773,8 @@ def run_command_result(command: str, files: Mapping[str, str]):
 
     files = _CommandCorpus(files)
     output = _execute_command(command, files)
-    max_output = getattr(getattr(files, "filesystem", None), "max_output_chars", MAX_OUTPUT)
+    max_output = files.max_output
+    visible = len(output)
     if len(output) > max_output:
         files.status["truncated"] = True
         # Cut on a line boundary and say where it stopped. Only a single resolved page read
@@ -746,6 +782,7 @@ def run_command_result(command: str, files: Mapping[str, str]):
         page_read = output if isinstance(output, _PageRead) else None
         body = output.rstrip("\n")
         kept = body[:max_output].rsplit("\n", 1)[0]
+        visible = len(kept)
         shown, total = kept.count("\n") + 1, body.count("\n") + 1
         advice = "narrow the path or use rg -l"
         if page_read is not None:
@@ -758,6 +795,11 @@ def run_command_result(command: str, files: Mapping[str, str]):
     result = PageCommandResult(
         text=str(output) if output else "(no output)", is_error=bool(files.status["errors"]), **files.status
     )
+    result._sources = {
+        path: (required + files.summary_chars, revision)
+        for path, (required, revision) in files.sources.items()
+        if required + files.summary_chars <= visible
+    }
     result._first_file_error = first_file_error  # type: ignore[assignment]
     return result
 

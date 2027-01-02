@@ -88,6 +88,7 @@ def test_search_documents(singlestore_db, sample_documents, mock_session):
             name="Doc1",
             meta_data=json.dumps({"cuisine": "Thai"}),
             content="Tom Kha Gai with coconut",
+            content_id="source_1",
             embedding=json.dumps([0.1] * 1536),
             usage=json.dumps({}),
         ),
@@ -103,6 +104,7 @@ def test_search_documents(singlestore_db, sample_documents, mock_session):
 
     results = singlestore_db.search("coconut dishes", limit=2)
     assert len(results) == 2
+    assert results[0].content_id == "source_1"
     assert any("coconut" in doc.content.lower() for doc in results)
 
 

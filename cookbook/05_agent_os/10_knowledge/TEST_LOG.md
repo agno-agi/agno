@@ -36,3 +36,16 @@ the upload. Search returned two results and matched the unique marker
 returned `404`.
 
 ---
+
+### refresh.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/10_knowledge/refresh.py` twice with the same
+deployment ID against a disposable AgentOS, PostgreSQL queue, one local Markdown
+page and deterministic embeddings.
+
+**Result:** Both clients received the same run ID and unchanged report. The test used
+no paid services.
+
+---

@@ -581,6 +581,7 @@ class AgentOS:
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
         *,
         goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
+        api_docs: Optional[bool] = None,
         docs_enabled: Optional[bool] = None,
         evals: Optional[List[EvalSuite]] = None,
     ):
@@ -608,10 +609,12 @@ class AgentOS:
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
             settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
-            docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
-                Overrides ``settings.docs_enabled``, which defaults to ``DOCS_ENABLED`` or ``True`` if unset.
+            api_docs: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
+                Overrides ``settings.api_docs_enabled``, which defaults to ``API_DOCS_ENABLED``, then ``DOCS_ENABLED``,
+                then ``True``.
                 Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app`` and puts
                 those paths behind authentication.
+            docs_enabled: Deprecated alias for ``api_docs``. An explicit ``api_docs`` takes precedence.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -725,7 +728,7 @@ class AgentOS:
         self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
-        self._docs_enabled = docs_enabled
+        self._api_docs = api_docs if api_docs is not None else docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
@@ -1019,6 +1022,7 @@ class AgentOS:
 
         self._manager: Optional["_Manager"] = None
         self._manager_app: Optional[Any] = None
+        self._knowledge_workflow: Optional[Workflow] = None
         self._schedule_app: Optional[FastAPI] = None
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
@@ -1305,7 +1309,7 @@ class AgentOS:
                 role_store=self._authz_role_store,
                 auth_enabled=self._auth_configured(),
             ),
-            get_knowledge_router(knowledge_instances=self.knowledge_instances),
+            get_knowledge_router(knowledge_instances=self.knowledge_instances, settings=self.settings, agent_os=self),
             get_traces_router(dbs=self.dbs),
             get_database_router(self, settings=self.settings),
             get_filesystem_router(self, settings=self.settings),
@@ -1601,9 +1605,9 @@ class AgentOS:
             title=self.name or "Agno AgentOS",
             version=self.version or "1.0.0",
             description=self.description or "Your multi-agent operating system.",
-            docs_url="/docs" if self.settings.docs_enabled else None,
-            redoc_url="/redoc" if self.settings.docs_enabled else None,
-            openapi_url="/openapi.json" if self.settings.docs_enabled else None,
+            docs_url="/docs" if self.settings.api_docs_enabled else None,
+            redoc_url="/redoc" if self.settings.api_docs_enabled else None,
+            openapi_url="/openapi.json" if self.settings.api_docs_enabled else None,
             lifespan=lifespan,
             **app_kwargs,
         )
@@ -1924,6 +1928,37 @@ class AgentOS:
 
     def _initialize_workflows(self) -> None:
         """Initialize and configure all workflows for AgentOS usage."""
+        # Applications can replace the entire workflow list before resync.
+        if self._manager is not None and self._manager.config.manage_knowledge:
+            from agno.db.base import ComponentType
+            from agno.os.manager.knowledge import knowledge_workflow
+
+            operation = self._knowledge_workflow or knowledge_workflow(self)
+            assert self.registry is not None
+            if any(w.id == operation.id for w in self.registry.workflows):
+                raise ValueError("manage-knowledge workflow ID already in use")
+            workflows = self.workflows or []
+            if any(w.id == operation.id and w is not operation for w in workflows):
+                raise ValueError("manage-knowledge workflow ID already in use")
+            if not any(w is operation for w in workflows):
+                # Code workflows take precedence over Studio workflows with the same ID.
+                assert isinstance(self.db, BaseDb) and operation.id is not None
+                try:
+                    stored = self.db.get_component(
+                        operation.id, component_type=ComponentType.WORKFLOW, include_deleted=True
+                    )
+                except NotImplementedError:
+                    stored = None
+                if stored is not None:
+                    raise ValueError(
+                        "manage-knowledge workflow ID already in use by a stored workflow. "
+                        "Migrate it to a different ID before enabling knowledge management."
+                    )
+                self._knowledge_workflow = operation
+                self.workflows = [*workflows, operation]
+            self.registry.exclude_components([operation])
+        elif self._knowledge_workflow is not None:
+            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
         if not self._workflows:
             return
 
@@ -2070,6 +2105,8 @@ class AgentOS:
             }
             for workflow in self._workflows:
                 workflow_id = getattr(workflow, "id", None)
+                if self.registry.is_component_excluded(workflow):
+                    continue
                 if workflow_id is None:
                     continue
                 existing_workflow = existing_workflows.get(workflow_id)
@@ -2404,8 +2441,8 @@ class AgentOS:
     def get_app(self) -> FastAPI:
         # Pick up caller changes before routers capture settings for authentication.
         overrides = {}
-        if self._docs_enabled is not None:
-            overrides["docs_enabled"] = self._docs_enabled
+        if self._api_docs is not None:
+            overrides["api_docs_enabled"] = self._api_docs
         if self.authorization and not self.settings.authorization_enabled:
             overrides["authorization_enabled"] = True
         if overrides:
@@ -2416,7 +2453,7 @@ class AgentOS:
 
             if not isinstance(self.public, PublicSurface):
                 raise ValueError("AgentOS.public must be a PublicSurface")
-            self.public._bind(self)
+            self.public = self.public._bind(self)
         # Pick up MCP tools added to the registry after construction, before the
         # lifespan that connects them is assembled below
         collect_mcp_tools_from_registry(self.registry, self.mcp_tools)
@@ -2431,7 +2468,7 @@ class AgentOS:
             if self._base_app_prepared:
                 return fastapi_app
 
-            if self._docs_enabled is False:
+            if self._api_docs is False:
                 for route in _fastapi_docs_routes(fastapi_app):
                     fastapi_app.router.routes.remove(route)
 
@@ -2606,7 +2643,7 @@ class AgentOS:
                 role_store=self._authz_role_store,
                 auth_enabled=self._auth_configured(),
             ),
-            get_knowledge_router(knowledge_instances=self.knowledge_instances),
+            get_knowledge_router(knowledge_instances=self.knowledge_instances, settings=self.settings, agent_os=self),
             get_traces_router(dbs=self.dbs),
             get_database_router(self, settings=self.settings),
             get_filesystem_router(self, settings=self.settings),
@@ -3135,8 +3172,8 @@ class AgentOS:
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
         public_paths = ["/", "/health", "/info"]
-        # The docs paths stay public unless the caller passed docs_enabled=False.
-        if self._docs_enabled is not False:
+        # The docs paths stay public unless the caller passed api_docs=False.
+        if self._api_docs is not False:
             public_paths += ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
         interface_prefixes: List[str] = []
         if self.interfaces:
@@ -3707,6 +3744,10 @@ class AgentOS:
         # Validate that all knowledge instances have unique names
         # Duplicate names cause content isolation issues since linked_to uses the name
         self._validate_knowledge_instance_names()
+        if self._knowledge_workflow is not None:
+            from agno.os.manager.knowledge import bind_knowledge
+
+            bind_knowledge(self)
 
     def _validate_knowledge_instance_names(self) -> None:
         """Validate that all knowledge instances have unique names.

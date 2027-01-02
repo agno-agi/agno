@@ -65,6 +65,7 @@ from agno.knowledge.page.types import (
     SearchUnavailable,
     SyncFailed,
     SyncReport,
+    _PageCountGuard,
     encoded_size,
 )
 from agno.utils.bounded import BoundedWorkers, WorkBudget
@@ -489,6 +490,13 @@ class PageCoordinator:
             revision=row["revision"],
         )
 
+    def _published_count(self, conn: Any) -> int:
+        return conn.execute(select(func.count()).select_from(self.catalog).where(self._predicate())).scalar_one()
+
+    def _count_pages(self, *, budget: WorkBudget) -> int:
+        with self._snapshot(budget) as conn:
+            return self._published_count(conn)
+
     def inspect_source(self, *, budget: WorkBudget) -> PageSourceBinding:
         with self._snapshot(budget) as conn:
             return self._source_binding(conn)
@@ -723,16 +731,26 @@ class PageCoordinator:
             )
         )
         metadata = row.metadata or {}
-        metadata["_agno"] = {**metadata.get("_agno", {}), "namespace": self.namespace, "source_url": source.url}
+        internal = metadata.get("_agno", {})
+        # Keep the last published source when a new download fails.
+        if source.section is None or status == "completed" or "page" not in internal:
+            internal.update(source.metadata())
+        metadata["_agno"] = {**internal, "namespace": self.namespace}
         row.metadata = metadata
         row.status = status
         row.status_message = "page_sync_failed" if status == "failed" else None
         row.updated_at = int(time.time())
         self.db._upsert_knowledge_content_on(conn, self.catalog, row)
 
-    def _source_attempt(self, conn: Any, source: PageSource, status: str, report: Optional[SyncReport] = None) -> None:
+    def _source_attempt(
+        self, conn: Any, source: PageSource, status: Optional[str], report: Optional[SyncReport] = None
+    ) -> None:
         ident = self.source_id
         old = conn.execute(select(self.catalog).where(self.catalog.c.id == ident)).mappings().first()
+        # A targeted first publication needs a namespace claim, but must
+        # never overwrite an existing full synchronization attempt.
+        if status is None and old:
+            return
         row = (
             KnowledgeRow.model_validate(dict(old))
             if old
@@ -761,8 +779,8 @@ class PageCoordinator:
         pending: Any = deque()
         remaining = iter(pages.values())
 
-        def fetch(page: SourcePage) -> str:
-            content = source.fetch(page.url, min(source.max_page_bytes, self.fs.max_file_bytes))
+        def fetch(page: SourcePage) -> tuple[SourcePage, str]:
+            page, content = source.fetch_page(page, min(source.max_page_bytes, self.fs.max_file_bytes))
             if transform is not None:
                 content = transform(content, path=page.path)
             budget.remaining()
@@ -771,7 +789,7 @@ class PageCoordinator:
             content = content.replace("\r\n", "\n").replace("\r", "\n")
             if len(content.encode("utf-8")) > min(source.max_page_bytes, self.fs.max_file_bytes):
                 raise ValueError("page_size_limit")
-            return content
+            return page, content
 
         def submit() -> None:
             page = next(remaining, None)
@@ -784,7 +802,8 @@ class PageCoordinator:
             while pending:
                 page, future = pending.popleft()
                 try:
-                    content, error = future.result(timeout=budget.remaining()), None
+                    page, content = future.result(timeout=budget.remaining())
+                    error = None
                 except Exception as exc:
                     content, error = None, exc
                 yield page, content, error
@@ -901,6 +920,8 @@ class PageCoordinator:
             documents = PageMarkdownChunking().chunk(
                 Document(id=self._page_id(source.path), name=source.path, content=content)
             )
+            if not documents and getattr(self.knowledge, "_page_source", None):
+                raise ValueError("empty_page")
             if len(documents) > 2000:
                 raise ValueError("page_chunk_limit")
             records = []
@@ -996,7 +1017,7 @@ class PageCoordinator:
                 **old,
                 "_agno": {
                     **old.get("_agno", {}),
-                    "source_url": source.url,
+                    **source.metadata(),
                     "page": page.model_dump(),
                     "publication_id": publication_id,
                 },
@@ -1497,11 +1518,21 @@ class PageCoordinator:
         public_url: Optional[str] = None,
         transform: Any = None,
         index_version: str = "1",
+        paths: Optional[List[str]] = None,
         reindex: bool = False,
         validate_discovery: Optional[Callable[[int, int], None]] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
         budget: Optional[WorkBudget] = None,
     ) -> SyncReport:
+        if paths is not None and (
+            not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths)
+        ):
+            raise ValueError("Provide a non-empty list of exact page paths")
+        # Match read_page and list_pages, including /, extensionless paths and
+        # literal Markdown filenames stored with a second .md suffix.
+        if paths is not None:
+            paths = list(dict.fromkeys(page_path(path) for path in paths))
+        targeted = paths is not None
         if on_progress is not None and not callable(on_progress):
             raise ValueError("on_progress must be a synchronous callable")
 
@@ -1535,7 +1566,7 @@ class PageCoordinator:
         self._ready()
         budget = budget or WorkBudget(3900)
         source: Optional[PageSource] = None
-        updated = deleted = failed = unknown = processed = discovered = 0
+        indexed = updated = deleted = failed = unknown = processed = discovered = 0
         log_debug(f"Starting page sync: namespace={self.namespace}; waiting for the sync lock")
         progress("waiting")
         errors = []
@@ -1572,7 +1603,8 @@ class PageCoordinator:
                     # Keep the bound URL verbatim when adopting an index with an explicit default port.
                     if bound is not None and url == self.index_url:
                         url = bound
-                    candidate = PageSource(
+                    source_type = getattr(self.knowledge, "_page_source", PageSource)
+                    candidate: PageSource = source_type(
                         url, public_url, budget, local_origin=getattr(self.knowledge, "_local_origin", None)
                     )
                     self._check_source(candidate.url)
@@ -1586,9 +1618,30 @@ class PageCoordinator:
                         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
                         self._check_catalog_owner(conn)
                     source = candidate
-                    self._source_attempt(conn, source, "processing")
-                log_debug(f"Discovering documentation pages: namespace={self.namespace}")
+                    if source.use_published_pages:
+                        for row in self._rows(conn, limit=20_001, include_content=False):
+                            metadata = row.metadata["_agno"]
+                            previous = metadata["page"]
+                            source.published[previous["path"]] = SourcePage(
+                                previous["path"],
+                                metadata["source_url"],
+                                previous["title"],
+                                previous["url"],
+                                markdown_urls=tuple(metadata.get("markdown_urls", ())),
+                                rendered_url=metadata.get("rendered_url"),
+                            )
+                    source.verify_removals = not targeted
+                    if not targeted:
+                        self._source_attempt(conn, source, "processing")
+                    elif bound is None:
+                        self._source_attempt(conn, source, None)
+                log_debug(f"Discovering pages: namespace={self.namespace}")
                 pages = source.discover()
+                discovered_count = len(pages)
+                if paths is not None:
+                    if not set(paths).issubset(pages):
+                        raise ValueError("Requested path missing from discovery")
+                    pages = {path: pages[path] for path in paths}
                 discovered = len(pages)
                 if not source.complete:
                     shown = len(source.issues)
@@ -1602,13 +1655,11 @@ class PageCoordinator:
                 if validate_discovery is not None:
                     with conn.begin():
                         self._settings(conn, budget)
-                        published = conn.execute(
-                            select(func.count()).select_from(self.catalog).where(self._predicate())
-                        ).scalar_one()
+                        published = self._published_count(conn)
                     budget.remaining()
                     # Enforce the callback contract even for untyped callers. An
                     # accidental boolean or coroutine must not approve publication.
-                    outcome = cast(Callable[[int, int], Any], validate_discovery)(len(pages), published)
+                    outcome = cast(Callable[[int, int], Any], validate_discovery)(discovered_count, published)
                     if outcome is not None:
                         if inspect.iscoroutine(outcome):
                             outcome.close()
@@ -1625,7 +1676,7 @@ class PageCoordinator:
                             if fetch_error is not None:
                                 raise fetch_error
                             assert isinstance(content, str)
-                            updated += int(
+                            published_page = int(
                                 self._publish(
                                     conn,
                                     page,
@@ -1637,13 +1688,12 @@ class PageCoordinator:
                                     source_url=source.url,
                                 )
                             )
+                            updated += published_page
+                            if published_page and prepared is not None and prepared["previous"] is None:
+                                indexed += 1
                         except PageMoved as moved:
-                            # An alias of another page or an off-site link: not a page of this
-                            # source, so it is skipped rather than failed and never stored.
                             skipped_paths.append(page.path)
-                            log_info(
-                                f"Page skipped: {page.path} redirects to {moved.target} (not a page of this source)"
-                            )
+                            log_info(f"Page skipped: {page.path} ({moved.target})")
                         except Exception as exc:
                             log_warning(f"Page sync failed for {page.path} ({_failure(exc)})")
                             if conn.invalidated or conn.closed or self._pending_publication is not None:
@@ -1651,6 +1701,8 @@ class PageCoordinator:
                                 conn.invalidate()
                                 if self._publication_outcome(page.path):
                                     updated += 1
+                                    if prepared is not None and prepared["previous"] is None:
+                                        indexed += 1
                                     errors.append("sync_connection_lost")
                                 else:
                                     unknown += 1
@@ -1668,17 +1720,22 @@ class PageCoordinator:
                                 f"updated={updated}, failed={failed}"
                             )
                         progress("publishing", path=page.path)
-                if source.complete and not errors and not failed and not unknown:
+                # A redirect loop can skip both the alias and its supposed replacement.
+                if not source.replacement_paths.isdisjoint(skipped_paths):
+                    errors.append("unpublished_replacement")
+                if not targeted and source.complete and not errors and not failed and not unknown:
                     progress("pruning")
                     with conn.begin():
                         paths = [
                             row.metadata["_agno"]["page"]["path"]
                             for row in self._rows(conn, limit=20_001, include_content=False)
                         ]
-                    skipped = set(skipped_paths)
+                    kept = (set(pages) - set(skipped_paths)) | source.retained_paths
+                    # Redirects can turn a healthy-looking index into an empty collection.
+                    if skipped_paths and isinstance(validate_discovery, _PageCountGuard):
+                        validate_discovery(len(kept), published)
                     for path in paths:
-                        # Skipped aliases are pruned too: an older sync may have stored them.
-                        if path in pages and path not in skipped:
+                        if path in kept:
                             continue
                         pending_delete = False
                         try:
@@ -1716,6 +1773,8 @@ class PageCoordinator:
                     status="partial" if errors else "completed" if updated or deleted else "unchanged",
                     discovered=len(pages),
                     updated=updated,
+                    indexed=indexed,
+                    changed=updated - indexed,
                     deleted=deleted,
                     failed=failed,
                     unknown=unknown,
@@ -1727,16 +1786,17 @@ class PageCoordinator:
                 if not conn.invalidated and not conn.closed:
                     with conn.begin():
                         self._settings(conn, budget)
-                        if source.complete and not errors and not failed and not unknown:
+                        if not targeted and source.complete and not errors and not failed and not unknown:
                             self._prune_failed_attempts(conn)
-                        self._source_attempt(conn, source, "partial" if errors else "completed", report)
+                        if not targeted:
+                            self._source_attempt(conn, source, "partial" if errors else "completed", report)
                 log_debug(
                     f"Page sync {report.status}: namespace={self.namespace}; "
                     f"updated={updated}, deleted={deleted}, failed={failed}, unknown={unknown}"
                 )
                 return report
             except Exception as exc:
-                if source is not None and not conn.invalidated and not conn.closed:
+                if not targeted and source is not None and not conn.invalidated and not conn.closed:
                     try:
                         conn.rollback()
                         with conn.begin():

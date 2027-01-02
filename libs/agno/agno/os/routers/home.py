@@ -23,7 +23,7 @@ def get_home_router(os: "AgentOS") -> APIRouter:
             "health": "/health",
             "info": "/info",
         }
-        if os.settings.docs_enabled:
+        if os.settings.api_docs_enabled:
             payload["docs"] = "/docs"
         return JSONResponse(payload)
 

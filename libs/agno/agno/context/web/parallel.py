@@ -66,7 +66,7 @@ class ParallelBackend(ContextBackend):
     # ------------------------------------------------------------------
 
     def _pages_from_extract(self, urls: list[str], result: Any) -> list:
-        from agno.knowledge.reader.page_fetcher import FetchedPage
+        from agno.knowledge.fetcher.base import FetchedPage
 
         by_url: dict[str, Any] = {}
         for entry in getattr(result, "results", None) or []:
@@ -89,7 +89,7 @@ class ParallelBackend(ContextBackend):
 
     @staticmethod
     def _raise_if_rate_limited(e: Exception) -> None:
-        from agno.knowledge.reader.page_fetcher import RateLimited, rate_limit_from_text
+        from agno.knowledge.fetcher.base import RateLimited, rate_limit_from_text
 
         status_code = getattr(e, "status_code", None)
         if status_code == 429 or rate_limit_from_text(str(e)):
@@ -103,7 +103,7 @@ class ParallelBackend(ContextBackend):
             raise RateLimited(str(e), retry_after=retry_after) from e
 
     def fetch_many(self, urls: list[str], *, max_chars: int = _MAX_EXTRACT_CHARS) -> list:
-        from agno.knowledge.reader.page_fetcher import FetchedPage
+        from agno.knowledge.fetcher.base import FetchedPage
 
         try:
             result = self._get_sync_client().extract(
@@ -117,7 +117,7 @@ class ParallelBackend(ContextBackend):
         return self._pages_from_extract(urls, result)
 
     async def afetch_many(self, urls: list[str], *, max_chars: int = _MAX_EXTRACT_CHARS) -> list:
-        from agno.knowledge.reader.page_fetcher import FetchedPage
+        from agno.knowledge.fetcher.base import FetchedPage
 
         try:
             result = await self._get_client().extract(
