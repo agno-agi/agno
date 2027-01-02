@@ -49,3 +49,16 @@ page and deterministic embeddings.
 no paid services.
 
 ---
+
+### refresh.py --dry-run
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/10_knowledge/refresh.py --dry-run` against
+a local AgentOS with PostgreSQL and a synthetic index of 4,122 links.
+
+**Result:** One index request, no page downloads and no embeddings. After
+`agno knowledge refresh --verify` published a two-page fixture with a recording
+embedder, the same Python example without the flag reported an unchanged run.
+
+---

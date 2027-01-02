@@ -1044,3 +1044,48 @@ async def test_native_refresh_client(sync):
     ]
     with pytest.raises(ValueError, match="different refresh"):
         await call("get_knowledge_refresh", "wrong")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_knowledge_status_and_preview_client(sync):
+    client = AgentOSClient("https://local.invalid")
+    headers = {"X-Test": "value"}
+    collection = dict(knowledge_id="docs", name="Guide", source="https://docs.example.org")
+
+    def request(method, path, **kwargs):
+        assert kwargs["headers"] == headers and kwargs["params"] == {"knowledge_id": "docs"}
+        if method == "GET":
+            assert path == "/knowledge/status"
+            return [dict(collection, page_count=3, history_available=True, actions=["refresh"], active=[])]
+        assert method == "POST" and path == "/knowledge/refresh/preview"
+        assert kwargs["data"] == {"force": False, "reindex": True}
+        return dict(
+            collection,
+            published=3,
+            discovered=1,
+            new=0,
+            needs_inspection=1,
+            potentially_removed=2,
+            complete=True,
+            issue_count=0,
+            force=False,
+            reindex=True,
+            shrink_blocked=True,
+        )
+
+    client._request = request
+    client._arequest = AsyncMock(side_effect=request)
+
+    async def call(method, **kwargs):
+        if sync:
+            return getattr(client, method + "_sync")("docs", headers=headers, **kwargs)
+        return await getattr(client, method)("docs", headers=headers, **kwargs)
+
+    assert (await call("get_knowledge_status"))[0].page_count == 3
+    assert (await call("preview_knowledge_refresh", reindex=True)).shrink_blocked
+    collection["knowledge_id"] = "other"
+    with pytest.raises(ValueError, match="different knowledge_id"):
+        await call("get_knowledge_status")
+    with pytest.raises(ValueError, match="different knowledge_id"):
+        await call("preview_knowledge_refresh", reindex=True)

@@ -12,7 +12,7 @@ from agno.db.postgres import PostgresDb
 from agno.db.sqlite import SqliteDb
 from agno.job_queue.store import InMemoryQueueStore
 from agno.knowledge import DocsKnowledge, Knowledge, WebsiteKnowledge
-from agno.knowledge.page import PageSyncProgress, SyncReport
+from agno.knowledge.page import PageRefreshPreview, PageSyncProgress, SyncReport
 from agno.os import AgentOS, QueueConfig
 from agno.os.job_queue import QueueWorker, queue_lifespan
 from agno.os.service_accounts import ServiceAccountVerifier, generate_token
@@ -88,6 +88,8 @@ async def test_native_refresh(db, partial):
         config = await api.get("/knowledge/config", params={"knowledge_id": kb.id})
         assert config.status_code == 200, config.text
         info = config.json()["refresh"]
+        status = (await api.get("/knowledge/status")).json()
+        assert status == [dict(info, knowledge_id=kb.id, name="Docs", history_available=True, error=None)]
         assert info["last_attempt"]["run_id"] == data["run_id"]
         assert bool(info["last_success"]) != partial
         assert set(info["actions"]) == {"refresh", "force", "reindex", "cancel"}
@@ -197,6 +199,7 @@ async def test_live_progress_and_cancellation(db):
         progress = await wait(api, path, "publishing")
         assert progress["progress"]["processed"] == 7
         active = (await api.get("/knowledge/config")).json()["refresh"]["active"]
+        assert (await api.get("/knowledge/status")).json()[0]["active"] == active
         assert active[0]["run_id"] == progress["run_id"]
         assert kb.arefresh.await_args.kwargs["reindex"] is True
         validate = kb.arefresh.await_args.kwargs["validate_discovery"]
@@ -249,6 +252,9 @@ def test_declared_deployment_credential(db, monkeypatch, revoked, collection_id)
         assert api.post(url, headers=headers, json={"reindex": True}).status_code == 403
         assert api.post("/knowledge/content", headers=headers).status_code == 403
         assert api.post(url, headers=signed(["knowledge:write"])).status_code == 403
+        assert api.post(url, params={"require_read": True}, headers=headers).status_code == 403
+        worker = app.state.queue_worker
+        assert api.portal.call(worker.store.claim_job, worker.worker_id, queue.lock_grace_seconds) is None
         params = {"knowledge_id": kb.id} if collection_id else {}
         receipt = api.post(url, headers=headers, params=params)
         assert receipt.status_code == 202, receipt.text
@@ -306,6 +312,8 @@ async def test_independent_catalogs_preserve_existing_config_without_run_databas
         config = await api.get("/knowledge/config", params=params)
         assert config.status_code == 200, config.text
         assert config.json().get("refresh") is None
+        status = (await api.get("/knowledge/status")).json()
+        assert len(status) == 2 and all(not entry["history_available"] and not entry["actions"] for entry in status)
         instances = (await api.get("/config")).json()["knowledge"]["knowledge_instances"]
         assert len(instances) == 2 and all(not kb["refresh_actions"] for kb in instances)
         response = await api.post("/knowledge/refresh", params=params)
@@ -531,3 +539,124 @@ async def test_same_id_cannot_redirect_queued_work(db, monkeypatch, change, coll
         assert result["status"] == "ERROR"
         assert (await api.post("/knowledge/refresh", headers=headers)).status_code == 409
         assert (await api.get("/knowledge/config")).json()["refresh"]["last_attempt"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_and_preview_are_scoped_and_never_submit(db, monkeypatch):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    docs.public_url = "https://public.example.org/docs"
+    docs._apublished_page_count.return_value = 0
+    docs.apreview_refresh = AsyncMock(
+        return_value=PageRefreshPreview(
+            published=0,
+            discovered=4122,
+            new=4122,
+            needs_inspection=0,
+            potentially_removed=0,
+            complete=True,
+            issue_count=0,
+            reindex=False,
+            force=False,
+            shrink_blocked=False,
+        )
+    )
+    site.apreview_refresh = AsyncMock()
+    key, second = docs.id, site.id
+    reader = account(db, "reader", key, [f"knowledge:{key}:read"])
+    deploy = account(db, "deploy", key)
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore())
+    os = AgentOS(db=db, knowledge=[docs, site], queue=queue, telemetry=False)
+    app = os.get_app()
+    app.state.service_account_verifier = ServiceAccountVerifier(db=db)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    path = "/knowledge/refresh/preview"
+    status = "/knowledge/status"
+    params = {"knowledge_id": key}
+    async with queue_lifespan(app, os), client(app, reader) as api:
+        visible = (await api.get(status)).json()
+        assert len(visible) == 1 and visible[0]["knowledge_id"] == key
+        assert visible[0]["page_count"] == 0 and not visible[0]["actions"]
+        assert visible[0]["source"] == docs.public_url and docs.index_url not in str(visible)
+        assert visible[0]["last_attempt"] is None and not visible[0]["active"]
+        assert (await api.get(status, params={"knowledge_id": second})).status_code == 403
+        assert (await api.post(path, params=params)).status_code == 403
+        site._apublished_page_count.assert_not_called()
+        async with client(app, deploy) as operator:
+            assert (await operator.get(status, params=params)).status_code == 403
+            assert (await operator.post(path, params={"knowledge_id": second})).status_code == 403
+            for flag in ("force", "reindex"):
+                assert (await operator.post(path, json={flag: True})).status_code == 403
+            for extra in ({"url": "https://bad.invalid"}, {"reindex": "false"}):
+                assert (await operator.post(path, json=extra)).status_code == 422
+            assert (await operator.post(path + "?url=invalid")).status_code == 422
+            assert (await operator.post(path + "?knowledge_id=x&knowledge_id=y")).status_code == 422
+            response = await operator.post(path)
+            assert response.status_code == 200, response.text
+            assert response.json()["new"] == 4122 and response.json()["knowledge_id"] == key
+            assert response.json()["source"] == docs.public_url and docs.url not in response.text
+            docs.apreview_refresh.assert_awaited_once_with(force=False, reindex=False)
+        async with client(app) as admin:
+            assert (await admin.post(path)).status_code == 400
+            assert (await admin.get(status, params={"knowledge_id": "missing"})).status_code == 404
+            assert len((await admin.get(status)).json()) == 2
+            docs.apreview_refresh.side_effect = RuntimeError("private.example.org?token=secret")
+            error = await admin.post(path, params=params, json={"force": True, "reindex": True})
+            assert error.status_code == 503 and "secret" not in error.text
+            docs.apreview_refresh.assert_awaited_with(force=True, reindex=True)
+        assert not (await api.get(status)).json()[0]["last_attempt"]
+        worker = app.state.queue_worker
+        assert await worker.store.claim_job(worker.worker_id, queue.lock_grace_seconds) is None
+        site.apreview_refresh.assert_not_called()
+        docs.arefresh.assert_not_called()
+        site.arefresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_status_without_managed_collections(db):
+    app = AgentOS(db=db, telemetry=False).get_app()
+    async with client(app) as api:
+        assert (await api.get("/knowledge/status")).json() == []
+        assert (await api.post("/knowledge/refresh/preview")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_verify_checks_read_on_the_resolved_target_before_submission(db):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    docs_id, site_id = docs.id, site.id
+    token = account(
+        db, "operator", docs_id, ["knowledge:refresh", f"knowledge:{docs_id}:read", f"knowledge:{site_id}:reindex"]
+    )
+    app = AgentOS(db=db, knowledge=[docs, site], telemetry=False).get_app()
+    app.state.service_account_verifier = ServiceAccountVerifier(db=db)
+    async with client(app, token) as api:
+        path = "/knowledge/refresh?require_read=true"
+        assert (await api.post(path)).status_code == 400
+        assert (await api.post(path, json={"reindex": True})).status_code == 403
+        assert (await api.post(path + "&require_read=false")).status_code == 422
+        assert (await api.post("/knowledge/refresh?dry_run=true")).status_code == 422
+        assert (await api.post("/knowledge/refresh/preview?require_read=true")).status_code == 422
+        docs.arefresh.assert_not_called()
+        site.arefresh.assert_not_called()
+        result = await api.post(path + "&knowledge_id=" + docs_id)
+        assert result.status_code == 202
+        assert (await wait(api, "/knowledge/refresh/" + result.json()["run_id"]))["status"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_status_isolates_unavailable_collection(db):
+    docs, site = collection(), collection("Site", WebsiteKnowledge)
+    site._apublished_page_count.side_effect = RuntimeError("private connection string")
+    app = AgentOS(db=db, knowledge=[site, docs], telemetry=False).get_app()
+    async with client(app) as api:
+        response = await api.get("/knowledge/status")
+        assert response.status_code == 200 and "private" not in response.text
+        items = {item["name"]: item for item in response.json()}
+        assert items["Docs"]["page_count"] == 2
+        assert items["Site"]["page_count"] is None
+        assert items["Site"]["error"]
+        assert docs.arefresh.await_count == site.arefresh.await_count == 0
+        db.get_runs = MagicMock(side_effect=RuntimeError("private connection string"))
+        response = await api.get("/knowledge/status", params={"knowledge_id": docs.id})
+        assert response.status_code == 200 and "private" not in response.text
+        info = response.json()[0]
+        assert info["page_count"] == 2 and not info["history_available"] and info["error"]

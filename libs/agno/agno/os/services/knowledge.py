@@ -13,7 +13,7 @@ from agno.knowledge._page_knowledge import _PageKnowledge
 from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.page import PageSyncProgress, SyncReport
-from agno.knowledge.page.types import _PageCountGuard
+from agno.knowledge.page.types import _discovery_block, _PageCountGuard
 from agno.knowledge.utils import _knowledge_catalog_key
 from agno.run import RunContext
 from agno.run.cancel import araise_if_cancelled
@@ -75,16 +75,9 @@ def _target(kb: Knowledge) -> str:
 
 
 def _validate_discovery(discovered: int, published: int, *, force: bool = False) -> None:
-    if not discovered:
-        raise _ToolInputError(
-            f"Refresh would keep no pages (previously {published}). Check the index and redirects to sign-in pages."
-        )
-    if not force and published and discovered * 2 < published:
-        unit = "page" if discovered == 1 else "pages"
-        raise _ToolInputError(
-            f"Refresh would keep {discovered} {unit}, less than half of {published} published pages. "
-            "Check the index and page redirects."
-        )
+    reason = _discovery_block(discovered, published, force=force)
+    if reason:
+        raise _ToolInputError(reason)
 
 
 async def _save_progress(db: Any, ctx: RunContext, message: str, data: Any = None) -> None:

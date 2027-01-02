@@ -208,7 +208,11 @@ class LLMsTxtReader(Reader):
                     issues.append(f"line {number}: link without a page URL")
                     continue
                 if not url.startswith(("http://", "https://")):
-                    url = urljoin(base_url, url)
+                    try:
+                        url = urljoin(base_url, url)
+                    except ValueError:
+                        issues.append(f"line {number}: invalid link URL")
+                        continue
                 entries.append(
                     LLMsTxtEntry(
                         title=re.sub(r"\\([\[\]\\])", r"\1", link_match.group(1).strip()),

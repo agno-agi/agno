@@ -33,6 +33,7 @@ from sqlalchemy import (
     text,
     update,
 )
+from sqlalchemy import inspect as inspect_db
 from sqlalchemy.dialects.postgresql import dialect, insert
 from sqlalchemy.exc import DBAPIError
 from typing_extensions import TypeGuard
@@ -55,6 +56,7 @@ from agno.knowledge.page.types import (
     PageMoved,
     PageNotFound,
     PageRead,
+    PageRefreshPreview,
     PageSearchConfig,
     PageSourceBinding,
     PageSourceBusy,
@@ -65,6 +67,7 @@ from agno.knowledge.page.types import (
     SearchUnavailable,
     SyncFailed,
     SyncReport,
+    _discovery_block,
     _PageCountGuard,
     encoded_size,
 )
@@ -76,6 +79,8 @@ from agno.vectordb.pgvector.index import HNSW
 _ENGINE_LOCK = Lock()
 READ_WORKERS = BoundedWorkers(8, "knowledge-read")
 SYNC_WORKERS = BoundedWorkers(2, "knowledge-sync")
+# A slow index must not occupy either worker reserved for publication.
+PREVIEW_WORKERS = BoundedWorkers(2, "knowledge-preview")
 MAX_JSON_BYTES = 24_000
 MAX_SEARCH_JSON_BYTES = 32_000
 # At most two searches may fan out, so readers doing serial work can always
@@ -494,9 +499,97 @@ class PageCoordinator:
     def _published_count(self, conn: Any) -> int:
         return conn.execute(select(func.count()).select_from(self.catalog).where(self._predicate())).scalar_one()
 
+    @contextmanager
+    def _publication_snapshot(self, budget: WorkBudget):
+        """Inspect an uninitialized collection without setup, table creation or a source claim."""
+        if self.catalog is not None:
+            with self._snapshot(budget) as conn:
+                yield conn
+            return
+
+        with (
+            self.engine.connect().execution_options(
+                isolation_level="REPEATABLE READ", postgresql_readonly=True
+            ) as conn,
+            conn.begin(),
+        ):
+            self._settings(conn, budget)
+            inspector = inspect_db(conn)
+            if not inspector.has_table(self.db.knowledge_table_name, schema=self.db.db_schema):
+                yield None
+                return
+            self.catalog = Table(self.db.knowledge_table_name, MetaData(), schema=self.db.db_schema, autoload_with=conn)
+            if not inspector.has_table(self.binding.name, schema=self.binding.schema) or not self._check_binding(conn):
+                self._check_catalog_owner(conn)
+                yield None
+                return
+            yield conn
+
     def _count_pages(self, *, budget: WorkBudget) -> int:
-        with self._snapshot(budget) as conn:
-            return self._published_count(conn)
+        with self._publication_snapshot(budget) as conn:
+            return self._published_count(conn) if conn is not None else 0
+
+    def _load_published_pages(self, conn: Any, source: PageSource) -> None:
+        if source.use_published_pages:
+            for row in self._rows(conn, limit=20_001, include_content=False):
+                metadata = row.metadata["_agno"]
+                previous = metadata["page"]
+                source.published[previous["path"]] = SourcePage(
+                    previous["path"],
+                    metadata["source_url"],
+                    previous["title"],
+                    previous["url"],
+                    markdown_urls=tuple(metadata.get("markdown_urls", ())),
+                    rendered_url=metadata.get("rendered_url"),
+                )
+
+    def _preview_refresh(self, *, force: bool, reindex: bool, budget: WorkBudget) -> PageRefreshPreview:
+        # Release the snapshot before network I/O. A real refresh checks again under its lock.
+        with self._publication_snapshot(budget) as conn:
+            bound = self._source_binding(conn).source if conn is not None else None
+            source_type = getattr(self.knowledge, "_page_source", PageSource)
+            source: PageSource = source_type(
+                bound or self.knowledge.index_url,
+                self.knowledge.public_url,
+                budget,
+                local_origin=self.knowledge._local_origin,
+            )
+            source.index_only = True
+            source.verify_removals = False
+            published: set[str] = set()
+            if conn is not None:
+                if source.use_published_pages:
+                    self._load_published_pages(conn, source)
+                    published = set(source.published)
+                else:
+                    published = set(conn.execute(select(self._page_field("path")).where(self._predicate())).scalars())
+
+        try:
+            found = set(source.discover())
+        except SyncFailed:
+            found = set()
+        complete = bool(found) and source.complete
+        # Discovery diagnostics contain private fetch URLs and arbitrary upstream text.
+        errors = sorted(source.issue_codes)
+        if not complete:
+            errors.insert(0, "incomplete_discovery" if found else "discovery_failed")
+        # A website refresh can discover more pages through navigation or an aggregate export.
+        count_known = bool(found) and not source.issue_codes.intersection({"navigation_required", "export_skipped"})
+        return PageRefreshPreview(
+            published=len(published),
+            discovered=len(found),
+            new=len(found - published),
+            potentially_removed=len(published - found) if complete else None,
+            needs_inspection=len(found & published),
+            complete=complete,
+            issue_count=source.issue_count,
+            errors=tuple(errors),
+            force=force,
+            reindex=reindex,
+            shrink_blocked=_discovery_block(len(found), len(published), force=force) is not None
+            if count_known
+            else None,
+        )
 
     def inspect_source(self, *, budget: WorkBudget) -> PageSourceBinding:
         with self._snapshot(budget) as conn:
@@ -1619,18 +1712,7 @@ class PageCoordinator:
                         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
                         self._check_catalog_owner(conn)
                     source = candidate
-                    if source.use_published_pages:
-                        for row in self._rows(conn, limit=20_001, include_content=False):
-                            metadata = row.metadata["_agno"]
-                            previous = metadata["page"]
-                            source.published[previous["path"]] = SourcePage(
-                                previous["path"],
-                                metadata["source_url"],
-                                previous["title"],
-                                previous["url"],
-                                markdown_urls=tuple(metadata.get("markdown_urls", ())),
-                                rendered_url=metadata.get("rendered_url"),
-                            )
+                    self._load_published_pages(conn, source)
                     source.verify_removals = not targeted
                     if not targeted:
                         self._source_attempt(conn, source, "processing")

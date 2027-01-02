@@ -948,6 +948,17 @@ def test_native_refresh_stays_private_on_public_surface(runtime):
     assert api.post(url).status_code in (401, 404)
     assert api.post(url, headers=auth(token(["agents:docs:run"]))).status_code == 403
     headers = auth(_mint_token(runtime.db, [f"knowledge:{docs.id}:refresh"]))
+    preview = url + "/preview"
+    assert api.post(preview).status_code in (401, 404)
+    assert api.get("/knowledge/status").status_code in (401, 404)
+    assert api.post(preview, headers=auth(token(["agents:docs:run"]))).status_code == 403
+    docs._apublished_page_count = AsyncMock(return_value=0)
+    read = auth(_mint_token(runtime.db, [f"knowledge:{docs.id}:read"]))
+    assert api.get("/knowledge/status", headers=read).json()[0]["page_count"] == 0
+    assert api.post(preview, headers=read).status_code == 403
+    assert api.get("/knowledge/status", headers=headers).json() == []
+    assert api.post(preview, json={"reindex": True}, headers=headers).status_code == 403
+    docs.arefresh.assert_not_called()
     assert api.post(url, json={"force": True}, headers=headers).status_code == 403
     assert api.get("/config", headers=headers).status_code in (403, 404)
     result = api.post(url, headers=headers)

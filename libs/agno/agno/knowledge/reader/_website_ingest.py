@@ -47,6 +47,7 @@ class Discovery:
     pages: List[Candidate] = field(default_factory=list)
     sources: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    navigation_skipped: bool = False
 
 
 def _validate(url: str, hosts: Optional[List[str]]) -> str:
@@ -139,6 +140,7 @@ async def _discover(
     allowed_hosts: Optional[List[str]] = None,
     *,
     single_page: bool = False,
+    index_only: bool = False,
     budget: Optional[WorkBudget] = None,
 ) -> Discovery:
     """Managed refreshes also track parser issues and follow bounded HTML navigation."""
@@ -188,6 +190,8 @@ async def _discover(
             if not managed or requested in navigation or _is_markdown_index(requested):
                 return
             target = "https://" + parts.netloc + urlsplit(target).path
+        if index_only and target.endswith("/llms-full.txt"):
+            return
         if index or _is_markdown_index(target) or (managed and is_sitemap_url(target)):
             if managed:
                 linked_indexes.add(target)
@@ -297,6 +301,9 @@ async def _discover(
                 schedule(root + "/sitemap_index.xml", 0)
             # Versioned sitemaps sometimes list only the landing page.
             if not queue and pages.keys() <= seed_urls:
+                if index_only:
+                    report.navigation_skipped = True
+                    break
                 navigation.add(url)
                 schedule(url, 0)
         if not queue or len(pages) >= _MAX_CANDIDATES:
@@ -348,7 +355,11 @@ async def _discover(
     if queue or limited or len(pages) >= _MAX_CANDIDATES:
         report.warnings.append("Discovery limit reached")
     # A directory can have indexed children without a landing page of its own.
-    if not explicit_index and (not section_url or not pages or (url in report.sources and seed_urls.isdisjoint(pages))):
+    if (
+        not (index_only and not pages)
+        and not explicit_index
+        and (not section_url or not pages or (url in report.sources and seed_urls.isdisjoint(pages)))
+    ):
         if len(pages) < _MAX_CANDIDATES:
             pages.setdefault(seed.url, seed)
     # Prefer the exact rendered URL from discovery over a Fumadocs default.

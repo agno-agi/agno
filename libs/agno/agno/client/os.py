@@ -29,7 +29,13 @@ from agno.os.routers.evals.schemas import (
     SuiteComparison,
     UpdateEvalRunRequest,
 )
-from agno.os.routers.knowledge.refresh_schemas import RefreshReceipt, RefreshRequest, RefreshRun
+from agno.os.routers.knowledge.refresh_schemas import (
+    CollectionStatus,
+    RefreshPreview,
+    RefreshReceipt,
+    RefreshRequest,
+    RefreshRun,
+)
 from agno.os.routers.knowledge.schemas import (
     ConfigResponseSchema as KnowledgeConfigResponse,
 )
@@ -3372,6 +3378,43 @@ class AgentOSClient:
                 original_error=e,
             ) from e
 
+    async def get_knowledge_status(
+        self, knowledge_id: Optional[str] = None, *, headers: Optional[Dict[str, str]] = None
+    ) -> List[CollectionStatus]:
+        """List readable managed collections and their refresh history."""
+        data = await self._arequest(
+            "GET",
+            "/knowledge/status",
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        results = TypeAdapter(List[CollectionStatus]).validate_python(data)
+        if knowledge_id is not None and [item.knowledge_id for item in results] != [knowledge_id]:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return results
+
+    async def preview_knowledge_refresh(
+        self,
+        knowledge_id: Optional[str] = None,
+        *,
+        force: bool = False,
+        reindex: bool = False,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RefreshPreview:
+        """Preview a managed refresh without publishing or embedding pages."""
+        options = RefreshRequest(force=force, reindex=reindex)
+        data = await self._arequest(
+            "POST",
+            "/knowledge/refresh/preview",
+            data=options.model_dump(exclude_none=True),
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        preview = RefreshPreview.model_validate(data)
+        if knowledge_id is not None and preview.knowledge_id != knowledge_id:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return preview
+
     async def refresh_knowledge(
         self,
         knowledge_id: Optional[str] = None,
@@ -3419,6 +3462,43 @@ class AgentOSClient:
             TimeoutError(f"Timed out waiting for knowledge refresh {run_id}"),
             max_retries=3 if wait.timeout is None else None,
         )
+
+    def get_knowledge_status_sync(
+        self, knowledge_id: Optional[str] = None, *, headers: Optional[Dict[str, str]] = None
+    ) -> List[CollectionStatus]:
+        """List readable managed collections and their refresh history."""
+        data = self._request(
+            "GET",
+            "/knowledge/status",
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        results = TypeAdapter(List[CollectionStatus]).validate_python(data)
+        if knowledge_id is not None and [item.knowledge_id for item in results] != [knowledge_id]:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return results
+
+    def preview_knowledge_refresh_sync(
+        self,
+        knowledge_id: Optional[str] = None,
+        *,
+        force: bool = False,
+        reindex: bool = False,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RefreshPreview:
+        """Preview a managed refresh without publishing or embedding pages."""
+        options = RefreshRequest(force=force, reindex=reindex)
+        data = self._request(
+            "POST",
+            "/knowledge/refresh/preview",
+            data=options.model_dump(exclude_none=True),
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        preview = RefreshPreview.model_validate(data)
+        if knowledge_id is not None and preview.knowledge_id != knowledge_id:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return preview
 
     def refresh_knowledge_sync(
         self,
