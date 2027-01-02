@@ -126,9 +126,26 @@ open the collection with its original name and catalog.
 
 Ordinary collections sharing a catalog table need distinct names. One may be
 unnamed. Set `isolate_vector_search=True` on each collection sharing a vector
-store to limit search to its own documents. New file uploads with the same
-filename have separate IDs across collections. Re-uploading a file preserves
-its legacy ID when the existing row belongs to that collection and user.
+store to limit search to its own documents. Uploading the same file or URL
+to two collections gives each copy its own content ID. This includes the
+pages returned by a multi-page URL reader. Re-uploading preserves existing
+IDs for rows still owned by that collection and user.
+
+If an earlier upload overwrote another collection’s row, the catalog may
+list the URL in one collection while search returns it in the other.
+Re-uploading alone can leave those vectors in the wrong collection.
+First re-ingest the missing copy. If search is still wrong, confirm you
+can reload the source, then delete and re-upload just the affected URL
+or site in the collection that kept the old row. This rebuilds its vectors
+and gives that copy a new ID. Verify search in both collections.
+
+If you add a catalog to a vector-only collection or replace its catalog,
+restore the matching catalog rows or re-ingest into a fresh vector table.
+Without those rows, Agno cannot verify ownership and re-ingesting into
+the old table can duplicate search results.
+
+When switching between the SDK and HTTP uploads, pass the same explicit
+`name` for the URL. Their default names differ and can create separate rows.
 
 Managed sites can share a display name on AgentOS routes when their IDs and
 storage namespaces differ. Saved components still resolve knowledge by name

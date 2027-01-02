@@ -342,11 +342,14 @@ async def test_management_search_isolates_identical_pages_before_deduplication(b
 
         vector = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=embedder)
         other_handle = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=embedder)
+        # Give the collections distinct public IDs to exercise the shared vector store check.
         with pytest.raises(ValueError, match="distinct names"):
             KnowledgeManagementTools(
                 [
                     Knowledge(name="Docs", db=SqliteDb(db_file=str(tmp_path / "a.db")), vector_db=vector),
-                    Knowledge(name="Docs", db=SqliteDb(db_file=str(tmp_path / "b.db")), vector_db=other_handle),
+                    Knowledge(
+                        id="archive", name="Docs", db=SqliteDb(db_file=str(tmp_path / "b.db")), vector_db=other_handle
+                    ),
                 ]
             )
 

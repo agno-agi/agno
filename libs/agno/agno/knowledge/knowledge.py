@@ -1919,7 +1919,11 @@ class Knowledge(RemoteKnowledge):
         return await self._aupdate_content(content, user_id=user_id)
 
     def remove_content_by_id(
-        self, content_id: str, user_id: Optional[str] = None, _seen: Optional[Set[str]] = None
+        self,
+        content_id: str,
+        user_id: Optional[str] = None,
+        _seen: Optional[Set[str]] = None,
+        _parent: Optional[Content] = None,
     ) -> bool:
         """Remove one content row and its vectors; cascades through a site row's pages.
 
@@ -1937,11 +1941,15 @@ class Knowledge(RemoteKnowledge):
 
         self.vector_db = cast(VectorDb, self.vector_db)
         # Ownership lives on the contents row, so a vector-only knowledge base has nothing to check
-        content = self.get_content_by_id(content_id, user_id=user_id) if self.contents_db is not None else None
-        if self.contents_db is not None and content is None:
-            # An unscoped caller can clean up orphan vectors, but a hidden row isn't an orphan.
-            if user_id is not None or self._catalog_row(content_id, user_id) is not None:
-                return False
+        row = self._catalog_row(content_id, user_id) if self.contents_db is not None else None
+        # A stale child reference is already detached. Only its current parent may cascade a delete.
+        if _parent is not None and not self._owns_upload(row, _parent, _parent.id):
+            return True
+        if row is not None and self._other_collection(row):
+            return False
+        if self.contents_db is not None and row is None and user_id is not None:
+            return False
+        content = self._content_row_to_content(row) if row is not None else None
         if content is not None and self._content_is_shared(content, user_id):
             return False
         if content is not None and _is_managed_page(content.file_type, content.metadata):
@@ -1957,7 +1965,7 @@ class Knowledge(RemoteKnowledge):
         if isinstance(children, list):
             for child_id in children:
                 if isinstance(child_id, str) and child_id not in seen:
-                    if not self.remove_content_by_id(child_id, user_id=user_id, _seen=seen):
+                    if not self.remove_content_by_id(child_id, user_id=user_id, _seen=seen, _parent=content):
                         surviving_children.append(child_id)
         if surviving_children and content is not None:
             # Some pages could not be removed: the parent stays as the retry anchor,
@@ -2031,16 +2039,24 @@ class Knowledge(RemoteKnowledge):
         await self._aupdate_content(update)
 
     async def aremove_content_by_id(
-        self, content_id: str, user_id: Optional[str] = None, _seen: Optional[Set[str]] = None
+        self,
+        content_id: str,
+        user_id: Optional[str] = None,
+        _seen: Optional[Set[str]] = None,
+        _parent: Optional[Content] = None,
     ) -> bool:
         """Async version of :meth:`remove_content_by_id` (see there for the return contract)."""
         if self.page_store is not None:
             raise ValueError("Managed pages must be changed through sync_pages")
-        content = await self.aget_content_by_id(content_id, user_id=user_id) if self.contents_db is not None else None
-        if self.contents_db is not None and content is None:
-            # An unscoped caller can clean up orphan vectors, but a hidden row isn't an orphan.
-            if user_id is not None or await self._acatalog_row(content_id, user_id) is not None:
-                return False
+        row = await self._acatalog_row(content_id, user_id) if self.contents_db is not None else None
+        # See the matching ownership check in remove_content_by_id.
+        if _parent is not None and not self._owns_upload(row, _parent, _parent.id):
+            return True
+        if row is not None and self._other_collection(row):
+            return False
+        if self.contents_db is not None and row is None and user_id is not None:
+            return False
+        content = self._content_row_to_content(row) if row is not None else None
         if content is not None and self._content_is_shared(content, user_id):
             return False
         if content is not None and _is_managed_page(content.file_type, content.metadata):
@@ -2054,7 +2070,7 @@ class Knowledge(RemoteKnowledge):
         if isinstance(children, list):
             for child_id in children:
                 if isinstance(child_id, str) and child_id not in seen:
-                    if not await self.aremove_content_by_id(child_id, user_id=user_id, _seen=seen):
+                    if not await self.aremove_content_by_id(child_id, user_id=user_id, _seen=seen, _parent=content):
                         surviving_children.append(child_id)
         if surviving_children and content is not None:
             # See the matching branch in ``remove_content_by_id``.
@@ -3024,6 +3040,12 @@ class Knowledge(RemoteKnowledge):
         if not content.url:
             raise ValueError("No url provided")
 
+        # Identify legacy uploads before adding source metadata or deriving a name.
+        # New sites can skip the unscoped catalog lookup for every page.
+        legacy_site = self.contents_db is not None and content.content_hash == self._build_content_hash(
+            content, scoped=False
+        )
+
         # Store URL source metadata in _agno for source tracking
         content.metadata = set_agno_metadata(content.metadata, "source_type", "url")
         content.metadata = set_agno_metadata(content.metadata, "source_url", content.url)
@@ -3174,6 +3196,7 @@ class Knowledge(RemoteKnowledge):
                 name_was_auto,
                 discovery_incomplete=discovery_incomplete,
                 legacy_promotion=previous_row_owned_vectors and not previous_children,
+                legacy_site=legacy_site,
             )
             return
 
@@ -3214,6 +3237,12 @@ class Knowledge(RemoteKnowledge):
 
         if not content.url:
             raise ValueError("No url provided")
+
+        # Identify legacy uploads before adding source metadata or deriving a name.
+        # New sites can skip the unscoped catalog lookup for every page.
+        legacy_site = self.contents_db is not None and content.content_hash == self._build_content_hash(
+            content, scoped=False
+        )
 
         # Store URL source metadata in _agno for source tracking
         content.metadata = set_agno_metadata(content.metadata, "source_type", "url")
@@ -3358,6 +3387,7 @@ class Knowledge(RemoteKnowledge):
                 name_was_auto,
                 discovery_incomplete=discovery_incomplete,
                 legacy_promotion=previous_row_owned_vectors and not previous_children,
+                legacy_site=legacy_site,
             )
             return
 
@@ -3738,6 +3768,13 @@ class Knowledge(RemoteKnowledge):
         digest = get_agno_metadata(row.metadata, "content_digest")
         return digest if isinstance(digest, str) else None
 
+    @staticmethod
+    def _scope_page_to_site(child: Content, site: Content) -> None:
+        # The site ID already includes the collection and user. Keep the URL
+        # reader's document hash as the other input so its pages stay distinct.
+        child.content_hash = hashlib.sha256(json.dumps([site.id, child.content_hash]).encode()).hexdigest()
+        child.id = generate_id(child.content_hash)
+
     def _prepare_page_child(
         self, content: Content, source_url: str, source_docs: List[Document]
     ) -> Tuple[Content, Optional[str], Optional[str], str, Optional[str]]:
@@ -3849,6 +3886,7 @@ class Knowledge(RemoteKnowledge):
         name_was_auto: bool,
         discovery_incomplete: bool = False,
         legacy_promotion: bool = False,
+        legacy_site: bool = False,
     ) -> None:
         """Land a multi-page read as one content row per page under the site row.
 
@@ -3916,13 +3954,20 @@ class Knowledge(RemoteKnowledge):
                     except Exception as e:
                         log_error(f"Error inserting overview document from {source_url}: {str(e)}")
                 continue
-            child_ids.append(child.id)  # type: ignore[arg-type]
-            if source_kind is None and doc_source:
-                source_kind = doc_source
-
+            assert child.id is not None
             previous_digest: Optional[str] = None
             if self.contents_db is not None:
-                previous_digest = await self._aget_child_digest(child.id, content.user_id)
+                # A restart can leave a page out of the site's list, and a takeover
+                # can leave a stale entry. The page row records its current owner.
+                legacy = await self._acatalog_row(child.id, content.user_id) if legacy_site else None
+                if legacy is not None and self._owns_upload(legacy, child, content.id):
+                    previous_digest = get_agno_metadata(legacy.metadata, "content_digest")
+                else:
+                    self._scope_page_to_site(child, content)
+                    previous_digest = await self._aget_child_digest(child.id, content.user_id)
+            child_ids.append(child.id)
+            if source_kind is None and doc_source:
+                source_kind = doc_source
 
             if error is not None:
                 # A page that was loaded before keeps its row and vectors: a transient
@@ -4022,20 +4067,20 @@ class Knowledge(RemoteKnowledge):
         current_ids = set(child_ids)
         if content.id:
             current_ids.add(content.id)  # never prune the site row itself
-        if not discovery_incomplete:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    try:
-                        removed = await self.aremove_content_by_id(stale_id, user_id=content.user_id)
-                    except Exception as e:
-                        log_debug(f"Could not remove stale page row {stale_id}: {e}")
-                        removed = False
-                    if not removed:
-                        child_ids.append(stale_id)
-        else:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    child_ids.append(stale_id)
+        for stale_id in previous_children:
+            if stale_id in current_ids:
+                continue
+            try:
+                if discovery_incomplete:
+                    stale = await self._acatalog_row(stale_id, content.user_id)
+                    keep = self._owns_upload(stale, content, content.id)
+                else:
+                    keep = not await self.aremove_content_by_id(stale_id, user_id=content.user_id, _parent=content)
+            except Exception as e:
+                log_debug(f"Could not reconcile stale page row {stale_id}: {e}")
+                keep = True
+            if keep:
+                child_ids.append(stale_id)
 
         self._finalize_site_row_content(
             content,
@@ -4062,6 +4107,7 @@ class Knowledge(RemoteKnowledge):
         name_was_auto: bool,
         discovery_incomplete: bool = False,
         legacy_promotion: bool = False,
+        legacy_site: bool = False,
     ) -> None:
         """Synchronous version of _aload_url_page_groups."""
         from agno.vectordb import VectorDb
@@ -4113,13 +4159,20 @@ class Knowledge(RemoteKnowledge):
                     except Exception as e:
                         log_error(f"Error inserting overview document from {source_url}: {str(e)}")
                 continue
-            child_ids.append(child.id)  # type: ignore[arg-type]
-            if source_kind is None and doc_source:
-                source_kind = doc_source
-
+            assert child.id is not None
             previous_digest: Optional[str] = None
             if self.contents_db is not None:
-                previous_digest = self._get_child_digest(child.id, content.user_id)
+                # A restart can leave a page out of the site's list, and a takeover
+                # can leave a stale entry. The page row records its current owner.
+                legacy = self._catalog_row(child.id, content.user_id) if legacy_site else None
+                if legacy is not None and self._owns_upload(legacy, child, content.id):
+                    previous_digest = get_agno_metadata(legacy.metadata, "content_digest")
+                else:
+                    self._scope_page_to_site(child, content)
+                    previous_digest = self._get_child_digest(child.id, content.user_id)
+            child_ids.append(child.id)
+            if source_kind is None and doc_source:
+                source_kind = doc_source
 
             if error is not None:
                 # See the matching last-known-good branch in _aload_url_page_groups.
@@ -4213,20 +4266,20 @@ class Knowledge(RemoteKnowledge):
         current_ids = set(child_ids)
         if content.id:
             current_ids.add(content.id)  # never prune the site row itself
-        if not discovery_incomplete:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    try:
-                        removed = self.remove_content_by_id(stale_id, user_id=content.user_id)
-                    except Exception as e:
-                        log_debug(f"Could not remove stale page row {stale_id}: {e}")
-                        removed = False
-                    if not removed:
-                        child_ids.append(stale_id)
-        else:
-            for stale_id in previous_children:
-                if stale_id not in current_ids:
-                    child_ids.append(stale_id)
+        for stale_id in previous_children:
+            if stale_id in current_ids:
+                continue
+            try:
+                if discovery_incomplete:
+                    stale = self._catalog_row(stale_id, content.user_id)
+                    keep = self._owns_upload(stale, content, content.id)
+                else:
+                    keep = not self.remove_content_by_id(stale_id, user_id=content.user_id, _parent=content)
+            except Exception as e:
+                log_debug(f"Could not reconcile stale page row {stale_id}: {e}")
+                keep = True
+            if keep:
+                child_ids.append(stale_id)
 
         self._finalize_site_row_content(
             content,
@@ -4651,7 +4704,7 @@ class Knowledge(RemoteKnowledge):
         return bool(
             self.contents_db is not None
             and not content.file_type
-            and (content.path or (content.file_data and content.file_data.content is not None))
+            and (content.path or content.url or (content.file_data and content.file_data.content is not None))
         )
 
     def _owns_upload(self, row: Optional[KnowledgeRow], content: Content, parent_id: Optional[str] = None) -> bool:
