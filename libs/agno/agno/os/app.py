@@ -634,7 +634,9 @@ class AgentOS:
             knowledge: Knowledge collections to register. Startup prepares page storage
                 without fetching pages, refreshing content or generating embeddings.
             interfaces: List of interfaces to include in the OS
-            manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
+            manager: Pass True to use OSManager() with the first registry model, or supply a custom
+                OSManager. Both manage eligible Knowledge and saved evals by default. Omit or pass False
+                to leave Super Agent off. Requires a synchronous db. Enables Goals by default
                 on supported databases, including the Company routes and tools. Scheduling remains opt-in.
             goals: A list of Goal declarations or a GoalsConfig instance. Pass False to disable Goals.
             company: Earlier name for the Goals configuration. Use either company or goals.
@@ -1244,13 +1246,13 @@ class AgentOS:
         self._warn_on_foreign_studio_registries()
         self._populate_registry_managers()
 
+        self._auto_discover_knowledge_instances(resync=True)
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
         self._drop_invalid_eval_suites()
         app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
-        self._auto_discover_knowledge_instances(resync=True)
         collections = getattr(app.state, "_agno_page_collections", None)
         if collections is not None:
             collections.update((id(k), k) for k in self._page_collections())
@@ -1966,37 +1968,6 @@ class AgentOS:
 
     def _initialize_workflows(self) -> None:
         """Initialize and configure all workflows for AgentOS usage."""
-        # Applications can replace the entire workflow list before resync.
-        if self._manager is not None and self._manager.config.manage_knowledge:
-            from agno.db.base import ComponentType
-            from agno.os.manager.knowledge import knowledge_workflow
-
-            operation = self._knowledge_workflow or knowledge_workflow(self)
-            assert self.registry is not None
-            if any(w.id == operation.id for w in self.registry.workflows):
-                raise ValueError("manage-knowledge workflow ID already in use")
-            workflows = self.workflows or []
-            if any(w.id == operation.id and w is not operation for w in workflows):
-                raise ValueError("manage-knowledge workflow ID already in use")
-            if not any(w is operation for w in workflows):
-                # Code workflows take precedence over Studio workflows with the same ID.
-                assert isinstance(self.db, BaseDb) and operation.id is not None
-                try:
-                    stored = self.db.get_component(
-                        operation.id, component_type=ComponentType.WORKFLOW, include_deleted=True
-                    )
-                except NotImplementedError:
-                    stored = None
-                if stored is not None:
-                    raise ValueError(
-                        "manage-knowledge workflow ID already in use by a stored workflow. "
-                        "Migrate it to a different ID before enabling knowledge management."
-                    )
-                self._knowledge_workflow = operation
-                self.workflows = [*workflows, operation]
-            self.registry.exclude_components([operation])
-        elif self._knowledge_workflow is not None:
-            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
         if not self._workflows:
             return
 
@@ -2049,6 +2020,15 @@ class AgentOS:
                 if not getattr(component, "_registry_excluded", False)
             ]
         )
+        # An application can replace the built-in operation during resync. Release
+        # its ID before the registry filters the application's own components.
+        operation = self._knowledge_workflow
+        if operation is not None and operation.id:
+            from agno.os.manager.knowledge import _application_owns_workflow_id
+
+            if _application_owns_workflow_id(self):
+                self.workflows = [w for w in self.workflows or [] if w is not operation]
+                self.registry._excluded_component_ids.discard(operation.id)
         if self._manager is not None:
             self.registry.exclude_components(self._manager.components)
 
@@ -3790,14 +3770,17 @@ class AgentOS:
             raise _KnowledgeConflict(next(iter(conflicts.values())))
 
         previous = getattr(self, "knowledge_instances", [])
+        previous_workflows = self.workflows
         self.knowledge_instances = knowledge_instances
         if self._knowledge_workflow is not None:
-            from agno.os.manager.knowledge import bind_knowledge
-
+            # Only rebind the built-in workflow when the new inventory needs it.
+            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
+        if self._manager is not None:
             try:
-                bind_knowledge(self)
+                self._manager._bind_management(self)
             except Exception:
                 self.knowledge_instances = previous
+                self.workflows = previous_workflows
                 raise
 
         for message in set(conflicts.values()) - set(self._knowledge_conflicts.values()):

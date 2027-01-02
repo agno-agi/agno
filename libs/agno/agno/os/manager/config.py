@@ -96,6 +96,7 @@ class OSManager:
             limits evidence to public sessions, True includes private runs. Enable only for
             run stores exclusive to this deployment and a model approved for private inputs.
         manage_knowledge: Enable shared knowledge inspection, background ingestion and refresh, and confirmed deletion.
+            Enabled by default for eligible local collections. Pass False to disable it.
         root: Directory or WorkspaceContextProvider for the manager to read.
             Default file exclusions apply. Extra exclusions are allowed; custom
             exemptions and allow_paths are not. Omit to disable source access.
@@ -122,8 +123,8 @@ class OSManager:
             invocation. Defaults to 96; None disables the limit. Each delegation has
             its own budget, not a shared run-wide budget. Offloaded-result read-back
             tools retain their existing exemption from both limits.
-        manage_evals: Give Platform Builder tools to save, run and compare evals. Enable only for
-            deployments where running the target's tools on test inputs is safe.
+        manage_evals: Platform Builder can save, run and compare evals by default with supported
+            storage and targets. Set False if running the target's tools on test inputs is unsafe.
         report_finished_work: Tell a conversation when a Task or background run it started has
             finished, without waiting for the person's next message. Chat reports use a model
             run. Slack posts background results directly in the originating thread. Enabled by
@@ -142,7 +143,7 @@ class OSManager:
     tools: List[Any] = field(default_factory=list)
     notes: Optional["FileSystem"] = None
     learning: Optional[Any] = None
-    manage_knowledge: bool = False
+    manage_knowledge: bool = True
     root: Optional[Union[str, Path, Any]] = None
     access_docs: bool = True
     offload_tool_results: Optional[Union[bool, "ResultStore"]] = True
@@ -155,7 +156,7 @@ class OSManager:
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
     decision_model: Optional["DecisionModel"] = None
-    manage_evals: bool = False
+    manage_evals: bool = True
     # Accept the old keyword only to explain how to migrate without granting write access.
     knowledge: InitVar[Optional[Any]] = None
     review_history: Union[bool, Literal["public"]] = False
@@ -168,8 +169,8 @@ class OSManager:
         if knowledge is not None:
             raise TypeError(
                 "OSManager(knowledge=...) was removed. For shared search only, use "
-                "OSManager(tools=[KnowledgeManagementTools(knowledge=kb, include_tools=['search_knowledge_content'])]). "
-                "For management, use AgentOS(knowledge=[kb], manager=OSManager(manage_knowledge=True))."
+                "OSManager(manage_knowledge=False, tools=[KnowledgeManagementTools(knowledge=kb, include_tools=['search_knowledge_content'])]). "
+                "For management, use AgentOS(knowledge=[kb], manager=OSManager())."
             )
         if not self.name or not self.name.strip():
             raise ValueError("OSManager.name must not be empty")

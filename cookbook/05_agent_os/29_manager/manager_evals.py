@@ -285,7 +285,6 @@ def service(db, live=False):
         agents=[docs], models=[model], dbs=[db], tools=[history_guide, memory_guide]
     )
     manager = OSManager(
-        manage_evals=True,
         **({"history_review": True} if HISTORY else {}),
         access_docs=False,
         model=manager_model,

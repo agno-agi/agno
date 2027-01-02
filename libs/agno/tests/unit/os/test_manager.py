@@ -799,7 +799,7 @@ def test_manager_knowledge_requires_an_independent_build_declaration(db, declara
         registry=registry,
         agents=[app_agent],
         knowledge=[knowledge] if declaration == "os" else None,
-        manager=OSManager(manage_knowledge=True, learning=learning),
+        manager=OSManager(learning=learning),
         telemetry=False,
     )
     os.resync(os.get_app())

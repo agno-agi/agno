@@ -117,11 +117,39 @@ To try the notebook and memory tools:
 Each serving example uses its own SQLite file under `tmp/`, so conversations,
 notes and published components persist between runs. Use PostgreSQL in production.
 
+## Knowledge and evaluations
+
+Super Agent manages shared Knowledge and saved evaluations by default.
+Use `manager=OSManager()` or `manager=True` to use the first model in the
+registry. If you omit `manager` or set it to `False`, AgentOS leaves Super Agent off.
+
+- Register [Knowledge collections](../../07_knowledge/07_website_ingestion/README.md)
+  on AgentOS, a local agent or team, or the registry. Super Agent can inspect
+  collections with a catalog. Ingestion and refresh use a background workflow
+  when supported. Deletion requires confirmation.
+- Platform Builder can save a first suite without any preconfigured evals.
+  Use a synchronous SQLite or PostgreSQL database and a local agent or team.
+  Super Agent delegates evaluation requests to Platform Builder.
+
+Disable either capability independently or both together.
+
+```python
+manager = OSManager(manage_knowledge=False, manage_evals=False)
+```
+
+If you supply a restricted `KnowledgeManagementTools` or `EvalTools` toolkit,
+Super Agent keeps its restrictions. A matching application tool name also
+takes precedence over the corresponding built-in toolset. AgentOS leaves
+an existing `manage-knowledge` component in place. Call `agent_os.resync(app)`
+after changing the registered components or management settings.
+
+These defaults grant no permissions. With authorization off, anyone who can
+reach Super Agent can request real changes and runs. Keep local development
+servers private and configure authorization before deployment.
+
 ## Manage saved evals in chat
 
-Enable `OSManager(manage_evals=True)` on an AgentOS with a local SQLite or
-PostgreSQL database. This adds three tools to Platform Builder. Super Agent
-delegates eval work to it. To give the same tools to another agent, use
+Platform Builder has three evaluation tools. To give the same tools to another agent, use
 `from agno.tools.eval import EvalTools` and pass `EvalTools(agent_os)`.
 
 - “Save an eval for preferences across sessions. Include a same-session control.”
@@ -225,7 +253,9 @@ persisted team/workflow members.
 | `name` | `Super Agent` | Display name only; the ID and member are fixed. |
 | `root` | `None` | Directory or `WorkspaceContextProvider` that Super Agent reads with `list_files`, `read_file` and `search_content`. |
 | `access_docs` | `True` | Gives Super Agent the Agno docs tools. Connection failures are nonfatal; set `False` for offline deployments. |
-| `tools`, `knowledge`, `learning` | Empty / `None` | Extra resources for Super Agent; not automatically available for builds. |
+| `tools`, `learning` | Empty / `None` | Extra resources for Super Agent. |
+| `manage_knowledge` | `True` | Manage eligible collections registered on AgentOS. Set to `False` to disable the built-in tools and workflow. |
+| `manage_evals` | `True` | Give Platform Builder saved evaluation tools when storage and targets are available. Set to `False` to disable them. |
 | `notes` | `None` | A `FileSystem` Super Agent keeps notes in, through tools named `notes_...`. Without one it has no notes and says it has nowhere to keep one. Left with `user_scoped` unset it is shared: one notebook for everyone, including when user isolation is on. Put the same FileSystem's `tools()` in the registry to give the notebook to built agents. |
 | `instructions` | `None` | Appends instructions to Super Agent's prompt. |
 | `required_env` | Empty | Names whose presence diagnostics checks; values are never returned. |

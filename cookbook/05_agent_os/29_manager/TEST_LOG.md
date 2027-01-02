@@ -1,5 +1,15 @@
 # Test log
 
+### manager_evals.py with default management (2027-01-02)
+
+**Status:** PASS
+
+**Description:** Ran the offline chat walkthrough on SQLite with the default evaluation settings.
+
+**Result:** Platform Builder saved the suite, found it after restart and ran three cases. The setup and control passed. The follow-up exposed the expected limitation of the example agent. No paid model calls.
+
+---
+
 ### manager_evals.py
 
 **Status:** PASS

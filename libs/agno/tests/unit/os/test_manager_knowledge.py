@@ -24,8 +24,8 @@ from agno.tools.knowledge import KnowledgeManagementTools
 MODEL = "openai:gpt-5.6-luna"
 
 
-def _manager(enabled=True):
-    return OSManager(model=MODEL, manage_knowledge=enabled, access_docs=False, report_finished_work=False)
+def _manager(**kwargs):
+    return OSManager(model=MODEL, access_docs=False, report_finished_work=False, **kwargs)
 
 
 def _tools(server, cls=KnowledgeManagementTools):
@@ -35,10 +35,10 @@ def _tools(server, cls=KnowledgeManagementTools):
 def test_removed_knowledge_keyword_explains_search_and_management(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
-    with pytest.raises(TypeError, match="search_knowledge_content.*manage_knowledge=True"):
+    with pytest.raises(TypeError, match="manage_knowledge=False.*search_knowledge_content.*OSManager"):
         OSManager(knowledge=kb)
     search = KnowledgeManagementTools(knowledge=kb, include_tools=["search_knowledge_content"])
-    config = _manager(False)
+    config = _manager(manage_knowledge=False)
     config.tools = [search]
     server = AgentOS(db=db, manager=config, telemetry=False)
     assert set(_tools(server).functions) == set(search.async_functions) == {"search_knowledge_content"}
@@ -55,23 +55,22 @@ def test_management_cannot_shadow_a_published_workflow(tmp_path):
     stored = Workflow(name="Manage Knowledge", steps=[Step(name="Review", agent=Agent(name="Reviewer", model=MODEL))])
     assert stored.save(db=db) == 1
     assert stored.id == "manage-knowledge"
-    config = _manager(False)
-    server = AgentOS(db=db, manager=config, telemetry=False)
-    app = server.get_app()
-    config.manage_knowledge = True
-    with pytest.raises(ValueError, match="manage-knowledge.*already in use"):
-        server.resync(app)
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    server = AgentOS(db=db, knowledge=[kb], manager=_manager(), telemetry=False)
+    server.resync(server.get_app())
     assert not server.workflows
-    with pytest.raises(ValueError, match="manage-knowledge.*already in use"):
-        AgentOS(db=db, manager=_manager(), telemetry=False)
+    assert not any(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools)
+    assert db.get_component(stored.id) is not None
 
 
 def test_resync_updates_knowledge_instructions(tmp_path):
     from agno.os.manager.prompts import MANAGE_KNOWLEDGE, REMEMBER_KNOWLEDGE
 
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
-    config = _manager(False)
-    server = AgentOS(db=db, knowledge=[Knowledge(db=db, name="Docs")], manager=config, telemetry=False)
+    config = _manager(manage_knowledge=False)
+    server = AgentOS(
+        db=db, knowledge=[Knowledge(db=db, name="Docs", vector_db=MagicMock())], manager=config, telemetry=False
+    )
     app = server.get_app()
     for enabled in (True, False):
         config.manage_knowledge = enabled
@@ -81,11 +80,11 @@ def test_resync_updates_knowledge_instructions(tmp_path):
         assert (REMEMBER_KNOWLEDGE in prompt) != enabled
 
 
-def test_opt_in_and_inventory_resync(tmp_path):
+def test_defaults_and_inventory_resync(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     kb = Knowledge(db=db, name="Docs")
-    disabled = AgentOS(db=db, knowledge=[kb], manager=_manager(False), telemetry=False)
-    assert not OSManager().manage_knowledge
+    disabled = AgentOS(db=db, knowledge=[kb], manager=_manager(manage_knowledge=False), telemetry=False)
+    assert OSManager().manage_knowledge
     assert not any(isinstance(t, KnowledgeManagementTools) for t in disabled.manager.tools)
     assert not disabled._workflows
     server = AgentOS(db=db, agents=[Agent(id="docs", knowledge=kb, model=MODEL)], manager=_manager(), telemetry=False)
@@ -100,20 +99,27 @@ def test_opt_in_and_inventory_resync(tmp_path):
     assert sum(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools) == 1
 
 
-def test_resync_preserves_builtin_workflow_identity(tmp_path):
+@pytest.mark.parametrize("replace", [True, False])
+def test_resync_preserves_builtin_workflow_identity(tmp_path, replace):
     from agno.workflow import Workflow
 
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
-    server = AgentOS(db=db, knowledge=[Knowledge(db=db, name="Docs")], manager=_manager(), telemetry=False)
+    server = AgentOS(
+        db=db, knowledge=[Knowledge(db=db, name="Docs", vector_db=MagicMock())], manager=_manager(), telemetry=False
+    )
     app = server.get_app()
     original = server._workflows[0]
     server.workflows = []
     server.resync(app)
     assert server._workflows == [original]
     assert not server.registry.workflows
-    server.workflows = [Workflow(id="manage-knowledge", name="Application workflow")]
-    with pytest.raises(ValueError, match="already in use"):
-        server.resync(app)
+    custom = Workflow(id="manage-knowledge", name="Application workflow")
+    server.workflows = [custom] if replace else [original, custom]
+    server.resync(app)
+    assert server._workflows[0].name == "Application workflow"
+    assert server.registry.workflows == server._workflows
+    assert len(server._workflows) == 1
+    assert not any(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools)
 
 
 def test_sync_manager_never_submits_to_a_temporary_loop(tmp_path):
@@ -127,13 +133,19 @@ def test_sync_manager_never_submits_to_a_temporary_loop(tmp_path):
     runner.astart_background_run.assert_not_awaited()
 
 
-def test_custom_tool_cannot_shadow_managed_operations(tmp_path):
+@pytest.mark.parametrize("search_only", [True, False])
+def test_custom_tool_takes_precedence(tmp_path, search_only):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
     manager = _manager()
-    manager.tools = [KnowledgeManagementTools(kb)]
-    with pytest.raises(ValueError, match="manage_knowledge"):
-        AgentOS(db=db, knowledge=[kb], manager=manager, telemetry=False)
+    custom = KnowledgeManagementTools(kb, include_tools=["search_knowledge_content"] if search_only else None)
+    manager.tools = [custom]
+    server = AgentOS(db=db, knowledge=[kb], manager=manager, telemetry=False)
+    server.resync(server.get_app())
+    assert [t for t in server.manager.tools if isinstance(t, KnowledgeManagementTools)] == [custom]
+    assert not server.workflows
+    if search_only:
+        assert set(custom.functions) == {"search_knowledge_content"}
 
 
 @pytest.mark.asyncio
