@@ -151,8 +151,10 @@ def test_review_requires_explicit_opt_in_and_unextended_model(review):
     os._manager.config.review_history = False
     assert post(["agent_os:admin"]).status_code == 403
     os._manager.config.review_history = True
-    model.request_params = {"tools": [{"type": "web_search"}]}
-    assert post().status_code == 403
+    model.request_params = {"service_tier": "priority"}
+    error = post()
+    assert error.status_code == 503 and "request_params" in error.text
+    assert "priority" not in error.text
     assert not model.offered
 
 
@@ -295,6 +297,7 @@ class ChatModel(ReviewModel):
         self.component = ("agent", "docs")
         self.chat = []
         self.tools_seen = []
+        self.raw_reply = None
         self.candidates = [
             {"problem": "draft-only", "basis": "inferred"},
             {"problem": "other-private", "basis": "observed"},
@@ -305,7 +308,7 @@ class ChatModel(ReviewModel):
         if "search_runs" in names:
             response = super().invoke(messages, **kwargs)
             if response.content:
-                response.content = json.dumps(self.candidates)
+                response.content = self.raw_reply or json.dumps({"findings": self.candidates})
             return response
         self.chat.append(str(messages))
         self.tools_seen.append(names)
@@ -329,13 +332,20 @@ class ChatModel(ReviewModel):
                 ],
                 response_usage=MessageMetrics(),
             )
-        if messages[-1].role == "tool" or "review_history" not in names:
+        retry = (
+            messages[-1].role == "tool"
+            and "exact component ID" in str(messages[-1].content)
+            and self.component[1] == "Docs Agent"
+        )
+        if retry:
+            self.component = ("agent", "docs")
+        elif messages[-1].role == "tool" or "review_history" not in names:
             return ModelResponse(role="assistant", content=str(messages[-1].content), response_usage=MessageMetrics())
         return ModelResponse(
             role="assistant",
             tool_calls=[
                 {
-                    "id": "history-call",
+                    "id": "retry-call" if retry else "history-call",
                     "type": "function",
                     "function": {
                         "name": "review_history",
@@ -506,7 +516,7 @@ def test_chat_public_counts_are_automatic_and_bounded(chat, report):
             {
                 "run_id": sid,
                 "agent_id": "docs",
-                "origin": "public" if i < 7 else "private",
+                **({"origin": "public"} if i < 7 else {}),
                 "content": "private-error",
                 "status": "ERROR",
                 "error_cause": "worker_lost" if i != 6 else "private-error",
@@ -595,8 +605,8 @@ def test_public_origin_is_server_bound_for_queued_components():
         with _admission((kind, "docs")):
             assert _stamp_job_context({})[_PUBLIC_TARGET] == [kind, "docs"]
             assert _origin(kind, "docs") == "public"
-            assert _origin(kind, "another") == "private"
-        assert _origin(kind, "docs") == "private"
+            assert _origin(kind, "another") is None
+        assert _origin(kind, "docs") is None
 
 
 def test_synthetic_examples_are_separate_from_observations(chat):
@@ -661,3 +671,153 @@ def test_review_skips_dynamic_tools(chat):
     url, _ = _start(client)
     assert client.get(url).json()["coverage"]["inspected_runs"] == 1
     assert "Current registered tools" not in str(model.seen)
+
+
+def test_chat_can_correct_component_id_in_same_turn(chat):
+    _, model, client = chat
+    model.component = ("agent", "Docs Agent")
+    url, _ = _start(client)
+    assert "exact component ID" in str(model.chat)
+    assert client.get(url).json()["coverage"]["component_id"] == "docs"
+    assert len(model.seen) == 2
+
+
+def test_chat_accepts_fenced_findings_and_flags_truncated_evidence(chat):
+    os, model, client = chat
+    model.raw_reply = "```json\n" + json.dumps(model.candidates) + "\n```"
+    os.db.upsert_run(
+        {
+            "run_id": "docs",
+            "agent_id": "docs",
+            "created_at": int(time.time()),
+            "content": "x" * 3000,
+            "status": "COMPLETED",
+        },
+        session_id="docs",
+        user_id="reader",
+        run_index=0,
+    )
+    url, _ = _start(client)
+    batch = client.get(url).json()
+    assert batch["findings"][0]["problem"] == "draft-only"
+    assert batch["coverage"]["partial"] is True
+
+
+@pytest.mark.parametrize("invalid_json", [False, True])
+def test_chat_reports_review_errors_without_private_data(chat, invalid_json):
+    _, model, client = chat
+    if invalid_json:
+        model.raw_reply = "invalid private answer"
+    else:
+        model.request_params = {"service_tier": "priority"}
+    response = client.post("/teams/superagent/runs", data={"message": "review", "stream": "false"})
+    assert ("invalid findings" if invalid_json else "request_params") in response.json()["content"]
+    assert "invalid private answer" not in response.text and "priority" not in response.text
+
+
+def test_chat_honors_narrower_dates(chat):
+    from agno.os.manager.history import _iso
+
+    _, model, client = chat
+    now = int(time.time())
+    model.arguments = {"start_time": _iso(now - 3 * 86400), "end_time": _iso(now - 2 * 86400)}
+    url, _ = _start(client)
+    assert client.get(url).json()["coverage"]["inspected_runs"] == 0
+    assert "docs-private" not in str(model.seen)
+    assert json.loads(model.seen[-1][-1])["start_time"] == model.arguments["start_time"]
+
+
+def test_read_run_can_target_search_result_with_unavailable_store(review, caplog):
+    from agno.db.in_memory import InMemoryDb
+
+    os, model, post = review
+    os.agents[1].db = InMemoryDb()
+    os.dbs[os.agents[1].db.id] = [os.agents[1].db]
+    admin = ["agent_os:admin"]
+    model.arguments = {"component_id": "docs"}
+    row = json.loads(post(admin).json()["content"])["runs"][0]
+    model.tool = "read_run"
+    model.arguments = {"run_id": row["run_id"]}
+    assert "component_id" in post(admin).text
+    assert "AttributeError" in caplog.text
+    model.arguments.update(component_type=row["component_type"], component_id=row["component_id"])
+    assert "docs-private" in post(admin).text
+    model.arguments["component_id"] = "hr"
+    assert "unavailable" in post().text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [True, False])
+async def test_public_queued_workflow_origin_survives_worker_outcome(tmp_path, lost):
+    from agno.db.sql.history import HistoryQuery
+    from agno.job_queue.config import QueueConfig
+    from agno.job_queue.store import InMemoryQueueStore
+    from agno.os.job_queue import QueueWorker, aaccept_queued_run
+    from agno.run.base import RunErrorCause
+    from agno.run.origin import _admission
+    from agno.workflow import Step, StepInput, StepOutput, Workflow
+
+    def answer(step_input: StepInput) -> StepOutput:
+        return StepOutput(content="done")
+
+    db = SqliteDb(db_file=str(tmp_path / "queue.db"))
+    workflow = Workflow(id="publish", db=db, steps=[Step(name="answer", executor=answer)], telemetry=False)
+    store = InMemoryQueueStore()
+    worker = QueueWorker(store, lambda kind, cid: workflow, QueueConfig(durable=True), worker_id="test")
+    with _admission(("workflow", "publish")):
+        await aaccept_queued_run(
+            worker, workflow, "workflow", "publish", "job", "session", "reader", {"input": "question", "kwargs": {}}
+        )
+    job = await store.claim_job("test")
+    assert db.get_run("job").origin == "public"
+    if lost:
+        await worker._persist_run_error(job, "worker lost", status="error", error_cause=RunErrorCause.worker_lost)
+    else:
+        await worker._execute_claimed(job)
+    result = db._query_run_history({"workflow": ["publish"]}, HistoryQuery(1, int(time.time()) + 2, public_only=True))
+    assert [row["status"] for row in result["runs"]] == ["ERROR" if lost else "COMPLETED"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+async def test_continuation_clears_public_origin(tmp_path, kind):
+    from agno.run.base import RunStatus
+    from agno.run.origin import _admission
+    from agno.team import Team
+    from agno.tools import tool
+    from agno.workflow import Step, StepInput, StepOutput, Workflow
+    from agno.workflow.types import HumanReview
+    from tests.unit.team.test_team_checkpoint_pending_tools import _TranscriptModel
+
+    @tool(requires_confirmation=True)
+    def confirm_action() -> str:
+        return "done"
+
+    def answer(step_input: StepInput) -> StepOutput:
+        return StepOutput(content="done")
+
+    db = SqliteDb(db_file=str(tmp_path / "history.db"))
+    model = _TranscriptModel([[("confirm_action", {})]])
+    if kind == "workflow":
+        step = Step(name="answer", executor=answer, human_review=HumanReview(requires_confirmation=True))
+        component = Workflow(id="docs", steps=[step], db=db, telemetry=False)
+    elif kind == "team":
+        component = Team(id="docs", members=[], tools=[confirm_action], model=model, db=db, telemetry=False)
+    else:
+        component = Agent(id="docs", tools=[confirm_action], model=model, db=db, telemetry=False)
+    with _admission((kind, "docs")):
+        paused = await component.arun("hello", session_id="conversation")
+    assert paused.status == RunStatus.paused and db.get_run(paused.run_id).origin == "public"
+    if kind == "workflow":
+        paused.step_requirements[0].confirm()
+        result = await component.acontinue_run(
+            paused, step_requirements=paused.step_requirements, session_id="conversation"
+        )
+    else:
+        paused.requirements[0].confirm()
+        result = await component.acontinue_run(
+            run_id=paused.run_id, requirements=paused.requirements, session_id="conversation"
+        )
+    assert result.status == RunStatus.completed
+    assert "origin" not in result.to_dict()
+    assert "origin" not in db.get_run(paused.run_id, deserialize=False)["run_data"]

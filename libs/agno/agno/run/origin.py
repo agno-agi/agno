@@ -17,5 +17,5 @@ def _admission(target: Optional[Tuple[str, str]]) -> Iterator[None]:
         _public_target.reset(token)
 
 
-def _origin(kind: str, component_id: Optional[str]) -> str:
-    return "public" if component_id and _public_target.get() == (kind, component_id) else "private"
+def _origin(kind: str, component_id: Optional[str]) -> Optional[str]:
+    return "public" if component_id and _public_target.get() == (kind, component_id) else None

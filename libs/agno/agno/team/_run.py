@@ -7165,7 +7165,7 @@ def _prepare_member_hitl_continuation(
                 msg.content = continuation_message
 
     # Reset run state for continuation
-    run_response.origin = "private"
+    run_response.origin = None
     run_response.status = RunStatus.running
     run_response.content = None
 
@@ -7946,7 +7946,7 @@ def continue_run_dispatch(
     # snapshot.
     if _did_snapshot_dispatch:
         # Reset run state for a fresh model loop on the forked run.
-        run_response.origin = "private"
+        run_response.origin = None
         run_response.status = RunStatus.running
         run_response.content = None
 
@@ -8230,7 +8230,7 @@ def continue_run_dispatch(
         checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
         # Reset run state for continuation
-        run_response.origin = "private"
+        run_response.origin = None
         run_response.status = RunStatus.running
         # Reset content before re-running the model; _update_run_response appends
         # to existing content, so stale content from the paused run must be cleared.
@@ -8471,7 +8471,7 @@ def _continue_run_dispatch_stream_with_member_events(
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
         checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
-        run_response.origin = "private"
+        run_response.origin = None
         run_response.status = RunStatus.running
         run_response.content = None
 
@@ -10126,7 +10126,7 @@ async def _acontinue_run(
                             team, run_response=run_response, session=team_session, run_context=run_context
                         )
 
-                    run_response.origin = "private"
+                    run_response.origin = None
                     run_response.status = RunStatus.running
                     run_response.content = None
 
@@ -10653,7 +10653,7 @@ async def _acontinue_run_stream(
                         context_resolution=context_resolution,
                     )
 
-                    run_response.origin = "private"
+                    run_response.origin = None
                     run_response.status = RunStatus.running
                     run_response.content = None
 

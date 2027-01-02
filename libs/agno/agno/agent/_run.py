@@ -3889,7 +3889,7 @@ def continue_run_dispatch(
     rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
 
     # Reset the run state
-    run_response.origin = "private"
+    run_response.origin = None
     run_response.status = RunStatus.running
 
     if opts.stream:
@@ -5317,7 +5317,7 @@ async def _acontinue_run(
                 run_response.metrics.resume_timer(run_response.created_at)
 
                 # Reset the run state
-                run_response.origin = "private"
+                run_response.origin = None
                 run_response.status = RunStatus.running
 
                 # Register run for cancellation tracking
@@ -5895,7 +5895,7 @@ async def _acontinue_run_stream(
                 run_response.metrics.resume_timer(run_response.created_at)
 
                 # Reset the run state
-                run_response.origin = "private"
+                run_response.origin = None
                 run_response.status = RunStatus.running
 
                 # Register run for cancellation tracking

@@ -7,10 +7,11 @@ from collections import defaultdict
 from copy import copy
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from agno.agent import Agent
@@ -22,7 +23,7 @@ from agno.registry._reserved import MANAGER_TEAM_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import current_authorization
 from agno.run.base import RunStatus
 from agno.utils.dttm import now_epoch_s, parse_datetime_utc
-from agno.utils.log import _suppress_logs
+from agno.utils.log import _suppress_logs, logger
 
 _Component = Literal["agent", "team", "workflow"]
 _Group = Literal["component", "day", "status", "question", "failure"]
@@ -140,7 +141,11 @@ def _page(parts: List[Dict[str, Any]], query: HistoryQuery, incomplete: bool) ->
 
     if query.run_id:
         matches = [part for part in parts if part["runs"]]
-        if len(matches) != 1 or incomplete:
+        if incomplete:
+            return _dump(
+                {"error": "Run storage incomplete. Retry with the component_type and component_id from search."}
+            )
+        if len(matches) != 1:
             return _dump({"error": "Run unavailable."})
         result.update(matches[0])
         for row in result["runs"]:
@@ -297,8 +302,6 @@ class _Review:
                 raise ValueError
             pos = None
             source = -1
-            end = int(parse_datetime_utc(end_time).timestamp()) if end_time else self.end
-            start = int(parse_datetime_utc(start_time).timestamp()) if start_time else end - 7 * 86400
             if cursor:
                 if len(cursor) > 1800:
                     raise ValueError
@@ -306,10 +309,14 @@ class _Review:
                 if not all(type(v) is int for v in (timestamp, source, start, end)) or not isinstance(rid, str):
                     raise ValueError
                 pos = (timestamp, rid)
-            if self.window:
-                if cursor and (start, end) != self.window:
+                if self.window and not (self.window[0] <= start < end <= self.window[1]):
                     raise ValueError
-                start, end = self.window
+            else:
+                end = int(parse_datetime_utc(end_time).timestamp()) if end_time else self.end
+                start = int(parse_datetime_utc(start_time).timestamp()) if start_time else end - 7 * 86400
+                if self.window:
+                    start = max(start, self.window[0]) if start_time else self.window[0]
+                    end = min(end, self.window[1])
             if not (0 <= start < end <= 253402300799) or end - start > 90 * 86400:
                 raise ValueError
             query = HistoryQuery(
@@ -341,9 +348,9 @@ class _Review:
                     answer = await read(allowed, local)
                 else:
                     answer = await run_in_threadpool(read, allowed, local)
-            except Exception:
-                # Unsupported stores, unavailable tables and DB errors never
-                # fall back to scanning sessions or expose driver error text.
+            except Exception as exc:
+                # Log only the failure type, even when normal reviewer logs are suppressed.
+                logger.warning(f"History storage read failed ({type(exc).__name__})", exc_info=False)
                 answer = None
                 incomplete = True
             parts.append(answer)
@@ -363,6 +370,7 @@ class _Review:
             self.partial |= bool(
                 rendered.get("partial") or rendered.get("truncated") or rendered.get("cursor") or rendered.get("error")
             )
+            self.partial |= any(row.get("truncated") for row in rendered.get("runs", []))
             self.inspected.update(row["run_id"] for row in rendered.get("runs", []) if row["in_window"])
         return page
 
@@ -420,13 +428,17 @@ class _Review:
             after: int = 2,
             include_tools: bool = False,
             include_steps: bool = False,
+            component_type: Optional[_Component] = None,
+            component_id: Optional[str] = None,
             start_time: Optional[str] = None,
             end_time: Optional[str] = None,
         ) -> str:
-            """Read a turn and up to five neighbors either side, oldest first. Repeat the search dates to flag
-            out-of-window context. Optional tool and workflow diagnostics report names and outcomes only."""
+            """Read a turn and up to five neighbors either side, oldest first. Pass the component_type and
+            component_id from search to query just that component. Diagnostics report only names and outcomes."""
             return await self._query(
                 run_id=run_id,
+                component_type=component_type,
+                component_id=component_id,
                 before=max(0, min(before, 5)),
                 after=max(0, min(after, 5)),
                 include_tools=include_tools,
@@ -438,7 +450,13 @@ class _Review:
         return [analyze_runs, search_runs, read_run]
 
 
-async def _investigate(review: _Review, message: str, instructions: str) -> str:
+class _UnsupportedModelSetting(ValueError):
+    """Only the setting name is safe to report."""
+
+
+async def _investigate(
+    review: _Review, message: str, instructions: str, output_schema: Optional[Type[BaseModel]] = None
+) -> Union[str, BaseModel]:
     """Use the manager model in a fresh context with no persistence, delegation or outbound tools."""
     from opentelemetry import context
 
@@ -469,8 +487,11 @@ async def _investigate(review: _Review, message: str, instructions: str) -> str:
             "mcp_servers",
             "skills",
         )
-        if "deep-research" in model.id or any(getattr(model, option, None) for option in external_options):
-            raise PermissionError
+        if "deep-research" in model.id:
+            raise _UnsupportedModelSetting("deep-research")
+        for option in external_options:
+            if getattr(model, option, None):
+                raise _UnsupportedModelSetting(option)
         model.cache_response = False
         if hasattr(model, "store"):
             model.store = False
@@ -484,6 +505,7 @@ async def _investigate(review: _Review, message: str, instructions: str) -> str:
                 model=model,
                 tools=review._tools(),
                 instructions=instructions,
+                output_schema=output_schema,
                 tool_call_limit=16,
                 offload_tool_results=False,
                 telemetry=False,
@@ -494,11 +516,18 @@ async def _investigate(review: _Review, message: str, instructions: str) -> str:
             _suppress_logs.reset(token)
             context.detach(tracing)
         await review._authorized()
+    except _UnsupportedModelSetting as exc:
+        raise HTTPException(
+            status_code=503, detail=f"Private history review does not support the manager model setting '{exc}'."
+        ) from None
     except PermissionError:
         raise HTTPException(status_code=403, detail="Private history review requires a signed-in maintainer.") from None
-    except Exception:
+    except Exception as exc:
+        logger.warning(f"History review failed ({type(exc).__name__})", exc_info=False)
         raise HTTPException(status_code=500, detail="History review unavailable.") from None
-    if response.status != RunStatus.completed or not isinstance(response.content, str):
+    if response.status != RunStatus.completed or response.content is None:
+        raise HTTPException(status_code=500, detail="History review unavailable.")
+    if output_schema is None and not isinstance(response.content, str):
         raise HTTPException(status_code=500, detail="History review unavailable.")
     return response.content
 

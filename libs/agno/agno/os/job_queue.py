@@ -4199,6 +4199,7 @@ async def aprepare_queued_run(
     the primitives keep the legacy create-and-save path (narrow unlocked
     read-check-save window, documented)."""
     from agno.run.base import RunStatus
+    from agno.run.origin import _origin
     from agno.run.status_persist import component_hook
 
     prepare_hook = component_hook(component, "_aprepare_pending_run")
@@ -4211,6 +4212,7 @@ async def aprepare_queued_run(
         from agno.run.agent import RunInput, RunOutput
 
         run_response_early = RunOutput(
+            origin=_origin(component_type, getattr(component, "id", None)),
             run_id=run_id,
             session_id=session_id,
             agent_id=getattr(component, "id", None),
@@ -4252,6 +4254,7 @@ async def aprepare_queued_run(
         from agno.team._storage import _aread_or_create_session, _update_metadata
 
         team_run_early = TeamRunOutput(
+            origin=_origin(component_type, getattr(component, "id", None)),
             run_id=run_id,
             session_id=session_id,
             team_id=getattr(component, "id", None),
@@ -4287,6 +4290,7 @@ async def aprepare_queued_run(
         from agno.run.workflow import WorkflowRunOutput
 
         workflow_run_early = WorkflowRunOutput(
+            origin=_origin(component_type, getattr(component, "id", None)),
             run_id=run_id,
             input=input,
             session_id=session_id,

@@ -965,25 +965,15 @@ provider calls were made.
 
 ---
 
-### manager_history.py
-
-**Status:** PASS
-
-**Description:** `cookbook/05_agent_os/29_manager/manager_history.py` ran an authenticated review of two synthetic support sessions on temporary SQLite.
-
-**Result:** The offline model counted two conversations, searched their original inputs and inspected one answer through the private Super Agent endpoint. No external model calls were made.
-
----
-
 ## Public history in streaming chat
 
 ### manager_history.py
 
-**Status** PASS
+**Status:** PASS
 
-**Description** Used offline synthetic Docs Agent sessions with SQLite. Exercised scripted approval and interactive discard.
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_history.py` with scripted approval and interactive discard. The offline model reviewed two public SQLite sessions and one control with no origin.
 
-**Result** The preview covered two public turns and excluded the private session. Approval produced a Backlog proposal and a suggested eval. Discard resumed without a proposal.
+**Result:** The preview covered two public turns and excluded the private session. Approval produced a Backlog proposal and a suggested eval. Discard resumed without a proposal.
 
 ---
 
@@ -991,8 +981,8 @@ provider calls were made.
 
 ### manager_history.py and streaming history review
 
-**Status** PASS
+**Status:** PASS
 
-**Description** Ran the offline demo and exercised the same review path with GPT-6 Terra on synthetic PostgreSQL conversations. Asked what went wrong for readers without naming a guide, tool, or failure.
+**Description:** Ran the offline demo and exercised the same review path with GPT-6 Terra on synthetic PostgreSQL conversations. Asked what went wrong for readers without naming a guide, tool, or failure.
 
-**Result** The private preview covered four public turns across two sessions and excluded the private control. The reviewer identified two questionable cross-session answers and proposed comparing the two guides. One unedited approval resumed normal chat. The parent kept the invented example separate and qualified the missing documentation evidence. A second blind check in the combined SQLite demo also identified the mismatch. No publication or production data.
+**Result:** The private preview covered four public turns across two sessions and excluded the private control. The reviewer identified two questionable cross-session answers and proposed comparing the two guides. One unedited approval resumed normal chat. The parent kept the invented example separate and qualified the missing documentation evidence. A second blind check in the combined SQLite demo also identified the mismatch. No publication or production data.

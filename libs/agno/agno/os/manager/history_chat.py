@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agno.os.manager.history import _INSTRUCTIONS, _Component, _dump, _Grant, _investigate, _iso, _Review
 from agno.run import RunContext
@@ -21,7 +21,7 @@ from agno.tools.input_required import ToolInputRequired, tool_resume
 _PRIVATE = """For quality reviews, look for mismatches between the reader's goal, the tools used and the answer.
 Compare similar turns and consider other registered tools. first_tool_names shows up to three calls per turn.
 Use read_run with include_tools for more detail. Report observed behavior even when the cause is uncertain.
-Return only a JSON list of up to five findings for private review. Use [] if none are supported.
+Return a JSON object with a findings list of up to five items. Use an empty list if none are supported.
 Each item has problem, basis ("observed" or "inferred"), frequency (include sample limits),
 synthetic_example (an invented test question) and recommendation. Keep each field under 500 characters.
 You may name relevant tools. Omit quotes, reader details, run and session IDs, links and secrets."""
@@ -35,9 +35,18 @@ class _Finding(BaseModel):
     model_config = ConfigDict(extra="forbid", str_max_length=512, str_strip_whitespace=True)
     problem: str = Field(min_length=1)
     basis: Literal["observed", "inferred"]
-    frequency: str = ""
-    synthetic_example: str = Field("", validation_alias=AliasChoices("synthetic_example", "example"))
-    recommendation: str = ""
+    frequency: str = Field(default_factory=str)
+    synthetic_example: str = Field(default_factory=str, validation_alias=AliasChoices("synthetic_example", "example"))
+    recommendation: str = Field(default_factory=str)
+
+
+class _Findings(BaseModel):
+    findings: List[_Finding]
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_list(cls, value: Any) -> Any:
+        return {"findings": value} if isinstance(value, list) else value
 
 
 class _Decision(BaseModel):
@@ -256,24 +265,28 @@ class _HistoryChat:
                 return batch.released()
             if started or not 1 <= days <= 90 or (report != "findings" and days != 7):
                 return "Use one review per turn, 1–90 days for findings or 7 days for counts."
-            started = True
             review = _Review(self.os, request)
             review.kind = component_type
             review.component = component_id
             review.window = (review.end - days * 86400, review.end)
-            await review._authorized()
+            try:
+                await review._authorized()
+            except PermissionError:
+                return "History unavailable for this component. Check access and retry with the exact component ID."
+            # Another parallel call may have started while we checked access.
+            if started:
+                return "Use one review per turn."
+            started = True
             if report != "findings":
                 return await _counts(review, report)
             # The review output is never a tool result, even if it looks safe.
-            window = f"Fixed review interval [{_iso(review.window[0])}, {_iso(review.window[1])}). All tools use this interval. Omit date arguments."
-            content = await _investigate(review, objective, f"{_INSTRUCTIONS}\n{window}\n{_PRIVATE}")
-            try:
-                findings = TypeAdapter(List[_Finding]).validate_json(content)[:5]
-            except ValidationError:
-                review.partial = True
-                findings = []
-            if not review.has_evidence:
-                findings = []
+            window = f"Fixed review interval [{_iso(review.window[0])}, {_iso(review.window[1])}). Omit date arguments unless narrowing this interval."
+            content = await _investigate(
+                review, objective, f"{_INSTRUCTIONS}\n{window}\n{_PRIVATE}", output_schema=_Findings
+            )
+            if not isinstance(content, _Findings):
+                return "The private reviewer returned invalid findings. Retry the review in a new turn."
+            findings = content.findings[:5] if review.has_evidence else []
             await review._authorized()
             key = secrets.token_urlsafe(24)
             coverage = {**_coverage(review), "inspected_runs": len(review.inspected)}

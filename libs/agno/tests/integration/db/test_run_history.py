@@ -152,7 +152,7 @@ async def test_public_review_classifies_sessions_before_search_and_counts(db):
         fields = {kind + "_id": allowed[kind][0]}
         for label, origins in [
             ("public", ["public", "public"]),
-            ("mixed", ["private", "public"]),
+            ("mixed", [None, "public"]),
             ("legacy", [None]),
             ("private", ["private"]),
         ]:

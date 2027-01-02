@@ -142,7 +142,7 @@ def review(db: SqliteDb, interactive=False) -> str:
                 "run_id": sid,
                 "agent_id": "docs-agent",
                 "created_at": now,
-                "origin": "public" if i < 2 else "private",
+                **({"origin": "public"} if i < 2 else {}),
                 "input": {"input_content": "How do I persist sessions in PostgreSQL?"},
                 "content": "Visit the homepage.",
                 "status": "COMPLETED",

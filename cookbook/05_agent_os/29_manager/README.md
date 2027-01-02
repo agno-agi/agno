@@ -464,8 +464,9 @@ offline model.
 
 History review is off by default. Set `OSManager(review_history="public")`
 to review only sessions whose top-level turns were all admitted through the
-public surface. AgentOS records admission on new runs, independently of reader
-identity and metadata. Private API traffic, service accounts, mixed sessions
+public surface. Only these runs carry `origin="public"`. Other runs omit the
+field, and continuing a run clears it. Reader identity and metadata do not
+establish public admission. Private API traffic, service accounts, mixed sessions
 and old runs without a recorded origin are excluded. Marking an agent public
 today does not reclassify earlier traffic. Set `review_history=True` only if
 private and older runs should also be eligible.

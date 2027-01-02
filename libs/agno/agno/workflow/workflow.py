@@ -6749,7 +6749,7 @@ class Workflow:
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
-        run_response.origin = "private"
+        run_response.origin = None
 
         # A workflow given only a name gets its id on its first run, so a new instance has none yet.
         # It takes the paused run's: the agents and teams it continues are marked with it.
@@ -8819,7 +8819,7 @@ class Workflow:
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
-        run_response.origin = "private"
+        run_response.origin = None
 
         # A workflow given only a name gets its id on its first run, so a new instance has none yet.
         # It takes the paused run's: the agents and teams it continues are marked with it.

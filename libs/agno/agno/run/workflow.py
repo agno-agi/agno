@@ -820,7 +820,7 @@ class WorkflowRunOutput:
     # Kind of pause currently active: "step" or "executor". None when not paused.
     pause_kind: Optional[Union[PauseKind, str]] = None
 
-    # Transport admission at creation. Missing on historical runs with unknown provenance.
+    # Only runs admitted through the public surface carry an origin.
     origin: Optional[str] = None
 
     @property

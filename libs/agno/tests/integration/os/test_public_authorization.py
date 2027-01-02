@@ -151,17 +151,24 @@ def test_public_chat_and_authenticated_control_plane_share_one_app(runtime):
     assert runtime.limiter.calls == ["run"]
 
 
-def test_public_history_origin_comes_from_admission(runtime):
+@pytest.mark.parametrize("kind", ["agent", "team"])
+def test_public_history_origin_comes_from_admission(runtime, kind):
     from agno.db.sql.history import HistoryQuery
+    from agno.team import Team
 
+    if kind == "team":
+        team = Team(id="docs", db=runtime.db, model=AnswerModel(), members=[], telemetry=False)
+        runtime.os.teams = [team]
+        runtime.surface.teams = [team]
+    route = f"/{kind}s/docs/runs"
     client = TestClient(runtime.os.get_app())
     fields = {"message": "hello", "stream": "false"}
-    public = client.post("/agents/docs/runs", data=fields)
-    private = client.post(
-        "/agents/docs/runs", data={**fields, "metadata": json.dumps({"origin": "public"})}, headers=auth()
-    )
+    public = client.post(route, data=fields)
+    private = client.post(route, data={**fields, "metadata": json.dumps({"origin": "public"})}, headers=auth())
     assert public.status_code == private.status_code == 200
-    part = runtime.db._query_run_history({"agent": ["docs"]}, HistoryQuery(1, int(time.time()) + 5, public_only=True))
+    assert "origin" not in private.json()
+    assert "origin" not in runtime.db.get_run(private.json()["run_id"], deserialize=False)["run_data"]
+    part = runtime.db._query_run_history({kind: ["docs"]}, HistoryQuery(1, int(time.time()) + 5, public_only=True))
     assert [row["run_id"] for row in part["runs"]] == [public.json()["run_id"]]
 
 
@@ -852,6 +859,7 @@ def test_selected_workflow_poll_with_manual_jwt_middleware(runtime):
     response = client.post(route, headers=auth(token([run])), data={"message": "{}", "stream": "false"})
     assert response.status_code == 200, response.text
     result = response.json()
+    assert runtime.db.get_run(result["run_id"]).origin == "public"
     poll = route + "/" + result["run_id"]
     params = {"session_id": result["session_id"]}
     assert client.get(poll, headers=auth(token([read])), params=params).status_code == 200
