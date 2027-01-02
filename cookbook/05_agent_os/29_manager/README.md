@@ -117,6 +117,56 @@ To try the notebook and memory tools:
 Each serving example uses its own SQLite file under `tmp/`, so conversations,
 notes and published components persist between runs. Use PostgreSQL in production.
 
+## Manage saved evals in chat
+
+Enable `OSManager(manage_evals=True)` on an AgentOS with a local SQLite or
+PostgreSQL database. This adds three tools to Platform Builder. Super Agent
+delegates eval work to it. To give the same tools to another agent, use
+`from agno.tools.eval import EvalTools` and pass `EvalTools(agent_os)`.
+
+- “Save an eval for preferences across sessions. Include a same-session control.”
+  The builder can find an existing suite with `get_evals` and create or replace
+  its cases with `save_eval_suite`. An edit requires the revision it read.
+- “Run that suite against Docs Agent.” `run_eval_suite` runs the selected
+  revision in the foreground and returns a summary and run ID. A conversation
+  label links turns inside one execution. Give each reader turn its own case.
+  For tool routing, use `expected_tool_calls` alone. Adding `criteria` runs a model judge.
+- “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
+  `compare_with` when running. Both runs must use the same suite revision.
+
+Give maintainers `evals:read`, `evals:write` and run permission for each target.
+Use synthetic cases and test-safe targets. Test sessions are fresh, but real
+tools can still write to external services and model calls can incur charges.
+Each chat execution runs at most 20 cases by default.
+
+Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
+models drive real manager chat requests and database operations. With private
+history, Studio copy and pinned eval targets available it also reviews a
+synthetic reader conversation and compares two unpublished drafts.
+
+For an interactive session, set `OPENAI_API_KEY` and add `--chat` to the command.
+This mode uses paid OpenAI calls for the two reader examples and your
+conversation. The demo signs short-lived tokens locally. The reader can only
+run Docs Agent. The editor can run Super Agent, inspect the local registry,
+manage evals and Studio components, and run the original and its Studio copy.
+The editor can also review Docs Agent history when private review is enabled.
+Grant history access only to trusted maintainers. The model provider receives
+the evidence it reviews. Use synthetic inputs in this demo.
+
+Try these messages in order. Skip the private review if history is disabled.
+The final three steps require Studio copy and versioned eval targets.
+
+1. “/review On the question about starting a new session, did Docs Agent call the right guide? Check the tool calls. We expect memory_guide for future sessions and history_guide for the current chat.”
+2. “Save an eval for Docs Agent with one reader turn per case. Use three synthetic inputs. 1. How do I recall preferences during this chat? 2. What if I start a new chat tomorrow? 3. How do I refer to earlier messages in this chat? Link the first two turns, keep the third independent. Check tool calls only, expecting history_guide, memory_guide and history_guide respectively. Show me the saved inputs and session grouping.”
+3. Type `/restart` to reopen AgentOS with the same database. Then ask “Run the saved suite on the original docs-agent. Show the actual and expected tools for each case.”
+4. “Copy docs-agent into Studio as docs-agent-studio. Test draft v1 on that same suite and compare it with the original. Keep it unpublished.”
+5. “If v1 reproduced the failure, fix its instructions in a new draft. Use memory_guide for future sessions and history_guide for the current chat. Test draft v2 on the same suite against v1. Keep it unpublished.”
+6. “Compare v1 and v2 for me. Did anything regress? Verify both are still drafts.”
+
+Type `/quit` to discard the temporary SQLite database. The example deliberately
+routes all preference questions to the history guide at first. The checks measure
+which guide was called. They do not evaluate the accuracy of the answer.
+
 ## Check regular-user access without a model call
 
 Set `JWT_VERIFICATION_KEY` to a local development signing key of at least 32

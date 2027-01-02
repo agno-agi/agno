@@ -121,6 +121,8 @@ class OSManager:
             invocation. Defaults to 96; None disables the limit. Each delegation has
             its own budget, not a shared run-wide budget. Offloaded-result read-back
             tools retain their existing exemption from both limits.
+        manage_evals: Give Platform Builder tools to save, run and compare evals. Enable only for
+            deployments where running the target's tools on test inputs is safe.
         report_finished_work: Tell a conversation when a Task or background run it started has
             finished, without waiting for the person's next message. Chat reports use a model
             run. Slack posts background results directly in the originating thread. Enabled by
@@ -152,6 +154,7 @@ class OSManager:
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
     decision_model: Optional["DecisionModel"] = None
+    manage_evals: bool = False
     # Accept the old keyword only to explain how to migrate without granting write access.
     knowledge: InitVar[Optional[Any]] = None
     history_review: bool = False
@@ -169,6 +172,8 @@ class OSManager:
             )
         if not self.name or not self.name.strip():
             raise ValueError("OSManager.name must not be empty")
+        if type(self.manage_evals) is not bool:
+            raise TypeError("OSManager.manage_evals must be a bool.")
         if self.num_history_runs < 0:
             raise ValueError("OSManager.num_history_runs must not be negative")
         if self.notes is not None:
