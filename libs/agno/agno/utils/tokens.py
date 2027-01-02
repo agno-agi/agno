@@ -37,27 +37,20 @@ def _get_tiktoken_encoding(model_id: str):
 
 @lru_cache(maxsize=16)
 def _get_hf_tokenizer(model_id: str):
+    model_id = model_id.lower()
+    if "llama-3" in model_id or "llama3" in model_id:
+        name = "Xenova/llama-3-tokenizer"
+    elif "llama-2" in model_id or "llama2" in model_id or "replicate" in model_id:
+        name = "hf-internal-testing/llama-tokenizer"
+    elif "command-r" in model_id:
+        name = "Xenova/c4ai-command-r-v01-tokenizer"
+    else:
+        return None
+
     try:
         from tokenizers import Tokenizer
 
-        model_id = model_id.lower()
-
-        # Llama-3 models use a different tokenizer than Llama-2
-        if "llama-3" in model_id or "llama3" in model_id:
-            return Tokenizer.from_pretrained("Xenova/llama-3-tokenizer")
-
-        # Llama-2 models and Replicate models (LiteLLM uses llama tokenizer for replicate)
-        if "llama-2" in model_id or "llama2" in model_id or "replicate" in model_id:
-            return Tokenizer.from_pretrained("hf-internal-testing/llama-tokenizer")
-
-        # Cohere command-r models have their own tokenizer
-        if "command-r" in model_id:
-            return Tokenizer.from_pretrained("Xenova/c4ai-command-r-v01-tokenizer")
-
-        return None
-    except ImportError as e:
-        log_warning(f"tokenizers not installed. Please install it using `pip install tokenizers`.: {str(e)}")
-        return None
+        return Tokenizer.from_pretrained(name)
     except Exception:
         return None
 

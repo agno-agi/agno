@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Dict, List, NoReturn, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, NoReturn, Optional, Tuple
 
 from agno.exceptions import EmbeddingError
 from agno.utils.log import log_warning
@@ -9,7 +9,13 @@ def raise_embedding_error(error: Exception, model_id: Optional[str] = None, prov
     """Re-raise a provider exception as an ``EmbeddingError``, preserving its status code."""
     if isinstance(error, EmbeddingError):
         raise error
+    raise _embedding_error(error, model_id, provider) from error
 
+
+def _embedding_error(error: Exception, model_id: Optional[str], provider: Optional[str]) -> EmbeddingError:
+    """Classify a provider failure before deciding whether to retry the batch."""
+    if isinstance(error, EmbeddingError):
+        return error
     status_code = getattr(error, "status_code", None)
     if not isinstance(status_code, int):
         # Some SDKs expose the HTTP status on a nested response object instead
@@ -19,14 +25,14 @@ def raise_embedding_error(error: Exception, model_id: Optional[str] = None, prov
             # botocore reports it under a response metadata dict
             status_code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
 
-    raise EmbeddingError(
+    return EmbeddingError(
         f"Failed to generate embedding: {error}",
         # None when the provider reported no HTTP status, so classification falls back to
         # the message text rather than reading a synthesized code as the provider's word.
         status_code=status_code if isinstance(status_code, int) else None,
         model_id=model_id,
         provider=provider,
-    ) from error
+    )
 
 
 def first_embedding(entries: Optional[List[Any]], provider: Optional[str] = None) -> Optional[Any]:
@@ -111,6 +117,19 @@ class Embedder:
     dimensions: Optional[int] = 1536
     enable_batch: bool = False
     batch_size: int = 100  # Number of texts to process in each API call
+
+    # Some providers accept separate sync and async SDK clients. A lazy cache
+    # populated by search or insert must never override a caller's gateway.
+    _client_fields: ClassVar[Optional[Tuple[str, str]]] = None
+
+    def _configured_clients(self) -> Tuple[Any, Any]:
+        if not self._client_fields:
+            return None, None
+        sync, asynchronous = (getattr(self, field) for field in self._client_fields)
+        return (
+            sync if sync is not getattr(self, "_default_client", None) else None,
+            asynchronous if asynchronous is not getattr(self, "_default_async_client", None) else None,
+        )
 
     def get_embedding(self, text: str) -> List[float]:
         raise NotImplementedError

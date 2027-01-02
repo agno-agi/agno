@@ -138,6 +138,10 @@ class AgentOSScope(str, Enum):
     - knowledge:read - View and search knowledge
     - knowledge:write - Add and update knowledge
     - knowledge:delete - Delete knowledge
+    - knowledge:<id>:refresh - Start, inspect and cancel own refreshes
+    - knowledge:<id>:read - Inspect all refreshes. Combine with refresh to cancel any of them.
+    - knowledge:<id>:force - Allow a drop below half the published page count
+    - knowledge:<id>:reindex - Regenerate embeddings
     - filesystem:read - Browse, read and search AgentOS and agent filesystems
     - metrics:read - View metrics
     - metrics:write - Refresh metrics
@@ -777,6 +781,15 @@ def get_required_scopes_for_route(scope_mappings: Dict[str, List[str]], method: 
         List of required scopes. Empty list [] means no scopes required (allow access).
         Routes not present in scope_mappings also return [], allowing access.
     """
+    scopes = _mapped_scopes(scope_mappings, method, path)
+    # A HEAD request without its own mapping is served by the GET handler, so it needs the GET route's scopes.
+    if scopes is None and method == "HEAD":
+        scopes = _mapped_scopes(scope_mappings, "GET", path)
+    return scopes if scopes is not None else []
+
+
+def _mapped_scopes(scope_mappings: Dict[str, List[str]], method: str, path: str) -> Optional[List[str]]:
+    """The scopes mapped for ``method`` and ``path``, or None when no mapping matches."""
     found = _first_mapping(scope_mappings, method, path)
     for old, new in RENAMED_ROUTE_PREFIXES.items():
         if not _under_prefix(path.removesuffix("\n"), new) or (
@@ -786,7 +799,7 @@ def get_required_scopes_for_route(scope_mappings: Dict[str, List[str]], method: 
         legacy = _first_mapping(scope_mappings, method, old + path[len(new) :])
         if legacy is not None and _under_prefix(legacy[0].split(" ", 1)[1], old):
             return legacy[1]
-    return found[1] if found is not None else []
+    return found[1] if found is not None else None
 
 
 def get_resource_context_from_path(path: str) -> Tuple[Optional[str], Optional[str]]:

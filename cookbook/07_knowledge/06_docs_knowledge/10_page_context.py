@@ -26,8 +26,8 @@ agent = Agent(
     db=db,
     add_history_to_context=True,
     instructions="Answer from the supplied documentation. Cite page URLs and search for missing details.",
-    context=docs.context(include_previous_query=True, expansion_timeout=2),
-    tools=[search],
+    context=docs.context(),
+    tools=[search, docs.read_tool()],
 )
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 from dataclasses import asdict
-from typing import Any, List, Optional, Set, Type, Union, get_type_hints
+from typing import Any, List, Optional, Set, Tuple, Type, get_args, get_origin, get_type_hints
 
 
 def isinstanceany(obj: Any, class_list: List[Type]) -> bool:
@@ -66,33 +66,41 @@ def is_typed_dict(cls: Type[Any]) -> bool:
 
 def check_type_compatibility(value: Any, expected_type: Type) -> bool:
     """Basic type compatibility checking."""
-    from typing import get_args, get_origin
-
-    # Handle None/Optional types
-    if value is None:
-        return (
-            type(None) in get_args(expected_type) if hasattr(expected_type, "__args__") else expected_type is type(None)
-        )
-
-    # Handle Union types (including Optional)
-    origin = get_origin(expected_type)
-    if origin is Union:
-        return any(check_type_compatibility(value, arg) for arg in get_args(expected_type))
-
-    # Handle List types
-    if origin is list or expected_type is list:
-        if not isinstance(value, list):
-            return False
-        if origin is list and get_args(expected_type):
-            element_type = get_args(expected_type)[0]
-            return all(check_type_compatibility(item, element_type) for item in value)
-        return True
-
-    if expected_type in (str, int, float, bool):
-        return isinstance(value, expected_type)
+    from agno.utils.json_schema import is_origin_union_type
 
     if expected_type is Any:
         return True
+
+    if expected_type is float:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    origin = get_origin(expected_type)
+    args = get_args(expected_type)
+    if is_origin_union_type(origin):
+        return any(check_type_compatibility(value, arg) for arg in args)
+
+    if value is None:
+        return expected_type is type(None)
+
+    if origin in (list, set, dict, tuple):
+        # JSON arrays arrive as lists. Validate their contents without converting or deduplicating them.
+        is_array = origin in (set, tuple) and isinstance(value, list)
+        if not isinstance(value, origin) and not is_array:
+            return False
+        if not args:
+            # tuple[()] requires an empty tuple, unlike an unsubscripted typing.Tuple.
+            return origin is not tuple or expected_type is Tuple or not value
+        if origin is dict:
+            key_type, value_type = args
+            return all(
+                check_type_compatibility(k, key_type) and check_type_compatibility(v, value_type)
+                for k, v in value.items()
+            )
+        if origin is tuple and not (len(args) == 2 and args[1] is Ellipsis):
+            return len(value) == len(args) and all(
+                check_type_compatibility(item, item_type) for item, item_type in zip(value, args)
+            )
+        return all(check_type_compatibility(item, args[0]) for item in value)
 
     try:
         return isinstance(value, expected_type)

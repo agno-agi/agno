@@ -1,18 +1,21 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 
-from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings
+from pydantic import AliasChoices, Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing_extensions import Self
 
 
 class AgentOSSettings(BaseSettings):
-    """AgentOS settings. Explicit values override environment variables such as DOCS_ENABLED and OS_SECURITY_KEY."""
+    """AgentOS settings. Explicit values override environment variables such as API_DOCS_ENABLED and OS_SECURITY_KEY."""
+
+    model_config = SettingsConfigDict(env_prefix_target="all")
 
     env: str = "dev"
 
     # Set to False to disable Swagger UI, ReDoc and the OpenAPI schema.
-    docs_enabled: bool = True
+    api_docs_enabled: bool = Field(default=True, validation_alias=AliasChoices("api_docs_enabled", "docs_enabled"))
 
     # Set to False to stop calculating metrics; the metrics already calculated are still served
     metrics_calculation_enabled: bool = True
@@ -44,6 +47,13 @@ class AgentOSSettings(BaseSettings):
     # Cors origin list to allow requests from.
     # This list is set using the set_cors_origin_list validator
     cors_origin_list: Optional[List[str]] = Field(default=None, validate_default=True)
+
+    def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> Self:
+        # Pydantic applies copy updates without resolving validation aliases.
+        if update and "docs_enabled" in update:
+            update = dict(update)
+            update.setdefault("api_docs_enabled", update.pop("docs_enabled"))
+        return super().model_copy(update=update, deep=deep)
 
     @field_validator("cors_origin_list", mode="before")
     def set_cors_origin_list(cls, cors_origin_list):

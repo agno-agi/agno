@@ -1,9 +1,10 @@
-"""A dict given to an agent or team, directly or through a workflow step, must reach the model."""
+"""Structured data and scalar step results must reach the agent or team model."""
 
 import json
 from typing import Any, AsyncIterator, Dict, Iterator, List
 
 import pytest
+from pydantic import BaseModel, RootModel, StrictBool, StrictFloat, StrictInt
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
@@ -65,8 +66,8 @@ def _workflow(model: _RecordingModel, **step_kwargs: Any) -> Workflow:
     )
 
 
-def _team(model: _RecordingModel) -> Team:
-    return Team(name="reviewers", members=[Agent(name="member", model=_RecordingModel())], model=model)
+def _team(model: _RecordingModel, **kwargs: Any) -> Team:
+    return Team(name="reviewers", members=[Agent(name="member", model=_RecordingModel())], model=model, **kwargs)
 
 
 def _assert_saw(model: _RecordingModel, expected: Dict[str, Any] = ORDER) -> None:
@@ -160,6 +161,66 @@ def test_agent_step_receives_empty_dict_from_previous_step():
 
     # The agent gets the empty result, not the workflow input
     _assert_saw(model, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [0, 1, False, True, 0.0, 2.5])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("executor", ["agent", "team"])
+@pytest.mark.parametrize("typed", [False, True])
+async def test_scalar_step_output_reaches_model(content, stream, use_async, executor, typed):
+    model = _RecordingModel()
+    # Strict schemas reject values converted to strings before validation.
+    schemas = {bool: RootModel[StrictBool], int: RootModel[StrictInt], float: RootModel[StrictFloat]}
+    schema = schemas[type(content)] if typed else None
+    if executor == "agent":
+        step = Step(name="review", agent=Agent(model=model, input_schema=schema))
+    else:
+        step = Step(name="review", team=_team(model, input_schema=schema))
+    workflow = Workflow(
+        name="invoices",
+        steps=[Step(name="count", executor=lambda step_input: StepOutput(content=content)), step],
+    )
+
+    if use_async:
+        if stream:
+            async for _ in workflow.arun("original prompt", stream=True):
+                pass
+        else:
+            await workflow.arun("original prompt")
+    elif stream:
+        list(workflow.run("original prompt", stream=True))
+    else:
+        workflow.run("original prompt")
+
+    assert model.user_messages == [json.dumps(content)]
+
+
+@pytest.mark.parametrize("executor", ["agent", "team"])
+@pytest.mark.parametrize("content", [0, False, 0.0, 42])
+def test_object_schema_receives_scalar_for_validation(executor, content):
+    class Invoice(BaseModel):
+        count: int
+
+    model = _RecordingModel()
+    if executor == "agent":
+        review = Step(name="review", agent=Agent(model=model, input_schema=Invoice))
+    else:
+        review = Step(name="review", team=_team(model, input_schema=Invoice))
+    workflow = Workflow(
+        name="invoices",
+        steps=[
+            Step(name="count", executor=lambda step_input: StepOutput(content=content)),
+            review,
+        ],
+    )
+
+    result = workflow.run({"count": 99})
+
+    assert not result.step_results[-1].success
+    assert f"Cannot validate {type(content)} against input_schema" in result.step_results[-1].error
+    assert model.user_messages == []
 
 
 @pytest.mark.parametrize("content", [None, "", []])

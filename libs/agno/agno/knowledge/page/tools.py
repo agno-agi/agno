@@ -60,6 +60,7 @@ def command_mcp_tools(
     unavailable_message: Optional[str] = None,
 ) -> Toolkit:
     from agno.knowledge.page._commands import EMPTY_INDEX
+    from agno.knowledge.page.context import _record_revisions
 
     PageCommandResult(text="").bounded(max_output_bytes)
     for message in (empty_index_message, unavailable_message):
@@ -70,33 +71,24 @@ def command_mcp_tools(
         ):
             raise ValueError("Command messages must be nonempty and fit max_output_bytes")
 
-    def unavailable() -> ToolResult:
+    def unavailable(run_context: Any) -> ToolResult:
+        _record_revisions(run_context)
         return ToolResult(content=unavailable_message or "page_unavailable", is_error=True)
 
     def present(result: PageCommandResult, run_context: Any) -> PageCommandResult | ToolResult:
         if shared:
             from agno.fs.errors import InvalidPathError
-            from agno.knowledge.page.context import _record_revisions
             from agno.knowledge.page.search import to_site_path
 
             if result.empty_index:
+                _record_revisions(run_context)
                 return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
             if "page_unavailable" in result.errors or "command_failed" in result.errors:
                 log_warning(f"Page command failed: {', '.join(result.errors)}")
-                return unavailable()
+                return unavailable(run_context)
 
-            # The model receives this text, including pages read before a later operand failed.
-            def site_revisions() -> Iterator[tuple[str, str]]:
-                for path, revision in result._read_revisions.items():
-                    try:
-                        site_path = to_site_path(path)
-                    except (ValueError, InvalidPathError):
-                        continue  # A stored name with no site path cannot be cited.
-                    yield site_path, revision
-
-            if result._read_revisions:
-                _record_revisions(run_context, site_revisions())
             text = result.text
+            visible = len(text)
             if result.truncated and not result.continuation:
                 # A byte cut can discard the error on a later operand. Put the
                 # notice and diagnostic first, then bound the combined text.
@@ -104,6 +96,18 @@ def command_mcp_tools(
                 if result._first_file_error:
                     notice += "\n" + result._first_file_error
                 text = PageCommandResult(text=notice + "\n" + text).bounded(max_output_bytes).text
+                visible = len(text) - len(notice) - 1
+
+            # Only the final prefix reaches the model, even on partial success.
+            def site_revisions() -> Iterator[tuple[str, str]]:
+                for path, revision in result._visible_revisions(visible).items():
+                    try:
+                        site_path = to_site_path(path)
+                    except (ValueError, InvalidPathError):
+                        continue  # A stored name with no site path cannot be cited.
+                    yield site_path, revision
+
+            _record_revisions(run_context, site_revisions())
             return ToolResult(content=text, is_error=result.is_error)
         if result.is_error:
             from fastmcp.exceptions import ToolError
@@ -120,7 +124,7 @@ def command_mcp_tools(
             from agno.knowledge.page._coordinator import _failure
 
             log_warning(f"Page command failed: {_failure(exc)}")
-            return unavailable()
+            return unavailable(run_context)
         return present(result, run_context)
 
     async def aquery_pages(command: str, *, run_context: Any = None) -> Any:
@@ -132,7 +136,7 @@ def command_mcp_tools(
             from agno.knowledge.page._coordinator import _failure
 
             log_warning(f"Page command failed: {_failure(exc)}")
-            return unavailable()
+            return unavailable(run_context)
         return present(result, run_context)
 
     for entrypoint in (query_pages, aquery_pages):
@@ -320,3 +324,52 @@ def page_search_tool(
     function.title = title
     function.annotations = dict(READ_ONLY)
     return function
+
+
+def page_read_tool(
+    knowledge: Knowledge, *, tool_name: str, title: Optional[str], description: Optional[str]
+) -> Toolkit:
+    from agno.fs.errors import InvalidPathError
+    from agno.knowledge.page.context import _record_revisions
+    from agno.knowledge.page.search import to_page_path, to_site_path
+    from agno.knowledge.page.types import PageRead
+
+    if not tool_name.strip():
+        raise ValueError("Use a nonempty tool name")
+
+    def present(page: PageRead, run_context: Any) -> ToolResult:
+        path = to_site_path(page.path)
+        _record_revisions(run_context, iter([(path, page.revision)]))
+        result = page.model_copy(update={"path": path})
+        return ToolResult(content=result.model_dump_json(), structured_content=result.model_dump())
+
+    def read_page(
+        path: str, revision: Optional[str] = None, offset: int = 0, max_chars: int = 12000, *, run_context: Any = None
+    ) -> ToolResult:
+        """Read a published page using the path and optional revision from search.
+        Continue with next_offset and the same revision. Request 1 to 24000 characters.
+        If the page changed, search again.
+        """
+        try:
+            page = knowledge.read_page(to_page_path(path), revision=revision, offset=offset, max_chars=max_chars)
+            return present(page, run_context)
+        except (PageError, ValueError, InvalidPathError) as exc:
+            _record_revisions(run_context)
+            return ToolResult(content=tool_error(exc), is_error=True)
+
+    async def aread_page(
+        path: str, revision: Optional[str] = None, offset: int = 0, max_chars: int = 12000, *, run_context: Any = None
+    ) -> ToolResult:
+        try:
+            page = await knowledge.aread_page(to_page_path(path), revision=revision, offset=offset, max_chars=max_chars)
+            return present(page, run_context)
+        except (PageError, ValueError, InvalidPathError) as exc:
+            _record_revisions(run_context)
+            return ToolResult(content=tool_error(exc), is_error=True)
+
+    toolkit = _read_only_toolkit(
+        read_page, aread_page, tool_name=tool_name, title=title, description=description or read_page.__doc__
+    )
+    for function in (toolkit.functions[tool_name], toolkit.async_functions[tool_name]):
+        function.output_schema = PageRead
+    return toolkit

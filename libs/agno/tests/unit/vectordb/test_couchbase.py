@@ -790,6 +790,7 @@ async def test_async_search_scope_level(couchbase_fts, mock_embedder):
             "name": "test doc from kv",
             "content": "test content from kv",
             "meta_data": {"source": "kv_scope"},
+            "content_id": "source_1",
             "embedding": [0.1, 0.2, 0.3],
         }
     }
@@ -820,6 +821,7 @@ async def test_async_search_scope_level(couchbase_fts, mock_embedder):
         assert results[0].id == mock_search_row.id
         assert results[0].name == "test doc from kv"
         assert results[0].meta_data == {"source": "kv_scope"}
+        assert results[0].content_id == "source_1"
 
         # Reset mocks for filter test
         mock_embedder.get_embedding.reset_mock()

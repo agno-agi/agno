@@ -1,4 +1,6 @@
-from typing import List, Optional, TypedDict
+import json
+import sys
+from typing import Any, List, Optional, TypedDict
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
@@ -105,6 +107,119 @@ def strict_pydantic_agent():
 
 
 # TypedDict tests
+class Order(TypedDict):
+    quantities: dict[str, int]
+
+
+def test_typed_dict_order_accepts_integer_quantities():
+    data = {"quantities": {"apple": 2}}
+    assert validate_input(data, Order) == data
+    assert validate_input({"quantities": {}}, Order) == {"quantities": {}}
+
+
+@pytest.mark.parametrize("quantities", [{"apple": "two"}, "invalid", 123, {1: 2}])
+def test_typed_dict_order_rejects_invalid_quantities(quantities):
+    with pytest.raises(ValueError, match="Field 'quantities' expected type"):
+        validate_input({"quantities": quantities}, Order)
+
+
+def test_typed_dict_order_requires_quantities():
+    with pytest.raises(ValueError, match="Missing required fields.*quantities"):
+        validate_input({}, Order)
+
+
+class ContainerInput(TypedDict, total=False):
+    ids: set[int]
+    pair: tuple[str, int]
+    scores: tuple[int, ...]
+    empty: tuple[()]
+    groups: dict[str, list[int]]
+    metadata: dict[str, Any]
+    note: Any
+    count: int
+    price: float
+    coordinates: tuple[float, float]
+    measurements: dict[str, float]
+
+
+@pytest.mark.parametrize("data", [{"price": 2}, {"coordinates": [12, 45.6]}, {"measurements": {"x": 2}}])
+def test_typed_dict_accepts_integers_for_float_fields(data):
+    assert validate_input(json.dumps(data), ContainerInput) == data
+
+
+@pytest.mark.parametrize(
+    "data", [{"price": True}, {"coordinates": [False, 45.6]}, {"measurements": {"x": True}}, {"price": "2"}]
+)
+def test_typed_dict_rejects_non_numbers_for_float_fields(data):
+    with pytest.raises(ValueError, match="expected type"):
+        validate_input(json.dumps(data), ContainerInput)
+
+
+def test_typed_dict_preserves_lists_for_set_and_tuple_fields():
+    data = {"ids": [1, 2, 2], "pair": ["a", 2], "scores": [1, 2], "empty": []}
+    assert validate_input(json.dumps(data), ContainerInput) == data
+    result = validate_input(data, ContainerInput)
+    assert result["ids"] is data["ids"]
+    assert result["pair"] is data["pair"]
+
+
+def test_typed_dict_accepts_null_for_any_and_preserves_bool_for_int():
+    result = validate_input('{"note": null, "count": true}', ContainerInput)
+    assert result["note"] is None
+    assert result["count"] is True
+
+
+@pytest.mark.parametrize("data", [{"pair": ["a", "b"]}, {"pair": ["a"]}, {"ids": [1, "x"]}, {"scores": ["1"]}])
+def test_typed_dict_rejects_invalid_json_arrays(data):
+    with pytest.raises(ValueError, match="expected type"):
+        validate_input(json.dumps(data), ContainerInput)
+
+
+def test_typed_dict_accepts_valid_containers():
+    data = {
+        "ids": {1, 2},
+        "pair": ("apple", 2),
+        "scores": (1, 2, 3),
+        "empty": (),
+        "groups": {"one": [1], "none": []},
+        "metadata": {"unknown": None},
+    }
+    assert validate_input(data, ContainerInput) == data
+    empty = {"ids": set(), "scores": ()}
+    assert validate_input(empty, ContainerInput) == empty
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("ids", 123),
+        ("ids", {1, "two"}),
+        ("pair", "oops"),
+        ("pair", ("apple",)),
+        ("pair", ("apple", 2, 3)),
+        ("pair", (2, "apple")),
+        ("scores", (1, "two")),
+        ("empty", (1,)),
+        ("groups", {"one": [1, "two"]}),
+    ],
+)
+def test_typed_dict_rejects_invalid_containers(field, value):
+    with pytest.raises(ValueError, match=f"Field '{field}' expected type"):
+        validate_input({field: value}, ContainerInput)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="PEP 604 unions require Python 3.10")
+def test_typed_dict_validates_union_with_generic():
+    class Tags(TypedDict):
+        tags: list[str] | None
+
+    for value in (None, ["valid"]):
+        assert validate_input({"tags": value}, Tags) == {"tags": value}
+    for invalid in (123, [1]):
+        with pytest.raises(ValueError, match="Field 'tags' expected type"):
+            validate_input({"tags": invalid}, Tags)
+
+
 def test_typed_dict_agent_validate_input_with_valid_data(typed_dict_agent):
     """Test agent input validation with valid TypedDict data."""
     valid_input = {

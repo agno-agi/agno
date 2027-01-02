@@ -187,3 +187,13 @@ an explicit setup call.
 **Result:** The published page was retrieved at rank 1 with zero evaluation errors.
 
 ---
+
+### 10_page_context.py
+
+**Status:** PASS
+
+**Description:** Ran the example's Agent with a recording model against a restored PostgreSQL documentation index and saved query embeddings. Checked sync and async turns, then invoked the search and read tools.
+
+**Result:** One excerpt message preceded the question in both runs. The wrapped message contained 16,000 characters within the 16,000-character budget. The read returned the revision from search. No live answer generation was used.
+
+---

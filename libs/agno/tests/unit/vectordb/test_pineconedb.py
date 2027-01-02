@@ -37,7 +37,7 @@ def mock_pinecone_index():
     query_response = MagicMock()
     match1 = MagicMock()
     match1.id = "doc_1"
-    match1.metadata = {"text": "Test document 1", "type": "test"}
+    match1.metadata = {"content_id": "source_1", "text": "Test document 1", "type": "test"}
     match1.values = [0.1] * 1024
     match2 = MagicMock()
     match2.id = "doc_2"
@@ -269,6 +269,7 @@ def test_search(mock_pinecone_db, mock_embedder):
     # Check the results
     assert len(results) == 2
     assert results[0].id == "doc_1"
+    assert results[0].content_id == "source_1"
     assert results[0].content == "Test document 1"
     assert results[1].id == "doc_2"
     assert results[1].content == "Test document 2"

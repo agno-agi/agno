@@ -26,7 +26,7 @@ from agno.knowledge.types import ContentType
 from agno.utils.http import async_fetch_with_retry, fetch_with_retry
 from agno.utils.log import log_debug, log_error, log_warning
 
-_LINK_PATTERN = re.compile(r"-\s+\[([^\]]+)\]\(([^)]+)\)(?::\s*(.+))?")
+_LINK_PATTERN = re.compile(r"-\s+\[((?:\\.|[^\\\]])+)\]\(([^)]+)\)(?::\s*(.+))?")
 _LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])(?=\s|\[|$)")
 _LEADING_URL = re.compile(r"<?https?://[^\s<>]+>?", re.IGNORECASE)
 _INLINE_LINK = re.compile(r"\[[^\[\]]+\]\([^\s)]+\)")
@@ -211,7 +211,7 @@ class LLMsTxtReader(Reader):
                     url = urljoin(base_url, url)
                 entries.append(
                     LLMsTxtEntry(
-                        title=link_match.group(1).strip(),
+                        title=re.sub(r"\\([\[\]\\])", r"\1", link_match.group(1).strip()),
                         url=url,
                         description=(link_match.group(3) or "").strip(),
                         section=current_section,
