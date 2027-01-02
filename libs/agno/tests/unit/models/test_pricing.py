@@ -1610,3 +1610,106 @@ async def test_output_review_costs(tmp_path, sqlite, use_async, stream, store_ou
         _check_workflow_cost(workflow, run, 0.10, 3)
     else:
         _check_workflow_cost(workflow, run, 0.07, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sqlite", [False, True])
+@pytest.mark.parametrize("store_outputs", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_group_failure_keeps_completed_charges(tmp_path, sqlite, store_outputs, use_async, stream):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow import Step, Steps, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "group.db")) if sqlite else InMemoryDb()
+    group = Steps(
+        name="prepare",
+        steps=[
+            Step(name="read", agent=Agent(model=model(answer(0.05)), telemetry=False)),
+            _failing_step(),
+        ],
+    )
+    workflow = Workflow(
+        name="job",
+        db=db,
+        telemetry=False,
+        store_executor_outputs=store_outputs,
+        steps=[group, Step(name="check", agent=Agent(model=model(answer(0.02)), telemetry=False))],
+    )
+    run = await _run_workflow(workflow, use_async, stream)
+    assert not run.step_results[0].success and run.step_results[1].success
+    _check_workflow_cost(workflow, run, 0.07, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sqlite", [False, True])
+@pytest.mark.parametrize("as_team", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_group_confirmation_keeps_completed_charges(tmp_path, sqlite, as_team, use_async, stream):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.team import Team
+    from agno.tools import tool
+    from agno.workflow import Step, StepOutput, Steps, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "confirm.db")) if sqlite else InMemoryDb()
+    reader = Agent(model=model(answer(0.02)), telemetry=False)
+
+    def read(step_input):
+        result = reader.run("read")
+        return StepOutput(content=result.content, metrics=result.metrics)
+
+    @tool(requires_confirmation=True)
+    def wait() -> str:
+        """Wait for approval."""
+        return "done"
+
+    call = _tool_call(MessageMetrics(input_tokens=10, output_tokens=2, total_tokens=12, cost=0.05))
+    opts = dict(name="Reviewer", model=model(call, answer(0.03)), tools=[wait], db=db, telemetry=False)
+    review = Step(name="review", team=Team(members=[], **opts)) if as_team else Step(name="review", agent=Agent(**opts))
+    group = Steps(name="prepare", steps=[Step(name="read", executor=read), review])
+    workflow = Workflow(name="job", db=db, telemetry=False, steps=[group])
+    if stream:
+        paused = await _run_workflow(workflow, use_async, stream)
+    elif use_async:
+        paused = await workflow.arun("hi", session_id="s", run_id="r")
+    else:
+        paused = workflow.run("hi", session_id="s", run_id="r")
+    assert paused.is_paused
+    assert paused.metrics.steps["read"].metrics.cost == pytest.approx(0.02)
+    req = paused.step_requirements[-1].executor_requirements[0]
+    req["confirmation"] = True
+    req["tool_execution"]["confirmed"] = True
+    run = await _run_workflow(workflow, use_async, stream, paused)
+    assert not run.is_paused
+    _check_workflow_cost(workflow, run, 0.10, 3)
+
+
+def test_failed_group_retains_unpriced_usage():
+    from agno.db.in_memory import InMemoryDb
+    from agno.workflow import Step, Steps, Workflow
+
+    reader = model(answer())
+    reader.id = "private-reader"
+    group = Steps(
+        name="prepare",
+        steps=[
+            Step(name="read", agent=Agent(model=reader, telemetry=False)),
+            _failing_step(),
+        ],
+    )
+    workflow = Workflow(
+        name="job",
+        db=InMemoryDb(),
+        telemetry=False,
+        store_executor_outputs=False,
+        steps=[group, Step(name="check", agent=Agent(model=model(answer(0.02)), telemetry=False))],
+    )
+    run = workflow.run("hi", session_id="s")
+    for metrics in (run.metrics.totals, workflow.get_session_metrics("s")):
+        assert metrics.cost == pytest.approx(0.02)
+        assert metrics.priced_calls == metrics.unpriced_calls == 1
+    daily = workflow.db.calculate_metrics()[0]["token_metrics"]
+    assert daily["priced_calls"] == daily["unpriced_calls"] == 1 and daily["total_tokens"] == 24

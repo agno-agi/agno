@@ -145,7 +145,6 @@ from agno.workflow.steps import Steps
 from agno.workflow.types import (
     OnError,
     StepInput,
-    StepMetrics,
     StepOutput,
     StepRequirement,
     StepType,
@@ -2932,41 +2931,7 @@ class Workflow:
     ) -> WorkflowMetrics:
         """Aggregate metrics from all step responses into structured workflow metrics"""
         metrics = current_workflow_metrics or WorkflowMetrics(steps={})
-        steps: List[StepMetrics] = []
-
-        def process_step_output(step_output: StepOutput):
-            """Process a single step output for metrics"""
-
-            if isinstance(step_output, list):
-                for item in step_output:
-                    process_step_output(item)
-                return
-            # If this step has nested steps, process them recursively
-            if hasattr(step_output, "steps") and step_output.steps:
-                for nested_step in step_output.steps:
-                    process_step_output(nested_step)
-                return
-
-            # Only leaf executors own usage.
-            if (
-                step_output.step_name
-                and step_output.metrics
-                and step_output.executor_type in ["agent", "team", "workflow", "function"]
-            ):
-                step_metrics = StepMetrics(
-                    step_name=step_output.step_name,
-                    executor_type=step_output.executor_type or "unknown",
-                    executor_name=step_output.executor_name or "unknown",
-                    metrics=step_output.metrics,
-                    step_run_id=step_output.step_run_id,
-                )
-                steps.append(step_metrics)
-
-        # Process all step results
-        for step_result in step_results:
-            process_step_output(cast(StepOutput, step_result))
-
-        metrics._add_steps(steps)
+        metrics._add_step_outputs(step_results)
         if metrics.duration is not None:
             metrics.timer = None
         return metrics

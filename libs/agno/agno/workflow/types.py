@@ -745,6 +745,30 @@ class WorkflowMetrics:
     # A pause can be saved twice. Only new steps contribute to the session.
     _session_step_count = 0
 
+    def _add_step_outputs(self, outputs: Iterable[Union[StepOutput, List[StepOutput]]]) -> None:
+        """Collect leaf usage once, even when a container also reports its own totals."""
+
+        def leaves(items: Iterable[Union[StepOutput, List[StepOutput]]]) -> Iterable[StepMetrics]:
+            for output in items:
+                if isinstance(output, list):
+                    yield from leaves(output)
+                elif output.steps:
+                    yield from leaves(output.steps)
+                elif (
+                    output.step_name
+                    and output.metrics
+                    and output.executor_type in ("agent", "team", "workflow", "function")
+                ):
+                    yield StepMetrics(
+                        step_name=output.step_name,
+                        executor_type=output.executor_type or "unknown",
+                        executor_name=output.executor_name or "unknown",
+                        metrics=output.metrics,
+                        step_run_id=output.step_run_id,
+                    )
+
+        self._add_steps(leaves(outputs))
+
     def _add_steps(self, steps: Iterable[StepMetrics]) -> None:
         """Retain completed attempts even when their outputs are later discarded."""
         seen = {s.step_run_id for s in self.steps.values() if s.step_run_id}
