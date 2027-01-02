@@ -1432,3 +1432,48 @@ def test_direct_searches_skip_content_id_on_legacy_tables(method, mock_engine):
         inspect.return_value.get_columns.return_value = legacy_columns
         getattr(db, method)("returns")
     assert "content_id" not in str(session.execute.call_args.args[0])
+
+
+@pytest.mark.parametrize("distance", list(Distance))
+def test_vector_search_with_zero_similarity_threshold_has_no_distance_cutoff(mock_engine, distance):
+    """A threshold of 0.0 means no cutoff for every distance metric."""
+    from types import SimpleNamespace
+
+    from pgvector.sqlalchemy import Vector
+    from sqlalchemy import Column, MetaData, String, Table
+
+    from agno.vectordb.base import raise_search_errors
+
+    table = Table(
+        "docs",
+        MetaData(),
+        Column("id", String),
+        Column("name", String),
+        Column("content", String),
+        Column("meta_data", String),
+        Column("usage", String),
+        Column("embedding", Vector(2)),
+    )
+    db = PgVector(
+        table_name="docs",
+        db_engine=mock_engine,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+        distance=distance,
+        similarity_threshold=0.0,
+    )
+    db.table = table
+    db.Session = MagicMock()
+    session = db.Session.return_value.__enter__.return_value
+    session.execute.return_value.fetchall.return_value = [
+        SimpleNamespace(
+            id="doc-1", name="doc-1", content="hello", meta_data={}, distance=0.25, embedding=[1.0, 0.0], usage=None
+        )
+    ]
+    token = raise_search_errors.set(True)
+    try:
+        results = db.vector_search("query")
+    finally:
+        raise_search_errors.reset(token)
+    stmt = str(session.execute.call_args.args[0])
+    assert "WHERE" not in stmt
+    assert [doc.id for doc in results] == ["doc-1"]

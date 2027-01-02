@@ -120,6 +120,7 @@ class PgVector(VectorDb):
             create_schema (bool): Whether to automatically create the database schema if it doesn't exist.
                 Set to False if schema is managed externally (e.g., via migrations). Defaults to True.
             similarity_threshold (Optional[float]): Minimum similarity score (0.0-1.0) to filter results.
+                0.0 disables the cutoff.
         """
         if not table_name:
             raise ValueError("Table name must be provided.")
@@ -1147,8 +1148,8 @@ class PgVector(VectorDb):
                     ]
                     stmt = stmt.where(and_(*sqlalchemy_conditions))
 
-            # Apply similarity threshold filter
-            if self.similarity_threshold is not None:
+            # Apply similarity threshold filter (0.0 means no cutoff; L2 cannot convert 0.0 to a distance)
+            if self.similarity_threshold:
                 distance_threshold = score_to_distance_threshold(self.similarity_threshold, self.distance)
                 if self.distance == Distance.max_inner_product:
                     # For inner product, negate threshold since pgvector returns negative values
