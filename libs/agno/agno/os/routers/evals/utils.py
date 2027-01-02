@@ -487,7 +487,7 @@ async def aread_eval_suite_run(
     return cast(Optional[Dict[str, Any]], eval_run)
 
 
-def valid_baseline(row: Optional[Dict[str, Any]], suite_id: str) -> bool:
+def valid_baseline(row: Optional[Dict[str, Any]], suite_id: Optional[str]) -> bool:
     return bool(
         row
         and row.get("eval_type") == "suite"
@@ -762,7 +762,10 @@ async def arun_queued_eval_suite(
             {"component_type": "agent" if target.agent is not None else "team", "component_id": component.id},
         )
         ctx = replace(authority.context, resource_type=None, resource_id=None, action="write")
-        if not await authority.provider.aauthorize_route(ctx, ["evals:write"]):
+        required = ["evals:write"]
+        if "suite_revision" in (eval_run.get("eval_input") or {}):
+            required.append("evals:read")
+        if not await authority.provider.aauthorize_route(ctx, required):
             raise InputCheckError("Service account no longer authorized to run evals")
     selected = eval_suite._resolve(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
@@ -771,6 +774,9 @@ async def arun_queued_eval_suite(
     manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else None
     if len(selected) < len(eval_suite.cases):
         manifest = {**(manifest or {}), "sampled": True}
+    if "suite_revision" in (eval_run.get("eval_input") or {}):
+        # Saved runs carry the exact selection and checks accepted before dispatch.
+        manifest = saved["manifest"]
     if any(row.get("cancelled") for row in saved.get("cases", [])):
         raise RunCancelledException(job["id"])
     finished = [CaseResult._from_dict(c) for c in saved.get("cases", []) if not c.get("skipped")]

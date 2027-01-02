@@ -387,11 +387,7 @@ class BaseDb(ABC):
         else:
             self.metrics_refreshes_table_name = "agno_metrics_refreshes"
         self.eval_table_name = eval_table or "agno_eval_runs"
-        self.eval_suites_table_name = (
-            bound_index_name(type(self).__name__, self.eval_table_name, "_suites")
-            if self.eval_table_name != "agno_eval_runs"
-            else "agno_eval_suites"
-        )
+        self.eval_suites_table_name = bound_index_name(type(self).__name__, self.eval_table_name, "_suites")
         self.knowledge_table_name = knowledge_table or "agno_knowledge"
         self.trace_table_name = traces_table or "agno_traces"
         self.span_table_name = spans_table or "agno_spans"
@@ -3124,11 +3120,7 @@ class AsyncBaseDb(ABC):
         else:
             self.metrics_refreshes_table_name = "agno_metrics_refreshes"
         self.eval_table_name = eval_table or "agno_eval_runs"
-        self.eval_suites_table_name = (
-            bound_index_name(type(self).__name__, self.eval_table_name, "_suites")
-            if self.eval_table_name != "agno_eval_runs"
-            else "agno_eval_suites"
-        )
+        self.eval_suites_table_name = bound_index_name(type(self).__name__, self.eval_table_name, "_suites")
         self.knowledge_table_name = knowledge_table or "agno_knowledge"
         self.trace_table_name = traces_table or "agno_traces"
         self.span_table_name = spans_table or "agno_spans"

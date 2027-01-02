@@ -127,6 +127,12 @@ delegates eval work to it. To give the same tools to another agent, use
 - “Save an eval for preferences across sessions. Include a same-session control.”
   The builder can find an existing suite with `get_evals` and create or replace
   its cases with `save_eval_suite`. An edit requires the revision it read.
+  Add independent checks or a new conversation directly. Changing, removing or
+  reordering existing cases, or adding to an existing conversation, pauses the
+  run once for the whole edit. Render the `eval_suite_edit` field description
+  as plain text and set `approve_eval_edit` to a boolean in the paused tool's
+  input schema before continuing the run. Only an explicit yes applies that
+  proposal at that revision. Synchronous calls refuse protected edits.
 - “Run that suite against Docs Agent.” `run_eval_suite` runs the selected
   revision in the foreground and returns a summary and run ID. A conversation
   label links turns inside one execution. Give each reader turn its own case.
@@ -136,16 +142,22 @@ delegates eval work to it. To give the same tools to another agent, use
   to reject calls to other tools. The default allows extra tools. Both live and saved
   results show the rule used for each case. Adding `criteria` runs a model judge.
 - “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
-  `compare_with` when running. Both runs must use the same suite revision.
+  `compare_with` when running. Both runs must belong to the same suite.
+  After an edit, the comparison reports changed checks separately and compares
+  the cases that still match.
 - “Show recent evaluations for the support team.” Filter runs with
   `get_evals(team_id="support")` or use `agent_id` for an individual agent.
 
 Give maintainers `evals:read`, `evals:write` and run permission for each target.
 Use synthetic cases and test-safe targets. Test sessions are fresh, but real
 tools can still write to external services and model calls can incur charges.
-Each chat execution runs at most 20 cases by default. Use a sign-in that
-allows fresh sessions. AgentOS keeps the caller’s tenant settings for each
-case and refuses a run if the verified request and run identities disagree.
+Each chat execution runs at most 20 cases by default. For a larger suite,
+pass `tag` or `case_name` to `run_eval_suite`. Earlier turns in a selected
+conversation run in order and count toward that limit.
+
+Use a sign-in that allows fresh sessions. AgentOS keeps the caller’s tenant
+settings for each case and refuses a run if the verified request and run
+identities disagree.
 
 When calling `EvalTools` from async code on the AgentOS event loop, use
 `await tools.aget_evals(...)`, `await tools.asave_eval_suite(...)` and

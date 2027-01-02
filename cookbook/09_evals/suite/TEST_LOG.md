@@ -75,3 +75,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** The agent called the order lookup tool and passed. Replacing the definition created revision 2. The saved run retained revision 1 and the original question.
 
 ---
+
+### README.md — saved suite SDK example
+
+**Status:** PASS
+
+**Description:** Ran the background rerun example against a local AgentOS app with SQLite and a scripted agent.
+
+**Result:** The client fetched the saved revision, submitted a background run and polled it to completion. Both conversation turns passed.
+
+---

@@ -37,7 +37,7 @@ from agno.os.middleware.user_scope import (
     caller_is_admin,
     get_scoped_user_id,
 )
-from agno.os.routers.evals.saved import attach_saved_eval_routes, suite_run_input_snapshot
+from agno.os.routers.evals.saved import attach_saved_eval_routes, saved_case_fingerprints, suite_run_input_snapshot
 from agno.os.routers.evals.schemas import (
     DeleteEvalRunsRequest,
     EvalRunInput,
@@ -140,12 +140,14 @@ async def _require_eval_read(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Reading a baseline requires evals:read")
 
 
-async def _baseline(request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, suite_id: str) -> Dict[str, Any]:
+async def _baseline(
+    request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, inputs: Dict[str, Any]
+) -> Dict[str, Any]:
     await _require_eval_read(request)
     row = await aread_eval_suite_run(db, run_id, user_id=get_scoped_user_id(request))
     if not row:
         raise HTTPException(status_code=404, detail="Baseline run not found")
-    if not valid_baseline(row, suite_id):
+    if not valid_baseline(row, inputs.get("suite_id")):
         raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
     return row
 
@@ -249,7 +251,7 @@ def attach_routes(
         model_id: Optional[str] = Query(default=None, description="Model ID"),
         filter_type: Optional[EvalFilterType] = Query(default=None, description="Filter type", alias="type"),
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
-        suite_id: Optional[str] = Query(default=None, description="Filter by registered suite ID"),
+        suite_id: Optional[str] = Query(default=None, description="Filter by registered or saved suite ID"),
         status: Optional[EvalRunStatus] = Query(
             default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
         ),
@@ -426,11 +428,9 @@ def attach_routes(
             or not baseline_id
             or baseline_id == candidate_run_id
         ):
-            raise HTTPException(status_code=400, detail="Select two distinct registered suite runs")
-        baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
+            raise HTTPException(status_code=400, detail="Select two distinct suite runs")
+        baseline = await _baseline(request, db, baseline_id, inputs)
         try:
-            if inputs.get("suite_revision") != baseline["eval_input"].get("suite_revision"):
-                raise ValueError("Comparison requires the same saved suite revision")
             return compare_runs(
                 candidate_run_id,
                 candidate["eval_data"],
@@ -964,10 +964,10 @@ def attach_routes(
     ) -> EvalSchema:
         """Run the selected cases of a suite and store the result as one eval run of type suite.
 
-        Shared by the registered-suite and the body-defined routes, so both gate, run and persist
-        the same way; eval_input is the request a client reruns: the posted body, or the suite_id with
-        the body posted to its run route. queue_payload is what a durable queue worker rebuilds the
-        suite from: its db and the suite_id, or the posted body.
+        A saved run carries suite_revision. Rerun it through /saved-eval-suites/{suite_id}/runs
+        with the revision and target. Its eval_input is a historical snapshot. A registered run
+        uses /eval-suites/{suite_id}/runs and an ad hoc run uses POST /eval-suites.
+        The queue worker executes the bound cases for a saved run, even after an edit.
         """
         # Resolved before the run: get_scoped_user_id raises 403 and the suite below makes real model calls.
         # The scheduler sentinel identifies the caller, not the owner: a scheduled run takes the forwarded
@@ -985,7 +985,7 @@ def attach_routes(
         )
         baseline_id = eval_input.get("baseline_run_id")
         if baseline_id:
-            await _baseline(request, db, baseline_id, eval_suite.id)
+            await _baseline(request, db, baseline_id, eval_input)
         selected = eval_suite._resolve(tag=tag, name=name)
         if not selected:
             raise HTTPException(status_code=400, detail="No cases match the given tag or name")
@@ -1014,6 +1014,16 @@ def attach_routes(
                     session_type=SessionType.AGENT if case.agent is not None else SessionType.TEAM,
                     is_admin=caller_is_admin(request),
                 )
+
+        if manifest is not None and "suite_revision" in eval_input:
+            # Saved selections are bound before dispatch, so recover the omitted names
+            # from the full snapshot for comparisons with other samples.
+            fingerprints = saved_case_fingerprints(eval_input["suite_definition"])
+            names = set(manifest["cases"])
+            manifest["suite_revision"] = eval_input["suite_revision"]
+            manifest["case_fingerprints"] = {name: fingerprints[name] for name in names}
+            manifest["filtered"] = [name for name in fingerprints if name not in names]
+            manifest["sampled"] = bool(manifest["filtered"])
 
         if background:
             # A db without the update method could never replace the running row, so it is refused up front,

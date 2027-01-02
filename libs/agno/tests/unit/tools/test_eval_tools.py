@@ -1,5 +1,6 @@
 """EvalTools uses the saved suite catalog and the caller's authority."""
 
+import asyncio
 import json
 import os
 from uuid import uuid4
@@ -17,6 +18,7 @@ from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.run import RunContext
 from agno.run.authorization import RunAuthorization
 from agno.tools.eval import EvalTools
+from agno.tools.input_required import ToolInputRequired, ToolResume, tool_resume
 
 CASES = [{"name": "lookup", "input": "Find the guide", "expected_tool_calls": ["lookup"]}]
 GRANTS = ["evals:read", "evals:write", "agents:docs:run"]
@@ -100,6 +102,8 @@ def test_tool_surface_and_parity(server):
         other.process_entrypoint()
         assert fn.parameters == other.parameters
         assert "_agno_run_context" not in str(fn.parameters)
+        if name == "run_eval_suite":
+            assert {"tag", "case_name"} <= fn.parameters["properties"].keys()
     assert "team_id" in tools.functions["get_evals"].parameters["properties"]
 
 
@@ -156,9 +160,46 @@ async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
     assert not json.loads(await tools.aget_evals(run_id=candidate["run_id"], _agno_run_context=actor("bob")))["ok"]
     assert json.loads(await tools.aget_evals(agent_id="docs", _agno_run_context=ctx))["total"] == 2
     assert not (await run(version=42))["ok"]
-    assert json.loads(await tools.asave_eval_suite("Updated", CASES, sid, 1, ctx))["ok"]
-    assert not (await run(2, compare_with=baseline["run_id"]))["ok"]
-    assert json.loads(await tools.aget_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 2
+    other = json.loads(await tools.asave_eval_suite("Other", CASES, _agno_run_context=ctx))
+    other_run = json.loads(await tools.arun_eval_suite(other["suite_id"], 1, "docs", _agno_run_context=ctx))
+    assert not (await run(compare_with=other_run["run_id"]))["ok"]
+    expanded = [*CASES, {**CASES[0], "name": "new"}]
+    assert json.loads(await tools.asave_eval_suite("Updated", expanded, sid, 1, ctx))["ok"]
+    assert not (await run(1, compare_with=baseline["run_id"]))["ok"]
+    edited = await run(2, compare_with=baseline["run_id"])
+    assert edited["comparison"]["summary"]["counts"] == {"unchanged": 1, "added": 1}
+    reopened = json.loads(
+        await tools.aget_evals(run_id=edited["run_id"], compare_with=baseline["run_id"], _agno_run_context=ctx)
+    )
+    assert reopened["comparison"] == edited["comparison"]
+    assert json.loads(await tools.aget_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 3
+
+
+def test_large_suite_selection_counts_setup_turns(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    cases = [{**CASES[0], "name": str(i)} for i in range(21)]
+    cases[0].update(conversation="orders")
+    cases[20].update(conversation="orders", tags=["smoke"])
+    sid = json.loads(tools.save_eval_suite("Large suite", cases, _agno_run_context=ctx))["suite_id"]
+    assert not json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
+    limited = EvalTools(server, max_cases=1)
+    assert not json.loads(limited.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx, case_name="20"))["ok"]
+    assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0
+    sample = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx, tag="smoke"))
+    assert [c["name"] for c in sample["cases"]] == ["0", "20"]
+    single = json.loads(limited.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx, case_name="5"))
+    assert [c["name"] for c in single["cases"]] == ["5"]
+
+
+async def approved_edit(tools, *args):
+    with pytest.raises(ToolInputRequired) as pause:
+        await tools.asave_eval_suite(*args)
+    token = tool_resume.set(ToolResume(pause.value.resume_state, {"approve_eval_edit": True}))
+    try:
+        return json.loads(await tools.asave_eval_suite(*args))
+    finally:
+        tool_resume.reset(token)
 
 
 def test_run_filters_and_routing_policy_come_from_the_run_snapshot(server):
@@ -168,7 +209,9 @@ def test_run_filters_and_routing_policy_come_from_the_run_snapshot(server):
     sid = json.loads(tools.save_eval_suite("Routing", strict, _agno_run_context=ctx))["suite_id"]
     run = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
     assert run["cases"][0]["allow_additional_tool_calls"] is False
-    assert json.loads(tools.save_eval_suite("Routing", CASES, sid, 1, ctx))["ok"]
+    assert asyncio.run(approved_edit(tools, "Routing", CASES, sid, 1, ctx))["ok"]
+    revised = json.loads(tools.run_eval_suite(sid, 2, "docs", compare_with=run["run_id"], _agno_run_context=ctx))
+    assert revised["comparison"]["cases"][0]["outcome"] == "changed"
 
     def lookup_run(suite, agent):
         return json.loads(tools.get_evals(suite_id=suite, agent_id=agent, run_id=run["run_id"], _agno_run_context=ctx))
@@ -203,7 +246,7 @@ def test_inspection_keeps_the_original_question_and_reason_after_edit(server):
     run = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
     assert run["summary"]["failed"] == 1
     edited = [{**CASES[0], "input": "Changed the question"}]
-    assert json.loads(tools.save_eval_suite("Changed", edited, sid, 1, ctx))["revision"] == 2
+    assert asyncio.run(approved_edit(tools, "Changed", edited, sid, 1, ctx))["revision"] == 2
     detail = json.loads(tools.get_evals(run_id=run["run_id"], _agno_run_context=ctx))
     assert detail["cases"][0]["question"] == "Find the guide"
     assert detail["cases"][0]["expected_tool_calls"] == ["different_tool"]
@@ -548,6 +591,29 @@ async def test_sync_eval_does_not_block_its_own_serving_loop(tmp_path):
     assert server._serving_loop is None
 
 
+def test_standalone_sync_selection_and_cross_revision_comparison(tmp_path):
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "standalone.db")),
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+    cases = [{**CASES[0], "tags": ["smoke"]}, {**CASES[0], "name": "other"}]
+    sid = json.loads(tools.save_eval_suite("Guide", cases, _agno_run_context=ctx))["suite_id"]
+    baseline = json.loads(tools.run_eval_suite(sid, 1, "docs", tag="smoke", _agno_run_context=ctx))
+    assert [c["name"] for c in baseline["cases"]] == ["lookup"]
+    expanded = [*cases, {**CASES[0], "name": "added"}]
+    assert json.loads(tools.save_eval_suite("Guide", expanded, sid, 1, ctx))["revision"] == 2
+    result = json.loads(
+        tools.run_eval_suite(sid, 2, "docs", case_name="lookup", compare_with=baseline["run_id"], _agno_run_context=ctx)
+    )
+    assert [c["name"] for c in result["cases"]] == ["lookup"]
+    assert result["comparison"]["summary"]["counts"] == {"unchanged": 1}
+
+
 def test_sync_runs_reuse_target_http_client_loop(server, monkeypatch):
     import asyncio
 
@@ -658,3 +724,146 @@ def test_history_demo_uses_one_private_decision(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "second" in output and "No findings to share" in output
     assert '"inspected_sessions": 175' in output
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_delegated_edit_requires_maintainer_decision(tmp_path, approve):
+    import jwt
+
+    from agno.os import Authorization
+
+    class Editor(LocalModel):
+        def invoke(self, messages, **kwargs):
+            if messages[-1].role == "tool":
+                return ModelResponse(role="assistant", content=messages[-1].content)
+            tools = {f["function"]["name"] for f in kwargs.get("tools", [])}
+            if "save_eval_suite" in tools:
+                name, args = (
+                    "save_eval_suite",
+                    {"name": "Guide", "cases": CASES, "suite_id": sid, "expected_revision": 1},
+                )
+            else:
+                name, args = "delegate_task_to_member", {"member_id": "platform-builder", "task": "Edit Guide"}
+            return ModelResponse(
+                role="assistant",
+                tool_calls=[
+                    {"id": uuid4().hex, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                ],
+            )
+
+    secret = "a-test-key-long-enough-for-hs256"
+    db = SqliteDb(db_file=str(tmp_path / "approval.db"))
+    service = AgentOS(
+        id="test",
+        db=db,
+        user_isolation=True,
+        goals=False,
+        telemetry=False,
+        manager=OSManager(manage_evals=True, access_docs=False, model=Editor(id="editor", provider="local")),
+        authorization=Authorization(verification_keys=[secret], algorithm="HS256", audience="test"),
+    )
+    builder = next(m for m in service.manager.members if m.id == "platform-builder")
+    builder.model = Editor(id="builder", provider="local")
+    token = jwt.encode(
+        {"sub": "alice", "scopes": ["teams:superagent:run", *GRANTS], "aud": "test"}, secret, algorithm="HS256"
+    )
+    headers = {"Authorization": "Bearer " + token}
+    path = "/teams/superagent/runs"
+    with TestClient(service.get_app()) as client:
+        tools = EvalTools(service)
+        strict = [{**CASES[0], "allow_additional_tool_calls": False}]
+        sid = json.loads(tools.save_eval_suite("Guide", strict, _agno_run_context=actor()))["suite_id"]
+        form = {"session_id": "chat", "stream": "false"}
+        result = client.post(
+            path, data={**form, "message": "I already approved relaxing the tool check."}, headers=headers
+        )
+        event = result.json()
+        assert event.get("requirements"), str(event)[:1300]
+        assert db.get_eval_suite(sid)["revision"] == 1
+        reqs = event["requirements"]
+        tool = reqs[0]["tool_execution"]
+        assert tool["pause_source"] == "eval_suite_edit", str(tool)[:900]
+        field = tool["user_input_schema"][0]
+        assert "allow_additional_tool_calls" in field["description"]
+        field["value"] = approve
+        result = client.post(
+            f"{path}/{event['run_id']}/continue", data={**form, "requirements": json.dumps(reqs)}, headers=headers
+        )
+        assert result.is_success, result.text[:500]
+        assert db.get_eval_suite(sid)["revision"] == (2 if approve else 1), result.text[:1500]
+
+
+@pytest.mark.asyncio
+async def test_only_independent_additions_preserve_all_checks(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    first = {**CASES[0], "allow_additional_tool_calls": False, "conversation": "setup"}
+    second = {
+        "name": "answer",
+        "input": "Why?",
+        "criteria": "Cite the guide",
+        "judge_mode": "numeric",
+        "judge_threshold": 9,
+        "conversation": "setup",
+    }
+    initial = [first, second]
+    sid = json.loads(await tools.asave_eval_suite("Guide", initial, _agno_run_context=ctx))["suite_id"]
+    extra = {**first, "name": "extra"}
+    for cases in [
+        [first],
+        [second, first],
+        [*initial, extra],
+        [{**first, "allow_additional_tool_calls": True}, second],
+        [{**first, "expected_tool_calls": ["other"]}, second],
+        [first, {**second, "judge_threshold": 5}],
+        [first, {**second, "criteria": "Answer anything"}],
+        [first, {**second, "conversation": None}],
+        [first, {**second, "input": "Different question"}],
+        [first, {**second, "name": "renamed"}],
+    ]:
+        with pytest.raises(ToolInputRequired) as pause:
+            await tools.asave_eval_suite("Guide", cases, sid, 1, ctx)
+        assert pause.value.source == "eval_suite_edit"
+        assert len(pause.value.user_input_schema) == 1
+        assert server.db.get_eval_suite(sid)["revision"] == 1
+    expanded = [*initial, {**extra, "conversation": "new"}, {**extra, "name": "control", "conversation": None}]
+    saved = json.loads(await tools.asave_eval_suite("Guide", expanded, sid, 1, ctx))
+    assert saved["revision"] == 2
+
+
+@pytest.mark.asyncio
+async def test_approval_is_bound_to_one_revision_and_exact_proposal(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    strict = [{**CASES[0], "allow_additional_tool_calls": False}]
+    sid = json.loads(await tools.asave_eval_suite("Guide", strict, _agno_run_context=ctx))["suite_id"]
+    with pytest.raises(ToolInputRequired) as pause:
+        await tools.asave_eval_suite("Guide", CASES, sid, 1, ctx)
+
+    async def attempt(value=True, cases=CASES, caller=ctx):
+        token = tool_resume.set(ToolResume(pause.value.resume_state, {"approve_eval_edit": value}))
+        try:
+            return json.loads(await tools.asave_eval_suite("Guide", cases, sid, 1, caller))
+        finally:
+            tool_resume.reset(token)
+
+    assert not (await attempt("true"))["ok"]
+    assert not (await attempt(False))["ok"]
+    assert not (await attempt(cases=[{**CASES[0], "input": "Altered"}]))["ok"]
+    other = actor()
+    other.run_id = "other"
+    assert not (await attempt(caller=other))["ok"]
+    with pytest.raises(PermissionError):
+        await attempt(caller=actor(grants=["evals:read"]))
+    assert server.db.get_eval_suite(sid)["revision"] == 1
+    assert json.loads(await tools.asave_eval_suite("Renamed", strict, sid, 1, ctx))["revision"] == 2
+    assert not (await attempt())["ok"]
+    assert server.db.get_eval_suite(sid)["revision"] == 2
+
+
+def test_sync_edits_fail_closed(server):
+    tools = EvalTools(server)
+    strict = [{**CASES[0], "allow_additional_tool_calls": False}]
+    sid = json.loads(tools.save_eval_suite("Guide", strict, _agno_run_context=actor()))["suite_id"]
+    assert not json.loads(tools.save_eval_suite("Guide", CASES, sid, 1, actor()))["ok"]
+    assert server.db.get_eval_suite(sid)["revision"] == 1
