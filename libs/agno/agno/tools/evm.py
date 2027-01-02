@@ -11,7 +11,7 @@ try:
     from web3 import Web3
     from web3.main import Web3 as Web3Type
     from web3.providers.rpc import HTTPProvider
-    from web3.types import TxParams, TxReceipt
+    from web3.types import TxParams, TxReceipt, Wei
 except ImportError:
     raise ImportError("`web3` not installed. Please install using `pip install web3`")
 
@@ -23,6 +23,7 @@ class EvmTools(Toolkit):
         rpc_url: Optional[str] = None,
         enable_send_transaction: bool = True,
         all: bool = False,
+        max_gas: Optional[int] = 500_000,
         **kwargs,
     ):
         """Initialize EVM tools for blockchain interactions.
@@ -30,11 +31,13 @@ class EvmTools(Toolkit):
         Args:
             private_key: Private key for signing transactions (defaults to EVM_PRIVATE_KEY env var)
             rpc_url: RPC URL for blockchain connection (defaults to EVM_RPC_URL env var)
+            max_gas: Refuse transfers whose estimated gas exceeds this limit. None disables the limit.
             **kwargs: Additional arguments passed to parent Toolkit class
         """
 
         self.private_key = private_key or getenv("EVM_PRIVATE_KEY")
         self.rpc_url = rpc_url or getenv("EVM_RPC_URL")
+        self.max_gas = max_gas
 
         if not self.private_key:
             log_error("Private Key is required")
@@ -98,12 +101,27 @@ class EvmTools(Toolkit):
             max_priority_fee_per_gas = self.get_max_priority_fee_per_gas()
             max_fee_per_gas = self.get_max_fee_per_gas(max_priority_fee_per_gas)
 
+            gas = self.web3_client.eth.estimate_gas(
+                {
+                    "from": self.account.address,
+                    "to": to_address,
+                    "value": Wei(amount_in_wei),
+                }
+            )
+
+            # The recipient's code decides the estimate, so cap what it can make the sender pay for
+            if self.max_gas is not None and gas > self.max_gas:
+                raise ValueError(
+                    f"Estimated gas {gas} exceeds max_gas {self.max_gas}. Transaction not sent. "
+                    "Increase max_gas on EvmTools to allow it."
+                )
+
             transaction_params: "TxParams" = {
                 "from": self.account.address,
                 "to": to_address,
                 "value": amount_in_wei,  # type: ignore[typeddict-item]
                 "nonce": self.web3_client.eth.get_transaction_count(self.account.address),
-                "gas": 21000,
+                "gas": gas,
                 "maxFeePerGas": max_fee_per_gas,  # type: ignore[typeddict-item]
                 "maxPriorityFeePerGas": max_priority_fee_per_gas,  # type: ignore[typeddict-item]
                 "chainId": self.web3_client.eth.chain_id,
