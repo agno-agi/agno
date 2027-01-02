@@ -201,6 +201,8 @@ class TaskCreate(BaseModel):
     context: Optional[List[ContextRef]] = Field(None, max_length=MAX_TASK_CONTEXT_ENTRIES)
     # In progress and later stages need a run, so they are reached through POST /company/tasks/{id}/runs.
     status: Literal["backlog", "ready", "cancelled"] = "backlog"
+    # Who the Task and its runs belong to when the request has no authenticated user. Otherwise ignored.
+    user_id: Optional[str] = Field(None, min_length=1)
 
     @field_validator("title")
     @classmethod

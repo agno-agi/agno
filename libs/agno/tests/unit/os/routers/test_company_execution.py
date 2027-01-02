@@ -116,6 +116,29 @@ def test_missing_executor_at_acceptance_and_registry_only_mount(system):
     assert client.get(f"/company/tasks/{other['id']}", headers=headers()).json()["status"] == "backlog"
 
 
+def test_task_run_is_listed_for_its_creator_without_auth(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    writer = Agent(id="writer", db=db)
+    app = AgentOS(db=db, registry=Registry(agents=[writer]), company=CompanyConfig(), telemetry=False).get_app()
+    queue = QueueWorker(InMemoryQueueStore(), lambda *a, **k: writer, QueueConfig(durable=True), authorization_app=app)
+    queue._company_db = db
+    app.state.queue_worker = queue
+    client = TestClient(app)
+    task = {"title": "Draft", "status": "ready", "executor_type": "agent", "executor_id": "writer", "user_id": "alice"}
+    created = client.post("/company/tasks", json=task)
+    assert created.status_code == 201, created.text
+    started = client.post(f"/company/tasks/{created.json()['id']}/runs")
+    assert started.status_code == 202, started.text
+
+    def sessions(user_id):
+        rows = client.get("/sessions", params={"type": "agent", "user_id": user_id}).json()["data"]
+        return [row["session_id"] for row in rows]
+
+    assert sessions("alice") == [started.json()["session_id"]]
+    assert sessions("bob") == []
+    db.close()
+
+
 def test_published_studio_components_execute_tasks(system):
     client, db, os, queue = system
     for agent_id, stage in (("studio-writer", "published"), ("studio-draft", "draft")):
