@@ -139,10 +139,13 @@ class QueuedJob:
 
 
 def job_is_editable(job: Dict[str, Any]) -> bool:
-    """True while a run ticket's input can still be replaced: queued, never claimed, never continued."""
+    """Allow input edits only for ordinary runs waiting for their first claim."""
+    payload = job.get("payload") or {}
     return (
         job.get("job_type", "run") == "run"
         and job.get("status") == "queued"
         and not job.get("attempt")
-        and not (job.get("payload") or {}).get("continue")
+        and not payload.get("continue")
+        # Refresh options were authorized for the original caller at submission.
+        and (payload.get("scope") or {}).get("source") != "knowledge_refresh"
     )

@@ -928,3 +928,33 @@ def test_private_service_account_http_decisions(runtime):
     assert events[2].metadata["required"] == ["agents:private:read", "agents:private:run"]
     assert events[2].metadata["token"] == token_reference(named, None)
     assert named not in repr(events) and broad not in repr(events)
+
+
+def test_native_refresh_stays_private_on_public_surface(runtime):
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import SyncReport
+    from agno.os.service_accounts import ServiceAccountVerifier
+    from agno.tools.knowledge.management import _knowledge_id
+
+    docs = DocsKnowledge(name="Guide", db=runtime.os.db, url="https://docs.example.org")
+    docs.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
+    runtime.os.knowledge = [docs]
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    app = runtime.os.get_app()
+    runtime.os.db = runtime.db
+    api = TestClient(app)
+    url = "/knowledge/refresh"
+    assert api.post(url).status_code in (401, 404)
+    assert api.post(url, headers=auth(token(["agents:docs:run"]))).status_code == 403
+    headers = auth(_mint_token(runtime.db, [f"knowledge:{_knowledge_id(docs)}:refresh"]))
+    assert api.post(url, json={"force": True}, headers=headers).status_code == 403
+    assert api.get("/config", headers=headers).status_code in (403, 404)
+    result = api.post(url, headers=headers)
+    assert result.status_code == 202, result.text
+    poll = url + "/" + result.json()["run_id"]
+    assert api.get(poll).status_code in (401, 404)
+    assert api.get(poll, headers=headers).status_code == 200
+    assert api.post(poll + "/cancel").status_code in (401, 404)
+    assert api.post(poll + "/cancel", headers=headers).status_code == 200

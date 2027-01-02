@@ -1,70 +1,26 @@
 """Super Agent manages the shared collections of the running AgentOS."""
 
-import asyncio
 import json
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Literal, Optional, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from weakref import ref
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import ValidationError
 
-from agno.exceptions import RunCancelledException
-from agno.knowledge._page_knowledge import _PageKnowledge
 from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.page import PageSyncProgress, SyncReport
+from agno.knowledge.page import SyncReport
 from agno.os.job_queue import NonRetryableJobError
 from agno.os.manager.background_runs import BackgroundRunTools
+from agno.os.services.knowledge import _Request, _run_operation, _target
+from agno.os.services.knowledge import _validate_discovery as _validate_discovery
 from agno.run import RunContext
 from agno.run.authorization import current_authorization
-from agno.run.cancel import araise_if_cancelled
-from agno.run.concurrency import get_worker_ownership
-from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id, _ToolInputError
+from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id
 from agno.utils.live_sequence import LiveSequence
-from agno.utils.log import log_warning, logger
-from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
 
 _WORKFLOW_ID = "manage-knowledge"
-
-
-class _Request(BaseModel):
-    """A bounded request. Resolve all storage, source and embedding settings on the worker."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-    knowledge_id: str = Field(min_length=1, max_length=128)
-    # An optimistic check only. The worker always resolves the live collection.
-    expected_target: Optional[str] = Field(default=None, max_length=36)
-    operation: Literal["ingest_url", "ingest_pages", "refresh_content", "refresh_knowledge"]
-    url: Optional[str] = Field(default=None, min_length=1, max_length=2048)
-    urls: Optional[List[str]] = Field(default=None, min_length=1, max_length=25)
-    content_ids: Optional[List[str]] = Field(default=None, min_length=1, max_length=100)
-    instructions: Optional[str] = Field(default=None, max_length=2000)
-    max_pages: int = Field(default=25, ge=1, le=25)
-
-    @model_validator(mode="after")
-    def check_targets(self) -> "_Request":
-        for name, operation in (("url", "ingest_url"), ("urls", "ingest_pages"), ("content_ids", "refresh_content")):
-            if (getattr(self, name) is not None) != (self.operation == operation):
-                raise ValueError("Supply only the targets required by this operation")
-        if self.url is not None and not self.url.strip():
-            raise ValueError("Supply a public page URL")
-        if self.instructions is not None and self.operation != "ingest_url":
-            raise ValueError("Instructions require URL selection")
-        if len(self.urls or []) > self.max_pages or any(
-            not item.strip() or len(item) > 2048 for item in self.urls or self.content_ids or []
-        ):
-            raise ValueError("Invalid knowledge targets")
-        return self
-
-
-def _target(kb: Knowledge) -> str:
-    # The public knowledge ID covers catalog, table and name. Those can
-    # stay the same across a deployment that replaces the managed site.
-    if isinstance(kb, _PageKnowledge):
-        assert kb.page_store is not None
-        return generate_id(json.dumps([type(kb).__name__, kb.index_url, kb.public_url, kb.page_store.namespace]))
-    return "ordinary"
 
 
 def _inventory(os: Any) -> List[Knowledge]:
@@ -149,97 +105,6 @@ def bind_knowledge(os: Any) -> None:
                 raise ValueError(f"OSManager.tools conflicts with manage_knowledge: {', '.join(sorted(conflicts))}")
         tools.append(managed)
     team.tools = tools
-
-
-def _validate_discovery(discovered: int, published: int) -> None:
-    if published and discovered * 2 < published:
-        raise _ToolInputError(
-            "Discovery returned less than half the published pages. Review the source before synchronizing."
-        )
-
-
-async def _save_progress(db: Any, ctx: RunContext, message: str) -> None:
-    """Update just the live run. A late snapshot must never replace a result or a newer attempt."""
-    update = getattr(db, "update_run_if_matches", None)
-    if update is None:
-        return
-    expected: Dict[str, Any] = {"status": "RUNNING"}
-    owner = get_worker_ownership(ctx.run_id)
-    if owner is not None:
-        if hasattr(db, "update_run_in_session"):
-            expected["queue_attempt"] = owner.attempt
-        else:
-            # SQLite keeps the submitted row pending until the worker saves its result.
-            expected["status"] = "PENDING"
-    try:
-        await asyncio.to_thread(
-            update,
-            run_id=ctx.run_id,
-            session_id=ctx.session_id,
-            user_id=ctx.user_id,
-            expected=expected,
-            fields={"knowledge_progress": message[:512]},
-        )
-    except Exception as exc:
-        log_warning(f"Could not save knowledge progress for {ctx.run_id} ({type(exc).__name__})")
-
-
-async def _run_operation(
-    kb: Knowledge, request: _Request, ctx: RunContext, db: Any
-) -> AsyncGenerator[Union[StepProgress, IngestionReport, SyncReport], None]:
-    """Sample progress and check cancellation even during a silent fetch or discovery."""
-    latest: Optional[StepProgress] = None
-
-    def progress(message: Union[str, PageSyncProgress]) -> None:
-        nonlocal latest
-        if isinstance(message, str):
-            latest = StepProgress(content=message)
-        else:
-            latest = StepProgress(
-                content=f"{message.stage}: {message.processed}/{message.discovered}", data=message.model_dump()
-            )
-
-    async def run() -> Union[IngestionReport, SyncReport]:
-        if isinstance(kb, _PageKnowledge):
-            # Only a full refresh can prune. Exact repairs can tolerate a partial index.
-            return await kb.arefresh(
-                paths=request.content_ids,
-                validate_discovery=_validate_discovery if request.content_ids is None else None,
-                on_progress=progress,
-            )
-        if request.operation.startswith("ingest"):
-            return await kb.aingest(
-                url=request.url,
-                urls=request.urls,
-                max_pages=request.max_pages,
-                instructions=request.instructions,
-                on_progress=progress,
-            )
-        return await kb.arefresh(content_ids=request.content_ids, on_progress=progress)
-
-    task = asyncio.create_task(run())
-    sent = None
-    try:
-        while not task.done():
-            await asyncio.wait({task}, timeout=0.25)
-            await araise_if_cancelled(ctx.run_id)
-            if latest is not None and latest is not sent:
-                sent = latest
-                if not task.done() and sent.content:
-                    await _save_progress(db, ctx, sent.content)
-                yield sent
-        try:
-            report = await task
-        except (RunCancelledException, _ToolInputError):
-            raise
-        except Exception as exc:
-            logger.exception(f"Knowledge operation {request.operation} failed for run {ctx.run_id}")
-            raise RuntimeError(f"{request.operation} failed ({type(exc).__name__}). Check the server logs.") from None
-        yield report
-    finally:
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 def _output(request: _Request, report: Union[SyncReport, IngestionReport]) -> StepOutput:
