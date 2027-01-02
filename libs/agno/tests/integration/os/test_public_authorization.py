@@ -956,4 +956,5 @@ def test_native_refresh_stays_private_on_public_surface(runtime):
     poll = url + "/" + result.json()["run_id"]
     assert api.get(poll).status_code in (401, 404)
     assert api.get(poll, headers=headers).status_code == 200
-    assert api.post(poll + "/cancel", headers=headers).status_code == 403
+    assert api.post(poll + "/cancel").status_code in (401, 404)
+    assert api.post(poll + "/cancel", headers=headers).status_code == 200

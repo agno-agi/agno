@@ -128,7 +128,7 @@ def get_privileged_scopes(scopes: List[str], admin_scope: Optional[str] = None) 
             parsed.scope_type == "admin"
             or scope == AgentOSScope.ADMIN.value
             or (parsed.action in _PRIVILEGED_ACTIONS)
-            or (parsed.resource == "knowledge" and parsed.action in {"refresh", "force", "reindex", "cancel"})
+            or (parsed.resource == "knowledge" and parsed.action in {"refresh", "force", "reindex"})
             or (parsed.resource == _SERVICE_ACCOUNTS_RESOURCE)
         ):
             privileged.append(scope)

@@ -109,14 +109,10 @@ async def _allowed(os: Any, key: str, action: str) -> bool:
 
 
 async def _actions(os: Any, key: str) -> List[str]:
-    if _history_db(os) is None:
+    if _history_db(os) is None or not await _allowed(os, key, "refresh"):
         return []
-    actions = []
-    if await _allowed(os, key, "refresh"):
-        actions = ["refresh"] + [a for a in ("force", "reindex") if await _allowed(os, key, a)]
-    if (actions or await _allowed(os, key, "read")) and await _allowed(os, key, "cancel"):
-        actions.append("cancel")
-    return actions
+    options = [a for a in ("force", "reindex") if await _allowed(os, key, a)]
+    return ["refresh", *options, "cancel"]
 
 
 async def _resolve(os: Any, key: Optional[str], options: RefreshRequest) -> _PageKnowledge:
@@ -338,10 +334,11 @@ async def _lookup(os: Any, run_id: str, *, cancel: bool = False) -> RefreshRun:
     key = job.knowledge_id
     if key not in _inventory(os):
         raise HTTPException(404, "Refresh collection not found.")
-    if not (await _allowed(os, key, "read") or (job.caller == _caller() and await _allowed(os, key, "refresh"))):
-        raise HTTPException(403, "Cannot inspect this refresh.")
-    if cancel and not await _allowed(os, key, "cancel"):
+    can_refresh = await _allowed(os, key, "refresh")
+    if cancel and not can_refresh:
         raise HTTPException(403, "Cannot cancel this refresh.")
+    if not (await _allowed(os, key, "read") or (can_refresh and job.caller == _caller())):
+        raise HTTPException(403, "Cannot inspect this refresh.")
     return _result(row)
 
 

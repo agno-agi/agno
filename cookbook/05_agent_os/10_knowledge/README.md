@@ -96,11 +96,13 @@ catalog can also store the runs when no AgentOS database is set.
    Already published pages stay committed. Disconnecting leaves the job running.
 
 Grant a deployment account only `knowledge:<id>:refresh` to start incremental
-refreshes and inspect its own runs. Operators can inspect all runs of a collection
-with `knowledge:<id>:read`. Grant `knowledge:<id>:cancel`, `knowledge:<id>:force`
-and `knowledge:<id>:reindex` separately. Force and reindex also require refresh.
-Use `knowledge:refresh` and the other two-part scopes for platform-wide grants.
-Admins have all actions. Keep unprotected servers local.
+refreshes and inspect or cancel its own runs. Operators with `knowledge:<id>:read`
+can inspect all refreshes for that collection. Grant both scopes to let an
+operator cancel anyone's refresh on that collection.
+
+Grant `knowledge:<id>:force` and `knowledge:<id>:reindex` separately. Both
+require refresh. Use `knowledge:refresh` and the other two-part scopes for
+platform-wide grants. Admins have all actions. Keep unprotected servers local.
 
 A durable queue can resume an unclaimed submission after restart. Each refresh
 gets one execution attempt to avoid repeating paid work. Inspect interrupted

@@ -152,11 +152,11 @@ async def test_queued_service_identity(db, monkeypatch, outcome):
         assert response.status_code == 202, response.text
         assert response.json()["knowledge_id"] == key
         path = "/knowledge/refresh/" + response.json()["run_id"]
-        assert (await api.post(path + "/cancel")).status_code == 403
         async with client(app, other) as stranger:
             assert (await stranger.get(path)).status_code == 403
+            assert (await stranger.post(path + "/cancel")).status_code == 403
         if outcome == "cancel":
-            assert (await admin.post(path + "/cancel")).json()["status"] == "CANCELLED"
+            assert (await api.post(path + "/cancel")).json()["status"] == "CANCELLED"
             site.arefresh.assert_not_awaited()
             return
         if outcome == "changed":
@@ -243,9 +243,9 @@ def test_declared_deployment_credential(db, monkeypatch, revoked):
         assert receipt.status_code == 202, receipt.text
         poll = url + "/" + receipt.json()["run_id"]
         assert api.get(poll, headers=headers).status_code == 200
-        assert api.post(poll + "/cancel", headers=headers).status_code == 403
         if revoked:
             api.portal.call(auth.aset_role_scopes, "deploy", [])
+            assert api.post(poll + "/cancel", headers=headers).status_code == 403
         worker = app.state.queue_worker
         job = api.portal.call(worker.store.claim_job, worker.worker_id, queue.lock_grace_seconds)
         api.portal.call(worker._execute_claimed, job)
@@ -271,8 +271,8 @@ async def test_flag_resolution_and_combined_permissions(db):
         config = await api.get("/config")
         entries = config.json()["knowledge"]["knowledge_instances"]
         assert {c["id"]: c["refresh_actions"] for c in entries} == {
-            docs_id: ["refresh", "reindex"],
-            site_id: ["refresh", "force"],
+            docs_id: ["refresh", "reindex", "cancel"],
+            site_id: ["refresh", "force", "cancel"],
         }
         assert (await api.post(url, json={"force": True, "reindex": True})).status_code == 403
         result = await api.post(url, json={"force": True})
@@ -404,21 +404,30 @@ async def test_config_does_not_attribute_an_old_success_to_a_replaced_site(db):
 
 
 @pytest.mark.asyncio
-async def test_cancel_without_refresh_permission_is_discoverable(db, monkeypatch):
+async def test_cancelling_another_users_refresh_requires_read_and_refresh(db, monkeypatch):
     kb = collection()
     key = _knowledge_id(kb)
-    token = account(db, "reviewer", key, scopes=["knowledge:read", f"knowledge:{key}:cancel"])
+    reader = account(db, "reviewer", key, scopes=["knowledge:read"])
+    other = account(db, "other", key, scopes=[f"knowledge:{key}:read", "knowledge:other:refresh"])
+    operator = account(db, "operator", key, scopes=[f"knowledge:{key}:read", f"knowledge:{key}:refresh"])
     server = AgentOS(db=db, knowledge=[kb], queue=QueueConfig(durable=True, db=InMemoryQueueStore()), telemetry=False)
     app = server.get_app()
     app.state.service_account_verifier = ServiceAccountVerifier(db=db)
     monkeypatch.setattr(QueueWorker, "start", AsyncMock())
-    async with queue_lifespan(app, server), client(app, token) as reviewer, client(app) as admin:
+    async with queue_lifespan(app, server), client(app, reader) as reviewer, client(app) as admin:
         assert (await reviewer.post("/knowledge/refresh")).status_code == 403
         receipt = await admin.post("/knowledge/refresh")
+        path = "/knowledge/refresh/" + receipt.json()["run_id"]
         config = await reviewer.get("/knowledge/config")
-        assert config.json()["refresh"]["actions"] == ["cancel"]
-        cancel = await reviewer.post("/knowledge/refresh/" + receipt.json()["run_id"] + "/cancel")
-        assert cancel.json()["status"] == "CANCELLED"
+        assert config.json()["refresh"]["actions"] == []
+        assert (await reviewer.get(path)).status_code == 200
+        assert (await reviewer.post(path + "/cancel")).status_code == 403
+        async with client(app, other) as api:
+            assert (await api.get(path)).status_code == 200
+            assert (await api.post(path + "/cancel")).status_code == 403
+        async with client(app, operator) as api:
+            assert (await api.get(path)).json()["status"] == "PENDING"
+            assert (await api.post(path + "/cancel")).json()["status"] == "CANCELLED"
         kb.arefresh.assert_not_called()
 
 
