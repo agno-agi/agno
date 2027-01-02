@@ -84,9 +84,13 @@ class WebsitePageSource(PageSource):
         single_page = self.url.endswith(".md") and not site._is_markdown_index(self.url)
         if single_page and self.public == self.url:
             self.public = self.base
-        report = run_coroutine_sync(site._discover(self.url, budget=self.budget, single_page=single_page))
+        report = run_coroutine_sync(
+            site._discover(self.url, budget=self.budget, single_page=single_page, index_only=self.index_only)
+        )
+        if report.navigation_skipped:
+            self._incomplete("HTML navigation skipped during index discovery", "navigation_required")
         for issue in report.warnings:
-            self._incomplete(issue)
+            self._incomplete(issue, "website_discovery_issue")
         pages: dict[str, SourcePage] = {}
         self.exports: dict[str, str] = {}
         # An HTML-only site can later start advertising Markdown instead.
@@ -129,13 +133,15 @@ class WebsitePageSource(PageSource):
                 )
             except (ValueError, InvalidPathError):
                 self._incomplete("Invalid or ambiguous website page path")
-        if not single_page and not self._supplement(pages):
+        if not single_page and (self.index_only or not self._supplement(pages)):
             # The optional export could not establish which of its own pages disappeared.
             self.retained_paths = {
                 path
                 for path, previous in self.published.items()
                 if previous.url == self.base + "/llms-full.txt" and path not in pages
             }
+            if self.index_only and self.retained_paths:
+                self._incomplete("Some published pages came from the skipped website export", "export_skipped")
         if not pages:
             raise SyncFailed()
         self._destinations = {

@@ -22,10 +22,15 @@ Install the local checkout with `pip install -e 'libs/agno[pages,openai,os]'`. U
 ```bash
 export DB_URL=postgresql+psycopg://ai:ai@localhost:5532/ai
 export DOCS_URL=https://docs.agno.com
-python cookbook/07_knowledge/06_docs_knowledge/01_index.py
+python cookbook/07_knowledge/06_docs_knowledge/04_refresh.py --dry-run
 ```
 
-Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index.
+The dry run calls `docs.apreview_refresh()` (or `docs.preview_refresh()` for
+synchronous code). It compares the published paths with the site's index links.
+Existing paths still need inspection. The count guard predicts AgentOS behavior.
+Direct SDK refreshes use the validation callback you supply.
+
+To publish, run `01_index.py` with `OPENAI_API_KEY` set. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index.
 
 | Example | What to try |
 | --- | --- |

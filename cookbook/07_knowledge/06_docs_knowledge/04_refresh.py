@@ -1,5 +1,6 @@
 """Report incremental refresh progress from a worker."""
 
+import argparse
 import asyncio
 from os import environ
 
@@ -27,4 +28,12 @@ def progress(event: PageSyncProgress) -> None:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    print(asyncio.run(docs.arefresh(on_progress=progress)))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Read only the documentation indexes."
+    )
+    if parser.parse_args().dry_run:
+        preview = asyncio.run(docs.apreview_refresh())
+        print(preview.model_dump_json(indent=2))
+    else:
+        print(asyncio.run(docs.arefresh(on_progress=progress)))
