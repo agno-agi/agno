@@ -356,6 +356,9 @@ def review_selection(preview, live):
     """Render the private batch outside the transcript. Enter selects nothing."""
     findings = preview["findings"]
     if not findings:
+        if live:
+            print("Private preview. No findings to share. Coverage may be incomplete.")
+            print(json.dumps(preview.get("coverage", {})))
         return []
     if not live:
         # Only the scripted synthetic fixture takes this path.

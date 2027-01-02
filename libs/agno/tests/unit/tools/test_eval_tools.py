@@ -144,6 +144,7 @@ async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
     baseline = await run()
     assert baseline["ok"] and baseline["summary"]["passed"] == 1, baseline
     assert "output" not in baseline["cases"][0]
+    assert baseline["cases"][0]["allow_additional_tool_calls"] is True
     assert baseline["cases"][0]["expected_tool_calls"] == baseline["cases"][0]["tools_called"] == ["lookup"]
     candidate = await run(compare_with=baseline["run_id"])
     assert candidate["comparison"]["cases"][0]["outcome"] == "unchanged"
@@ -151,12 +152,32 @@ async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
         await tools.aget_evals(run_id=candidate["run_id"], compare_with=baseline["run_id"], _agno_run_context=ctx)
     )
     assert detail["cases"][0]["output"] == "The guide"
+    assert detail["cases"][0]["allow_additional_tool_calls"] is True
     assert not json.loads(await tools.aget_evals(run_id=candidate["run_id"], _agno_run_context=actor("bob")))["ok"]
     assert json.loads(await tools.aget_evals(agent_id="docs", _agno_run_context=ctx))["total"] == 2
     assert not (await run(version=42))["ok"]
     assert json.loads(await tools.asave_eval_suite("Updated", CASES, sid, 1, ctx))["ok"]
     assert not (await run(2, compare_with=baseline["run_id"]))["ok"]
     assert json.loads(await tools.aget_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 2
+
+
+def test_run_filters_and_routing_policy_come_from_the_run_snapshot(server):
+    tools = EvalTools(server)
+    ctx = actor()
+    strict = [{**CASES[0], "allow_additional_tool_calls": False}]
+    sid = json.loads(tools.save_eval_suite("Routing", strict, _agno_run_context=ctx))["suite_id"]
+    run = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+    assert run["cases"][0]["allow_additional_tool_calls"] is False
+    assert json.loads(tools.save_eval_suite("Routing", CASES, sid, 1, ctx))["ok"]
+
+    def lookup_run(suite, agent):
+        return json.loads(tools.get_evals(suite_id=suite, agent_id=agent, run_id=run["run_id"], _agno_run_context=ctx))
+
+    detail = lookup_run(sid, "docs")
+    assert detail["revision"] == 1
+    assert detail["cases"][0]["allow_additional_tool_calls"] is False
+    for mismatch in [lookup_run("other", "docs"), lookup_run(sid, "other")]:
+        assert not mismatch["ok"] and "cases" not in mismatch
 
 
 def test_permissions_and_limit_precede_execution(server):
@@ -577,5 +598,8 @@ def test_history_demo_uses_one_private_decision(monkeypatch, capsys):
     assert demo["review_selection"](preview, True) == []
     assert demo["review_selection"](preview, True) == [0, 1]
     assert demo["review_selection"](preview, True) == [1]
-    assert demo["review_selection"]({"findings": []}, True) == []
-    assert "second" in capsys.readouterr().out
+    empty = {"findings": [], "coverage": {"partial": True, "inspected_sessions": 175}}
+    assert demo["review_selection"](empty, True) == []
+    output = capsys.readouterr().out
+    assert "second" in output and "No findings to share" in output
+    assert '"inspected_sessions": 175' in output

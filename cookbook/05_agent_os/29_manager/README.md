@@ -130,7 +130,11 @@ delegates eval work to it. To give the same tools to another agent, use
 - “Run that suite against Docs Agent.” `run_eval_suite` runs the selected
   revision in the foreground and returns a summary and run ID. A conversation
   label links turns inside one execution. Give each reader turn its own case.
-  For tool routing, use `expected_tool_calls` alone. Adding `criteria` runs a model judge.
+  Every turn is scored. For a routing test, start with a question that needs
+  a specific guide. A statement of preference alone may need no lookup.
+  For tool routing, use `expected_tool_calls` alone. Set `allow_additional_tool_calls=False`
+  to reject calls to other tools. The default allows extra tools. Both live and saved
+  results show the rule used for each case. Adding `criteria` runs a model judge.
 - “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
   `compare_with` when running. Both runs must use the same suite revision.
 - “Show recent evaluations for the support team.” Filter runs with
