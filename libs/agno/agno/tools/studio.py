@@ -1357,8 +1357,8 @@ class StudioTools(Toolkit):
         if blocked:
             return error_result(
                 "tool_not_allowed",
-                f"Not buildable: {blocked}. These tools exist for resolution but are outside the build "
-                "palette; a deployer allows one by name via allowed_tools.",
+                f"Not buildable: {blocked}. Declare the tools in Registry(tools=[...]) on AgentOS. "
+                "Explicitly denied tools remain unavailable.",
                 blocked=blocked,
             )
         return None
@@ -2588,8 +2588,16 @@ class StudioTools(Toolkit):
                 stage="draft",
                 user_id=actor,
             )
+            warnings = []
+            if source.session_state:
+                warnings.append(
+                    "The copy omits session_state. Supply any values used by instructions or tools at run time."
+                )
+            if source.db is None:
+                warnings.append("The source has no database. The copy will save runs in the Studio database.")
             return ok_result(
                 "created",
+                warnings=warnings,
                 id=new_agent_id,
                 name=name,
                 component_type="agent",
@@ -5546,6 +5554,7 @@ class StudioTools(Toolkit):
         "input_schema",
         "output_schema",
         "knowledge",
+        "page_context",
         "memory_manager",
         "learning",
         "reasoning_model",

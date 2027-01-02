@@ -37,6 +37,16 @@ StudioTools persistence and the `/components` router require a synchronous
 `/components` surface instead. `GET /registry` is independent of component
 persistence and only requires `AgentOS(registry=...)`.
 
+## Copy a code-defined agent
+
+Use `Registry(tools=[search_docs])` to make a tool available to Studio. AgentOS
+can discover a tool on a running agent without making it available to builders.
+For page context, register the named collection with `Registry(knowledge=[docs])`.
+
+Check the copy result's `warnings` before comparing the draft with the original.
+Supply any required session state at run time. If the source has no database,
+the copy saves runs in Studio's database.
+
 ## The component lifecycle
 
 Every `create_*` writes version 1 as a **draft** unless `publish=True`, or

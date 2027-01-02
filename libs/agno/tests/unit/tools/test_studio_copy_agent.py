@@ -2,13 +2,14 @@
 
 import json
 import time
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import jwt
 import pytest
 from fastapi.testclient import TestClient
 
 from agno.agent import Agent
+from agno.agent._tools import parse_tools
 from agno.agent.agent import get_agent_by_id
 from agno.db.sqlite import SqliteDb
 from agno.exceptions import ComponentRehydrationError
@@ -56,6 +57,8 @@ def test_copy_and_edit_never_change_the_original(studio):
     assert result["ok"], result
     assert result["data"]["version"] == 1
     assert result["data"]["stage"] == "draft"
+    assert any("session_state" in warning for warning in result["warnings"])
+    assert "reader text" not in str(result)
     assert studio.db.get_component("experiment")["user_id"] == "alice"
     assert studio.db.get_component("experiment", user_id="bob") is None
     assert studio.db.get_current_config("experiment") is None
@@ -80,6 +83,60 @@ def test_copy_and_edit_never_change_the_original(studio):
     assert source.instructions == "Use the guide"
     assert source.session_state == {"private": "reader text"}
     assert source.tools == [lookup]
+
+
+@pytest.mark.asyncio
+async def test_copy_after_client_initialization(studio, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-env-key")
+    first = Agent(id="first", model=OpenAIResponses(id="gpt-5.6-luna"))
+    second = Agent(id="second", model=OpenAIResponses(id="gpt-5.6-luna"))
+    os = AgentOS(id="studio", db=studio.db, agents=[first, second], goals=False)
+    client = TestClient(os.get_app())
+
+    def copy(target):
+        return client.post("/components/second/copy", json={"new_agent_id": target, "name": target})
+
+    assert copy("fresh").status_code == 201
+    async with second.model.get_async_client():
+        assert copy("warm").status_code == 201
+        assert first.model.api_key is None
+        with first.model.get_client():
+            assert copy("both").status_code == 201
+    assert "test-env-key" not in json.dumps(studio.db.get_latest_config("warm"))
+
+
+@pytest.mark.parametrize("setting", [{"temperature": 0.2}, {"api_key": "different-key"}])
+def test_copy_rejects_conflicting_model_settings(studio, setting):
+    source = studio.registry.agents[0]
+    source.model = OpenAIResponses(id=source.model.id, **{"api_key": source.model.api_key, **setting})
+    result = json.loads(studio.copy_agent("original", "experiment", "Experiment"))
+    assert result["error"]["code"] == "invalid_request"
+    assert "different settings" in result["error"]["message"]
+    assert "different-key" not in str(result)
+    assert studio.db.get_component("experiment") is None
+
+
+def test_copy_warns_when_studio_provides_the_runtime_db(studio):
+    source = studio.registry.agents[0]
+    source.db = None
+    source.session_state = None
+    result = json.loads(studio.copy_agent("original", "experiment", "Experiment"))
+    assert result["ok"], result
+    assert len(result["warnings"]) == 1
+    assert "save runs" in result["warnings"][0]
+    assert get_agent_by_id(studio.db, "experiment", version=1, registry=studio.registry, strict=True).db is studio.db
+    assert source.db is None
+
+
+def test_copy_route_explains_how_to_declare_discovered_tools(studio):
+    os = AgentOS(id="studio", db=studio.db, agents=studio.registry.agents, goals=False)
+    client = TestClient(os.get_app())
+    body = {"new_agent_id": "clone", "name": "Clone"}
+    response = client.post("/components/original/copy", json=body)
+    assert response.status_code == 403
+    assert "Registry(tools=" in response.json()["detail"]
+    os.registry.add_tool(lookup)
+    assert client.post("/components/original/copy", json=body).status_code == 201
 
 
 @pytest.mark.asyncio
@@ -117,6 +174,47 @@ async def test_page_context_survives_a_cold_reload(studio):
             registry=Registry(models=studio.registry.models, dbs=[studio.db], tools=[lookup]),
             strict=True,
         )
+
+
+def test_instruction_edit_keeps_unavailable_page_context(studio):
+    kb = Knowledge(name="Guide")
+    kb.page_store = object()
+    studio.registry.agents[0].context = kb.context(include_previous_query=True)
+    studio.registry.add_knowledge(kb)
+    assert json.loads(studio.copy_agent("original", "experiment", "Experiment"))["ok"]
+    incomplete = Registry(models=studio.registry.models, dbs=[studio.db], tools=[lookup])
+    editor = StudioTools(registry=incomplete, db=studio.db)
+    assert json.loads(editor.edit_agent("experiment", instructions="Updated"))["ok"]
+    assert not json.loads(editor.validate_component("experiment", version=2))["ok"]
+    incomplete.add_knowledge(kb)
+    assert json.loads(editor.validate_component("experiment", version=2))["ok"]
+    edited = get_agent_by_id(studio.db, "experiment", version=2, registry=incomplete, strict=True)
+    assert edited.context == studio.registry.agents[0].context
+    assert edited.instructions == "Updated"
+
+
+@pytest.mark.asyncio
+async def test_copy_runs_the_matching_page_search_implementation(studio):
+    kb = Knowledge(name="Guide")
+    kb.page_store = object()
+    kb.search_pages = Mock(return_value=SearchResult())
+    kb.asearch_pages = AsyncMock(return_value=SearchResult())
+    search = kb.search_tool(name="search_docs")
+    studio.registry.add_tool(search)
+    studio.registry.agents[0].tools = [search]
+    assert json.loads(await studio.acopy_agent("original", "experiment", "Experiment"))["ok"]
+    assert json.loads(studio.edit_agent("experiment", instructions="Updated"))["ok"]
+    for version in (1, 2):
+        agent = get_agent_by_id(studio.db, "experiment", version=version, registry=studio.registry, strict=True)
+        async_tool = parse_tools(agent, agent.tools, agent.model, async_mode=True)[0]
+        await async_tool.ainvoke(query="async")
+        kb.asearch_pages.assert_awaited_once()
+        kb.search_pages.assert_not_called()
+        sync_tool = parse_tools(agent, agent.tools, agent.model)[0]
+        sync_tool.invoke(query="sync")
+        kb.search_pages.assert_called_once()
+        kb.search_pages.reset_mock()
+        kb.asearch_pages.reset_mock()
 
 
 @pytest.mark.parametrize(

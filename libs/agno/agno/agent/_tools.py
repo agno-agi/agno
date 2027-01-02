@@ -616,6 +616,11 @@ def parse_tools(
             _function_names.append(tool.name)
 
             tool = tool._per_run_copy()
+            # A stored toolkit member carries the sync entrypoint. Keep its saved schema and confirmation settings.
+            if async_mode and source_toolkit is not None and tool.owning_toolkit:
+                async_member = source_toolkit.async_functions.get(tool.name)
+                if async_member is not None:
+                    tool.entrypoint = async_member.entrypoint
             # The saved toolkit name can be stale (renamed, or an MCP default name
             # holding the old command's arguments): record the live toolkit's name,
             # and no name when no live toolkit runs the function

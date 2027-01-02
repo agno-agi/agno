@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import fields
+from os import getenv
 from typing import TYPE_CHECKING, Any, Dict
 
 from agno.exceptions import ComponentRehydrationError
@@ -13,6 +14,7 @@ from agno.tools.toolkit import Toolkit
 if TYPE_CHECKING:
     from agno.agent import Agent
     from agno.db.base import BaseDb
+    from agno.models.base import Model
     from agno.registry import Registry
 
 
@@ -39,8 +41,23 @@ def _check_tools(source: Agent, rebuilt: Agent) -> None:
         raise ValueError("Register the same tool implementations before copying this agent.")
 
 
+def _model_settings(model: Model) -> Dict[str, Any]:
+    """Compare configured values without comparing SDK clients cached on first use."""
+    settings = {
+        field.name: getattr(model, field.name)
+        for field in fields(model)
+        if field.compare and field.name not in {"client", "async_client"}
+    }
+    # These providers resolve credentials from the environment lazily on the first request.
+    if model.provider in ("OpenAI", "Anthropic"):
+        for key in ("api_key", "auth_token"):
+            if key in settings and not settings[key]:
+                settings[key] = getenv(f"{model.provider.upper()}_{key.upper()}")
+    return settings
+
+
 def studio_agent_config(agent: Agent) -> Dict[str, Any]:
-    """Keep model credentials and provider request options out of every Studio draft."""
+    """Store only model identities in Studio agent drafts."""
     from agno.agent.followup import model_identity
     from agno.models.base import Model
 
@@ -54,6 +71,7 @@ def studio_agent_config(agent: Agent) -> Dict[str, Any]:
 
 def copy_config(source: Agent, registry: Registry, db: BaseDb, agent_id: str, name: str) -> Dict[str, Any]:
     from agno.agent import Agent
+    from agno.models.base import Model
 
     if source.dependencies:
         raise ValueError("Cannot copy runtime dependencies. Move them to registered tools first.")
@@ -83,11 +101,20 @@ def copy_config(source: Agent, registry: Registry, db: BaseDb, agent_id: str, na
             continue
         original = getattr(source, key, None)
         saved = getattr(restored, key, None)
+        if original is saved:
+            continue
+        if isinstance(original, Model) and isinstance(saved, Model):
+            if type(original) is not type(saved) or _model_settings(original) != _model_settings(saved):
+                raise ValueError(
+                    f"The {key} id {original.id!r} resolves to a model with different settings. "
+                    "Use the same model configuration for this id across agents."
+                )
+            continue
         if key in ("filesystem", "enable_agentic_knowledge_filters") and original is None and saved is False:
             continue
         if key == "checkpoint" and original == "runs" and saved is None:
             continue
-        if original is not saved and original != saved:
+        if original != saved:
             changed.append(key)
     if changed:
         raise ValueError(f"Cannot faithfully restore agent settings: {', '.join(changed)}. Check registry references.")
