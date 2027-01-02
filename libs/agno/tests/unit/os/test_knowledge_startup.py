@@ -119,7 +119,8 @@ def test_auto_provision_opt_out(db):
         docs.asetup.assert_not_called()
 
 
-def test_setup_failure_closes_collection_prepared_by_custom_lifespan(db):
+@pytest.mark.parametrize("fail_in_custom", [True, False])
+def test_setup_failure_closes_collection_prepared_by_custom_lifespan(db, fail_in_custom):
     first = DocsKnowledge(db=db, url="https://first.example.org")
     second = DocsKnowledge(db=db, url="https://second.example.org")
     first.asetup = AsyncMock(side_effect=ValueError("incompatible schema"))
@@ -127,6 +128,8 @@ def test_setup_failure_closes_collection_prepared_by_custom_lifespan(db):
     @asynccontextmanager
     async def prepare(app):
         second._page_engine = Mock()
+        if fail_in_custom:
+            await first.asetup()
         yield
 
     app = AgentOS(knowledge=[first, second], lifespan=prepare, telemetry=False).get_app()
@@ -138,6 +141,7 @@ def test_setup_failure_closes_collection_prepared_by_custom_lifespan(db):
 def test_shutdown_closes_lazy_page_pools_across_resync(db):
     first = DocsKnowledge(db=db, url="https://first.example.org")
     second = DocsKnowledge(db=db, url="https://second.example.org")
+    third = DocsKnowledge(db=db, url="https://third.example.org")
     server = AgentOS(knowledge=[first], auto_provision_dbs=False, telemetry=False)
     app = server.get_app()
     with TestClient(app):
@@ -145,5 +149,9 @@ def test_shutdown_closes_lazy_page_pools_across_resync(db):
         server.knowledge = [second]
         server.resync(app)
         second._page_engine = Mock()
+        server.knowledge = [third]
+        server.resync(app)
+        third._page_engine = Mock()
     first._page_engine.dispose.assert_called_once()
     second._page_engine.dispose.assert_called_once()
+    third._page_engine.dispose.assert_called_once()

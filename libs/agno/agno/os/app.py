@@ -276,20 +276,30 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
     # Database initialization creates the parent table, so detect a fresh install first.
     create_credentials = await agent_os._should_provision_credentials()
-    startup_knowledge = agent_os.knowledge_instances
     access_check = None
     try:
         if agent_os.auto_provision_dbs:
             # Create the catalog under the page coordinator's lock before general provisioning.
             startup_at = getattr(app.state, "_agno_startup_at", monotonic())
-            for knowledge in startup_knowledge:
-                if not isinstance(knowledge, Knowledge) or knowledge.page_store is None:
-                    continue
+            for knowledge in agent_os._page_collections():
                 # Honor setup in a custom lifespan, but revalidate on a later startup.
                 if getattr(knowledge, "_page_setup_at", 0) >= startup_at and getattr(knowledge, "_page_ready", False):
                     continue
                 try:
                     await knowledge.asetup()
+                except MigrationRequiredError as exc:
+                    from packaging.version import Version
+
+                    from agno.db.migrations.manager import MigrationManager
+
+                    # Keep the migration endpoint reachable on upgrade. A current but broken catalog must still fail.
+                    db = knowledge.db
+                    if not isinstance(db, BaseDb):
+                        raise
+                    version = db.get_latest_schema_version(db.knowledge_table_name)
+                    if not version or Version(version) >= MigrationManager(db).latest_schema_version:
+                        raise
+                    log_warning(f"Deferring knowledge setup for {knowledge.name!r} until migration: {exc}")
                 except Exception:
                     log_error(f"Failed to prepare knowledge storage for {knowledge.name!r}")
                     raise
@@ -312,18 +322,6 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     finally:
         if access_check is not None:
             access_check.cancel()
-        # Custom lifespans and lazy reads can open pools independently of automatic setup.
-        # A resync replaces the discovery list, so include both versions.
-        collections = {id(k): k for k in (*startup_knowledge, *agent_os.knowledge_instances)}
-        for knowledge in collections.values():
-            if not isinstance(knowledge, Knowledge):
-                continue
-            engine = getattr(knowledge, "_page_engine", None)
-            if engine is not None:
-                try:
-                    engine.dispose()
-                except Exception as exc:
-                    log_warning(f"Failed to close knowledge storage for {knowledge.name!r}: {exc}")
         await agent_os._close_databases()
 
 
@@ -438,28 +436,29 @@ async def metrics_lifespan(app: FastAPI, agent_os: "AgentOS"):
         log_warning(f"Timed out waiting for the metrics calculation during shutdown: {e}")
 
 
-def _combine_app_lifespans(lifespans: list) -> Any:
+def _combine_app_lifespans(lifespans: list, agent_os: "AgentOS") -> Any:
     """Combine multiple FastAPI app lifespan context managers into one."""
-    if len(lifespans) == 1:
-        return lifespans[0]
-
-    from contextlib import asynccontextmanager
 
     @asynccontextmanager
     async def combined_lifespan(app):
         app.state._agno_startup_at = monotonic()
-
-        async def _run_nested(index: int):
-            if index >= len(lifespans):
+        # A custom lifespan can open pools before database startup, and resync can replace collections.
+        collections = {id(k): k for k in agent_os._page_collections()}
+        app.state._agno_page_collections = collections
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                for lifespan in lifespans:
+                    await stack.enter_async_context(lifespan(app))
                 yield
-                return
-
-            async with lifespans[index](app):
-                async for _ in _run_nested(index + 1):
-                    yield
-
-        async for _ in _run_nested(0):
-            yield
+        finally:
+            del app.state._agno_page_collections
+            for knowledge in collections.values():
+                engine = getattr(knowledge, "_page_engine", None)
+                if engine is not None:
+                    try:
+                        engine.dispose()
+                    except Exception as exc:
+                        log_warning(f"Failed to close knowledge storage for {knowledge.name!r}: {exc}")
 
     return combined_lifespan
 
@@ -1252,6 +1251,9 @@ class AgentOS:
         self._auto_discover_databases()
         self._auto_discover_media_storage()
         self._auto_discover_knowledge_instances(resync=True)
+        collections = getattr(app.state, "_agno_page_collections", None)
+        if collections is not None:
+            collections.update((id(k), k) for k in self._page_collections())
         self._populate_registry_knowledge()
 
         # Collect models, tools, dbs and vector dbs from the agent/team/workflow tree
@@ -2581,7 +2583,7 @@ class AgentOS:
 
             # Combine lifespans and set them in the app
             if lifespans:
-                fastapi_app.router.lifespan_context = _combine_app_lifespans(lifespans)
+                fastapi_app.router.lifespan_context = _combine_app_lifespans(lifespans, self)
 
         else:
             lifespans = []
@@ -2647,7 +2649,7 @@ class AgentOS:
             # The httpx client cleanup lifespan (should be last to close after other lifespans)
             lifespans.append(http_client_lifespan)
 
-            final_lifespan = _combine_app_lifespans(lifespans) if lifespans else None
+            final_lifespan = _combine_app_lifespans(lifespans, self) if lifespans else None
             fastapi_app = self._make_app(lifespan=final_lifespan)
 
         self._add_built_in_routes(app=fastapi_app)
@@ -3731,6 +3733,11 @@ class AgentOS:
             registered_dbs[db.id].append(db)
         else:
             registered_dbs[db.id] = [db]
+
+    def _page_collections(self) -> Iterator[Knowledge]:
+        for knowledge in self.knowledge_instances:
+            if isinstance(knowledge, Knowledge) and knowledge.page_store is not None:
+                yield knowledge
 
     def _auto_discover_knowledge_instances(self, *, resync: bool = False) -> None:
         """Auto-discover the knowledge instances used by all contextual agents, teams and workflows."""

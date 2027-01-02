@@ -278,7 +278,7 @@ class PageCoordinator:
                 self.catalog = setup_db._get_table(table_type="knowledge")
                 if not self._setup_complete(conn):
                     conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": self.lock_key})
-                    self.catalog = setup_db._get_table(table_type="knowledge", create_table_if_not_found=True)
+                    self.catalog = setup_db._get_table_on_first_use("knowledge", setup_db.knowledge_table_name)
                     self._check_catalog_owner(conn)
                     budget.remaining()
                     setup_fs._ensure_table()
