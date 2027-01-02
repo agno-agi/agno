@@ -4743,6 +4743,7 @@ def _cleanup_and_store(
     from agno.run.approval import update_approval_run_status
     from agno.team._session import update_session_metrics
 
+    run_response._include_member_metrics()
     # Stop the timer for the Run duration, before the storage copy is taken.
     if run_response.metrics:
         run_response.metrics.stop_timer()
@@ -4824,6 +4825,7 @@ async def _acleanup_and_store(
     from agno.run.approval import aupdate_approval_run_status
     from agno.team._session import update_session_metrics
 
+    run_response._include_member_metrics()
     # Stop the timer for the Run duration, before the storage copy is taken.
     if run_response.metrics:
         run_response.metrics.stop_timer()

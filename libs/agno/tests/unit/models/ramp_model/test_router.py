@@ -228,18 +228,18 @@ def _usage(**overrides):
 def test_truncated_stream_reports_usage():
     """A generation cut short by max_output_tokens ends on response.incomplete, which carries usage.
 
-    The base class reads usage only from response.completed, so without this the metrics of every
-    truncated generation are lost.
+    Router should preserve usage and the provider's amount through the shared Responses parser.
     """
     from types import SimpleNamespace
 
-    event = SimpleNamespace(type="response.incomplete", response=SimpleNamespace(usage=_usage()))
+    event = SimpleNamespace(type="response.incomplete", response=SimpleNamespace(usage=_usage(cost=0.02)))
     model_response, tool_use = RampRouter(api_key="test-key")._parse_provider_response_delta(
         event, Message(role="assistant"), {}
     )
 
     assert tool_use == {}
     assert model_response.response_usage is not None
+    assert model_response.response_usage.cost == 0.02
     assert model_response.response_usage.input_tokens == 11
     assert model_response.response_usage.total_tokens == 16
 

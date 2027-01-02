@@ -238,9 +238,11 @@ class JudgeScorer:
             raise _EvidenceProblem("evidence exceeds max_evidence_chars")
         return text, {"evidence_chars": len(text)}
 
-    async def _ascore_case(self, run: AnyRunOutput, expected: Any, case: Any) -> Tuple[Score, Optional[RunMetrics]]:
+    async def _ascore_case(
+        self, run: AnyRunOutput, expected: Any, case: Any, *, call: Optional[_JudgeCall] = None
+    ) -> Tuple[Score, Optional[RunMetrics]]:
         # Preserve public dispatch, including overrides that call super().ascore().
-        call = _JudgeCall(self, case)
+        call = call or _JudgeCall(self, case)
         token = _call.set(call)
         try:
             return await self.ascore(run, expected), call.metrics
@@ -276,9 +278,10 @@ class JudgeScorer:
             return prepared
         prompt, detail = prepared
         response = await self._evaluator.arun(prompt, stream=False)
-        score = self._verdict(response, detail)
+        # A malformed verdict can still have billable usage.
         if call is not None and call.scorer is self:
             call.metrics = getattr(response, "metrics", None)
+        score = self._verdict(response, detail)
         if (
             self.use_case_criteria
             and case is not None

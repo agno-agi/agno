@@ -12,6 +12,7 @@ from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.message import Citations, DocumentCitation, Message, UrlCitation
 from agno.models.response import ModelResponse
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
@@ -1332,9 +1333,12 @@ class Claude(Model):
         # Anthropic-specific additional fields
         if response_usage.server_tool_use:
             metrics.provider_metrics = {"server_tool_use": response_usage.server_tool_use.model_dump()}
-        if isinstance(response_usage, Usage):
-            if response_usage.service_tier:
-                metrics.provider_metrics = metrics.provider_metrics or {}
-                metrics.provider_metrics["service_tier"] = response_usage.service_tier
+        if tier := getattr(response_usage, "service_tier", None):
+            metrics.provider_metrics = metrics.provider_metrics or {}
+            metrics.provider_metrics["service_tier"] = tier
 
-        return metrics
+        metrics.cost = getattr(response_usage, "cost", None)
+        if creation := getattr(response_usage, "cache_creation", None):
+            metrics.provider_metrics = metrics.provider_metrics or {}
+            metrics.provider_metrics["long_cache_write_tokens"] = getattr(creation, "ephemeral_1h_input_tokens", 0) or 0
+        return _price_model_usage(self, metrics)

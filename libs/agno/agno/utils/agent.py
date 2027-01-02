@@ -1152,18 +1152,7 @@ def get_session_metrics_util(entity: Union["Agent", "Team"], session_id: str) ->
             return session_metrics_from_db
         elif isinstance(session_metrics_from_db, RunMetrics):
             # Legacy: convert RunMetrics to SessionMetrics
-            return SessionMetrics(
-                input_tokens=session_metrics_from_db.input_tokens,
-                output_tokens=session_metrics_from_db.output_tokens,
-                total_tokens=session_metrics_from_db.total_tokens,
-                audio_input_tokens=session_metrics_from_db.audio_input_tokens,
-                audio_output_tokens=session_metrics_from_db.audio_output_tokens,
-                audio_total_tokens=session_metrics_from_db.audio_total_tokens,
-                cache_read_tokens=session_metrics_from_db.cache_read_tokens,
-                cache_write_tokens=session_metrics_from_db.cache_write_tokens,
-                reasoning_tokens=session_metrics_from_db.reasoning_tokens,
-                cost=session_metrics_from_db.cost,
-            )
+            return SessionMetrics.from_dict(session_metrics_from_db.to_dict())
     return None
 
 
@@ -1180,18 +1169,7 @@ async def aget_session_metrics_util(entity: Union["Agent", "Team"], session_id: 
         elif isinstance(session_metrics, SessionMetrics):
             return session_metrics
         elif isinstance(session_metrics, RunMetrics):
-            return SessionMetrics(
-                input_tokens=session_metrics.input_tokens,
-                output_tokens=session_metrics.output_tokens,
-                total_tokens=session_metrics.total_tokens,
-                audio_input_tokens=session_metrics.audio_input_tokens,
-                audio_output_tokens=session_metrics.audio_output_tokens,
-                audio_total_tokens=session_metrics.audio_total_tokens,
-                cache_read_tokens=session_metrics.cache_read_tokens,
-                cache_write_tokens=session_metrics.cache_write_tokens,
-                reasoning_tokens=session_metrics.reasoning_tokens,
-                cost=session_metrics.cost,
-            )
+            return SessionMetrics.from_dict(session_metrics.to_dict())
     return None
 
 

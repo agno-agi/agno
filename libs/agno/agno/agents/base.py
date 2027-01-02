@@ -2140,6 +2140,7 @@ class BaseExternalAgent:
             cache_write_tokens=totals.cache_write_tokens,
             reasoning_tokens=totals.reasoning_tokens,
             cost=totals.cost,
+            cost_source="provider" if totals.cost is not None else None,
             details={"model": list(models)} if models else None,
             additional_metrics=additional_metrics or None,
         )

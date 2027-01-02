@@ -161,6 +161,8 @@ class OpenAIDecisions(DecisionModel):
             input_details = usage.get("input_tokens_details") or {}
             metrics.cache_read_tokens = token_count(input_details.get("cached_tokens"))
             metrics.cache_write_tokens = token_count(input_details.get("cache_write_tokens"))
+            if details := input_details.get("cache_write_tokens_details"):
+                metrics.provider_metrics = {"long_cache_write_tokens": token_count(details.get("ttl_12h_tokens"))}
             output_details = usage.get("output_tokens_details") or {}
             metrics.reasoning_tokens = token_count(output_details.get("reasoning_tokens"))
         return metrics

@@ -795,8 +795,10 @@ def update_session_metrics(team: "Team", session: TeamSession) -> None:
     runs = session.runs or []
     # A run of its own is counted from its row, never again from a copy kept inside its team's run
     seen_run_ids: set[str] = {run.run_id for run in runs if run.run_id}
+    included = {member_id for run in runs if run.metrics for member_id in (run.metrics.member_run_ids or [])}
+    seen_run_ids.update(included)
     for run in runs:
-        if run.metrics is not None:
+        if run.metrics is not None and run.run_id not in included:
             session_metrics.accumulate_from_run(run.metrics)
 
     # Accumulate metrics from member responses kept only inside a team's run (such as a remote member's)

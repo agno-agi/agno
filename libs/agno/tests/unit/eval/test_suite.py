@@ -110,6 +110,7 @@ def _install_fake_evals(
     judge_score=None,
     judge_error=None,
     judge_delay=0.0,
+    judge_tokens=0,
     reliability_status="PASSED",
     reliability_error=None,
 ):
@@ -129,6 +130,8 @@ def _install_fake_evals(
             self.input = input
             self.output = output
             self.run_metrics = run_metrics
+            if judge_tokens:
+                run_metrics.total_tokens += judge_tokens
             if judge_delay:
                 await asyncio.sleep(judge_delay)
             if judge_error is not None:
@@ -194,17 +197,14 @@ def test_run_cases_accepts_an_eval_suite(monkeypatch):
 
 
 def test_judge_metrics_are_added_to_the_case_run_metrics(monkeypatch):
-    # The judge gets a copy of the case's run metrics, and the payload carries the copy.
+    # The judge gets an isolated collector. Only the case receives the combined metrics.
     from agno.metrics import RunMetrics
 
-    judge_instances, _ = _install_fake_evals(monkeypatch)
+    judge_instances, _ = _install_fake_evals(monkeypatch, judge_tokens=7)
     run_metrics = RunMetrics(input_tokens=10, output_tokens=5, total_tokens=15)
     case = _make_case(agent=StubAgent(output=_output(content="stub response", metrics=run_metrics)))
 
     result = run_cases([case])
-    # The judge adds its own tokens to the copy it was given, as accumulate_eval_metrics does.
-    judge_instances[0].run_metrics.total_tokens += 7
-
     assert judge_instances[0].run_metrics is not run_metrics
     assert result.to_dict()["cases"][0]["metrics"]["total_tokens"] == 22
     # The run itself, which a cached session holds, keeps only the agent's tokens.

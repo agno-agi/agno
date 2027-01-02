@@ -69,3 +69,47 @@ whichever form was used. A follow-up model is stored by identity only (`id`, `na
 `provider`), never with credentials or request headers; register the live model in a
 `Registry` to keep custom endpoints or connection settings when the component is
 recreated.
+
+### Model costs
+
+Run [model_costs.py](model_costs.py) offline to see automatic pricing and a negotiated rate.
+For a normal agent, read `agent.run(...).metrics.cost`. For a stream, use the final run
+output with `yield_run_output=True`. Both return the cost in USD. A provider amount,
+including an explicit zero, takes precedence over any estimate.
+
+- `cost_source` identifies `provider`, `estimated`, or `mixed` amounts.
+- `cost` is `None` when any request is unpriced. `cost_subtotal` holds the known
+  amount, or `None` if no request could be priced. Check `priced_calls` and `unpriced_calls`.
+- `metrics.details` groups usage by role, provider and model. Team totals include
+  members, and workflow totals include the leaf steps. Adding them again would overcount.
+- For an evaluation, `result.spend` shows case coverage and the subtotal for fully
+  priced cases. `call_subtotal` also includes priced calls from incomplete cases.
+  Reader cost includes follow-ups. Total cost adds the judge to the reader.
+- An embedding batch reports its usage in the first slot. The other slots are
+  `None` because the provider only reports the batch total. Embeddings created
+  during a tool call appear under `embedding` in the run details.
+
+Agno ships a [dated catalog](../../../libs/agno/agno/pricing.py) with selected
+standard text and embedding rates from [OpenAI](https://developers.openai.com/api/docs/pricing),
+[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) and
+[Google](https://ai.google.dev/gemini-api/docs/pricing). Estimates cover token usage.
+Storage, hosted tools, taxes, regional adjustments and account credits can change the bill.
+OpenAI cache writes default to 30 minutes and Anthropic writes to 5 minutes
+when the provider omits the lifetime breakdown. An explicit 12-hour OpenAI
+cache lifetime overrides the default. Character counts alone cannot price
+token-based embeddings. Vertex AI and unsupported service tiers need an explicit
+rate or a provider amount.
+
+A local response cache hit keeps the original token metadata on the cached
+response and adds no new usage to the run. A judge that returns an invalid
+verdict can still incur a charge. The report keeps that cost alongside the error.
+
+For a private deployment, call `register_pricing(provider, model_id, ModelPricing(...))`
+at process startup. Use USD per million tokens for each category you expect to use.
+An omitted reasoning rate uses the output rate. An omitted cache rate leaves requests
+using that category unpriced. Passing `None` removes the override. Stored costs keep
+their original values after a price change.
+
+When updating the catalog, verify each rate, alias, cache lifetime and context threshold
+against the provider, update `CATALOG_VERSION`, and add an offline usage fixture in
+[test_pricing.py](../../../libs/agno/tests/unit/models/test_pricing.py).

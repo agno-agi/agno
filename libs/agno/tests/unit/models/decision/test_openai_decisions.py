@@ -127,6 +127,8 @@ def test_response_translates_back():
         40,
     )
     assert result.metrics.reasoning_tokens == 2
+    assert result.metrics.cost == pytest.approx((60 * 0.1 + 40 * 0.01 + 3 * 0.5) / 1e6)
+    assert result.metrics.priced_calls == 1
 
 
 def test_refusal():

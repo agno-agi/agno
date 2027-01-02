@@ -257,6 +257,7 @@ class DecisionModel:
     def _usage_to_metrics(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = MessageMetrics()
         if isinstance(usage, dict):
+            metrics.cost = usage.get("cost")
             metrics.input_tokens = token_count(usage.get("input_tokens"))
             metrics.output_tokens = token_count(usage.get("output_tokens"))
             metrics.total_tokens = (
@@ -388,7 +389,15 @@ class DecisionModel:
         result = self._parse_response(raw, questions)
         result.raw = raw
         if result.metrics is not None:
+            from agno.models._tool_metrics import _active
+            from agno.models.response import ModelResponse
+            from agno.pricing import _price_model_usage
+
             result.metrics.duration = perf_counter() - start
+            _price_model_usage(self, result.metrics, raw.get("service_tier"))
+            collector = _active.get()
+            if collector is not None:
+                collector.requests[id(result.metrics)] = (ModelResponse(response_usage=result.metrics), self)
         return result
 
     def _next_retry_delay(self, error: ModelProviderError, attempt: int) -> float:

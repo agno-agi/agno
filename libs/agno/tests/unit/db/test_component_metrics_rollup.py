@@ -1696,3 +1696,22 @@ def test_a_read_never_calculates_when_calculation_is_turned_off(monkeypatch):
             db.get_metrics()
 
     calculate.assert_not_called()
+
+
+def test_inclusive_workflow_and_team_totals_do_not_duplicate_child_usage():
+    leader = {"id": "gpt-5", "provider": "OpenAI", "input_tokens": 10, "cost": 0.01}
+    child = {"id": "gpt-5", "provider": "OpenAI", "input_tokens": 20, "cost": 0.02}
+    member = _model_call(tokens=child, run_id="child", details=False)
+    member["metrics"]["details"] = {"model": [child]}
+    team = _model_call(
+        run_id="team",
+        member_responses=[member],
+        tokens={"member_run_ids": ["child"], "input_tokens": 30, "cost": 0.03},
+        details=False,
+    )
+    team["metrics"]["details"] = {"model": [leader], "member_model": [child]}
+    workflow = _run(run_type="workflow", model=None, tokens={"steps": {}, "cost": 0.03}, step_executor_runs=[team])
+    row = _only_row(runs=[workflow])
+    assert row["input_tokens"] == 30
+    assert row["token_details"]["cost"] == pytest.approx(0.03)
+    assert row["model_metrics"]["OpenAI"]["gpt-5"] == {"count": 2, "cost": pytest.approx(0.03)}

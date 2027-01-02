@@ -739,12 +739,24 @@ class WorkflowMetrics:
     # Total workflow execution time
     duration: Optional[float] = None
 
+    @property
+    def totals(self) -> RunMetrics:
+        return sum((s.metrics for s in self.steps.values() if s.metrics), RunMetrics())
+
+    @property
+    def cost(self) -> Optional[float]:
+        return self.totals.cost
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         result: Dict[str, Any] = {
             "steps": {name: step.to_dict() for name, step in self.steps.items()},
             "duration": self.duration,
         }
+        totals = self.totals.to_dict()
+        for field in ("cost", "cost_source", "cost_subtotal", "priced_calls", "unpriced_calls"):
+            if field in totals:
+                result[field] = totals[field]
         return result
 
     @classmethod
