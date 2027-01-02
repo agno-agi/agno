@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
-from collections import deque
+from collections import Counter, deque
 from time import time as unix_time
 from typing import (
     TYPE_CHECKING,
@@ -17,7 +18,6 @@ from typing import (
     Literal,
     Optional,
     Sequence,
-    Set,
     Tuple,
     Type,
     Union,
@@ -439,7 +439,7 @@ def _run(
             # Bind run_messages early — pre-hook iteration checks cancellation
             # before run_messages is built, and the cancellation handler reads it.
             run_messages: Optional[RunMessages] = None
-            pre_attempt_tool_ids: Optional[Set[int]] = None
+            pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
             try:
                 # 1. Read or create session. Reuse pre-read session on first attempt.
                 if attempt == 0 and pre_session is not None:
@@ -560,7 +560,7 @@ def _run(
 
                 # 9. Generate a response from the Model (includes running function calls)
                 agent.model = cast(Model, agent.model)
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
 
                 model_response: ModelResponse = call_model_with_fallback(
                     agent.model,
@@ -738,7 +738,7 @@ def _run(
             except Exception as e:
                 if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -857,7 +857,7 @@ def _run_stream(
             # Bind run_messages early — pre-hook iteration checks cancellation
             # before run_messages is built, and the cancellation handler reads it.
             run_messages: Optional[RunMessages] = None
-            pre_attempt_tool_ids: Optional[Set[int]] = None
+            pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
             try:
                 # 1. Read or create session. Reuse pre-read session on first attempt.
                 if attempt == 0 and pre_session is not None:
@@ -1002,7 +1002,7 @@ def _run_stream(
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # 9. Process model response
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 if agent.output_model is None:
                     for event in handle_model_response_stream(
                         agent,
@@ -1291,7 +1291,7 @@ def _run_stream(
             except Exception as e:
                 if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -1655,7 +1655,7 @@ async def _arun(
             # Bind run_messages early — pre-hook iteration checks cancellation
             # before run_messages is built, and the cancellation handler reads it.
             run_messages: Optional[RunMessages] = None
-            pre_attempt_tool_ids: Optional[Set[int]] = None
+            pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
             try:
                 # 1. Read or create session. Reuse pre-read session on first attempt.
                 if attempt == 0 and pre_session is not None:
@@ -1781,7 +1781,7 @@ async def _arun(
                 await araise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # 9. Generate a response from the Model (includes running function calls)
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 model_response: ModelResponse = await acall_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
@@ -1979,7 +1979,7 @@ async def _arun(
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -2272,7 +2272,7 @@ async def _arun_stream(
             # Bind run_messages early — pre-hook iteration checks cancellation
             # before run_messages is built, and the cancellation handler reads it.
             run_messages: Optional[RunMessages] = None
-            pre_attempt_tool_ids: Optional[Set[int]] = None
+            pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
             try:
                 # 1. Read or create session. Reuse pre-read session on first attempt.
                 if attempt == 0 and pre_session is not None:
@@ -2423,7 +2423,7 @@ async def _arun_stream(
                 await araise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # 9. Generate a response from the Model
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 if agent.output_model is None:
                     async for event in ahandle_model_response_stream(
                         agent,
@@ -2739,7 +2739,7 @@ async def _arun_stream(
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -4007,7 +4007,7 @@ def _continue_run(
     try:
         num_attempts = agent.retries + 1
         for attempt in range(num_attempts):
-            pre_attempt_tool_ids: Optional[Set[int]] = None
+            pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
             try:
                 if rerun_pre_hooks and agent.pre_hooks is not None and run_response.input is not None:
                     pre_hook_iterator = execute_pre_hooks(
@@ -4025,7 +4025,7 @@ def _continue_run(
                     deque(pre_hook_iterator, maxlen=0)
 
                 # 1. Handle the updated tools
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 messages_before = len(run_messages.messages)
                 handle_tool_call_updates(agent, run_response=run_response, run_messages=run_messages, tools=tools)
                 checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
@@ -4035,7 +4035,7 @@ def _continue_run(
 
                 # 2. Generate a response from the Model (includes running function calls)
                 agent.model = cast(Model, agent.model)
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 model_response: ModelResponse = call_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
@@ -4179,7 +4179,7 @@ def _continue_run(
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1:
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -4263,7 +4263,7 @@ def _continue_run_stream(
     num_attempts = agent.retries + 1
     try:
         for attempt in range(num_attempts):
-            pre_attempt_tool_ids: Optional[Set[int]] = None
+            pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
             try:
                 # 1. Resolve dependencies
                 if run_context.dependencies is not None:
@@ -4297,7 +4297,7 @@ def _continue_run_stream(
                     yield from pre_hook_iterator
 
                 # 2. Handle the updated tools
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 messages_before = len(run_messages.messages)
                 for event in handle_tool_call_updates_stream(
                     agent,
@@ -4312,7 +4312,7 @@ def _continue_run_stream(
                 checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
 
                 # 3. Process model response
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 for event in handle_model_response_stream(
                     agent,
                     session=session,
@@ -4522,7 +4522,7 @@ def _continue_run_stream(
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1:
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -5121,7 +5121,7 @@ async def _acontinue_run(
                 # Bind run_messages early — cancellation can fire before run_messages
                 # is built, and the cancellation handler reads it.
                 run_messages: Optional[RunMessages] = None
-                pre_attempt_tool_ids: Optional[Set[int]] = None
+                pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
                 if attempt > 0:
                     log_debug(f"Retrying Agent acontinue_run {run_id}. Attempt {attempt + 1} of {num_attempts}...")
 
@@ -5371,7 +5371,7 @@ async def _acontinue_run(
                 await aregister_run(run_response.run_id)  # type: ignore
 
                 # 7. Handle the updated tools
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 messages_before = len(run_messages.messages)
                 await ahandle_tool_call_updates(
                     agent, run_response=run_response, run_messages=run_messages, tools=_tools
@@ -5392,7 +5392,7 @@ async def _acontinue_run(
                     )
 
                 # 8. Get model response
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 model_response: ModelResponse = await acall_model_with_fallback(
                     agent.model,
                     agent.fallback_config,
@@ -5588,7 +5588,7 @@ async def _acontinue_run(
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1:
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -5708,7 +5708,7 @@ async def _acontinue_run_stream(
                 # Bind run_messages early — cancellation can fire before run_messages
                 # is built, and the cancellation handler reads it.
                 run_messages: Optional[RunMessages] = None
-                pre_attempt_tool_ids: Optional[Set[int]] = None
+                pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]] = None
                 # 1. Read existing session from db
                 agent_session = await aread_or_create_session(agent, session_id=session_id, user_id=user_id)
 
@@ -5966,7 +5966,7 @@ async def _acontinue_run_stream(
                     )
 
                 # 7. Handle the updated tools
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 messages_before = len(run_messages.messages)
                 async for event in ahandle_tool_call_updates_stream(
                     agent,
@@ -5997,7 +5997,7 @@ async def _acontinue_run_stream(
                     return
 
                 # 8. Process model response
-                pre_attempt_tool_ids = _snapshot_tool_message_ids(run_messages, _tool_role_for(agent))
+                pre_attempt_tool_counts = _snapshot_tool_messages(run_messages, _tool_role_for(agent))
                 if agent.output_model is None:
                     async for event in ahandle_model_response_stream(
                         agent,
@@ -6297,7 +6297,7 @@ async def _acontinue_run_stream(
                 # Check if this is the last attempt
                 if attempt < num_attempts - 1:
                     executed_tools = _executed_tools_in_attempt(
-                        locals().get("run_messages"), pre_attempt_tool_ids, _tool_role_for(agent)
+                        locals().get("run_messages"), pre_attempt_tool_counts, _tool_role_for(agent)
                     )
                     if executed_tools:
                         _log_skip_retry_after_tool_execution(attempt, num_attempts, executed_tools, e)
@@ -6665,15 +6665,28 @@ def _tool_role_for(agent: Agent) -> str:
     return getattr(agent.model, "tool_message_role", "tool")
 
 
-def _snapshot_tool_message_ids(run_messages: Optional[RunMessages], tool_role: str) -> Set[int]:
+def _tool_message_key(message: Message) -> Tuple[Any, ...]:
+    if message.tool_call_id:
+        return ("tool_call_id", message.tool_call_id)
+    content_key = (
+        message.content
+        if isinstance(message.content, (str, type(None)))
+        else json.dumps(message.content, sort_keys=True, default=str)
+    )
+    return ("fallback", message.tool_name, message.tool_call_error, content_key)
+
+
+def _snapshot_tool_messages(run_messages: Optional[RunMessages], tool_role: str) -> Counter[Tuple[Any, ...]]:
     if run_messages is None or not run_messages.messages:
-        return set()
-    return {id(m) for m in run_messages.messages if m.role == tool_role}
+        return Counter()
+    return Counter(
+        _tool_message_key(m) for m in run_messages.messages if m.role == tool_role and m.tool_call_error is not None
+    )
 
 
 def _executed_tools_in_attempt(
     run_messages: Optional[RunMessages],
-    pre_attempt_tool_ids: Optional[Set[int]],
+    pre_attempt_tool_counts: Optional[Counter[Tuple[Any, ...]]],
     tool_role: str,
 ) -> List[Message]:
     """Return tool-result messages produced by tool executions in the current attempt.
@@ -6683,14 +6696,25 @@ def _executed_tools_in_attempt(
     invocation (Model.create_function_call_result). Synthetic error messages
     for unknown tool names or malformed arguments leave tool_call_error=None
     and do not block retries.
+
+    Matching uses a multiset keyed by tool_call_id (falling back to stable
+    message fields when tool_call_id is absent) rather than object identity,
+    so copying or rebuilding run_messages.messages does not misclassify
+    historical tool results as new executions.
     """
-    if pre_attempt_tool_ids is None or run_messages is None or not run_messages.messages:
+    if pre_attempt_tool_counts is None or run_messages is None or not run_messages.messages:
         return []
-    return [
-        m
-        for m in run_messages.messages
-        if m.role == tool_role and id(m) not in pre_attempt_tool_ids and m.tool_call_error is not None
-    ]
+    remaining = pre_attempt_tool_counts.copy()
+    executed: List[Message] = []
+    for m in run_messages.messages:
+        if m.role != tool_role or m.tool_call_error is None:
+            continue
+        key = _tool_message_key(m)
+        if remaining[key] > 0:
+            remaining[key] -= 1
+        else:
+            executed.append(m)
+    return executed
 
 
 def _log_skip_retry_after_tool_execution(

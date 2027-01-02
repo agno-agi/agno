@@ -465,3 +465,144 @@ async def test_acontinue_run_by_id_does_not_replay_approved_tool_when_checkpoint
     )
     assert out.status == RunStatus.error
     assert len(executions) == 1
+
+
+def test_run_still_retries_when_history_messages_are_rebuilt_before_failure(tmp_path):
+    """Rebuilding run_messages with equivalent Message objects before a failure must not disable retries."""
+    from agno.models.message import Message
+
+    executions: List[str] = []
+
+    class RebuildingModel(ScriptedModel):
+        def invoke(self, *args, **kwargs) -> ModelResponse:
+            messages = kwargs.get("messages")
+            if messages is not None:
+                # Replace every message in place with a fresh equivalent Message (new id() and new Message.id).
+                messages[:] = [
+                    Message(
+                        role=m.role,
+                        content=m.content,
+                        tool_call_id=m.tool_call_id,
+                        tool_calls=m.tool_calls,
+                        tool_name=m.tool_name,
+                        tool_args=m.tool_args,
+                        tool_call_error=m.tool_call_error,
+                        from_history=m.from_history,
+                    )
+                    for m in messages
+                ]
+            return self._next()
+
+    def lookup() -> str:
+        """Lookup info."""
+        executions.append("lookup")
+        return "info"
+
+    model = RebuildingModel(
+        [
+            # Turn 1: executes lookup and completes
+            _tool_call("lookup", "{}", "call_1"),
+            ModelResponse(role="assistant", content="turn 1 ok"),
+            # Turn 2: messages are rebuilt in place before model raises, then retry succeeds
+            RuntimeError("transient 500 after rebuild"),
+            ModelResponse(role="assistant", content="turn 2 ok"),
+        ]
+    )
+    agent = Agent(
+        model=model,
+        tools=[lookup],
+        db=SqliteDb(db_file=str(tmp_path / "rebuild.db")),
+        add_history_to_context=True,
+        retries=1,
+        delay_between_retries=0,
+        telemetry=False,
+    )
+
+    out1 = agent.run("turn 1", session_id="rebuild-s")
+    assert out1.status == RunStatus.completed
+    assert len(executions) == 1
+
+    out2 = agent.run("turn 2", session_id="rebuild-s")
+    assert out2.status == RunStatus.completed
+    assert out2.content == "turn 2 ok"
+    assert len(executions) == 1
+
+
+def test_run_still_retries_when_history_tool_without_call_id_is_rebuilt_before_failure():
+    """Fallback key without tool_call_id still matches rebuilt historical tool messages and catches new ones."""
+    from agno.agent._run import _executed_tools_in_attempt, _snapshot_tool_messages
+    from agno.models.message import Message
+    from agno.run.messages import RunMessages
+
+    hist_id_msg = Message(
+        role="tool", tool_call_id="call_hist", tool_name="lookup", content="raw", tool_call_error=False
+    )
+    hist_no_id_msg = Message(
+        role="tool", tool_call_id=None, tool_name="lookup", content=[{"a": 1, "b": 2}], tool_call_error=False
+    )
+    rm = RunMessages(messages=[hist_id_msg, hist_no_id_msg])
+    snapshot = _snapshot_tool_messages(rm, "tool")
+
+    # Rebuild with new objects: tool_call_id takes precedence even if content changes (e.g. compression),
+    # and structured content without tool_call_id matches regardless of dict key order.
+    rm.messages[:] = [
+        Message(role="tool", tool_call_id="call_hist", tool_name="lookup", content="compressed", tool_call_error=False),
+        Message(role="tool", tool_call_id=None, tool_name="lookup", content=[{"b": 2, "a": 1}], tool_call_error=False),
+    ]
+    assert _executed_tools_in_attempt(rm, snapshot, "tool") == []
+
+    # Appending an actually executed second call without tool_call_id is still detected.
+    new_msg = Message(
+        role="tool", tool_call_id=None, tool_name="lookup", content=[{"a": 1, "b": 2}], tool_call_error=False
+    )
+    rm.messages.append(new_msg)
+    assert _executed_tools_in_attempt(rm, snapshot, "tool") == [new_msg]
+
+
+def test_run_blocks_retry_when_rebuilt_history_and_new_tool_share_call_id(tmp_path):
+    """Even if a new tool call reuses a historical tool_call_id after message rebuild, retry is still skipped."""
+    from agno.models.message import Message
+
+    executions: List[str] = []
+
+    class RebuildingModel(ScriptedModel):
+        def invoke(self, *args, **kwargs) -> ModelResponse:
+            messages = kwargs.get("messages")
+            if messages is not None:
+                messages[:] = [Message.from_dict(m.to_dict()) for m in messages]
+            return self._next()
+
+    def charge_card() -> str:
+        """Charge the card."""
+        executions.append("charged")
+        return "charged"
+
+    model = RebuildingModel(
+        [
+            # Turn 1: executes charge_card with call_1 and completes
+            _tool_call("charge_card", "{}", "call_1"),
+            ModelResponse(role="assistant", content="turn 1 ok"),
+            # Turn 2: executes charge_card again reusing call_1, then fails
+            _tool_call("charge_card", "{}", "call_1"),
+            RuntimeError("upstream failure"),
+            _tool_call("charge_card", "{}", "call_1"),
+            RuntimeError("upstream failure 2"),
+        ]
+    )
+    agent = Agent(
+        model=model,
+        tools=[charge_card],
+        db=SqliteDb(db_file=str(tmp_path / "reuse_id.db")),
+        add_history_to_context=True,
+        retries=2,
+        delay_between_retries=0,
+        telemetry=False,
+    )
+
+    out1 = agent.run("charge 1", session_id="reuse-s")
+    assert out1.status == RunStatus.completed
+    assert len(executions) == 1
+
+    out2 = agent.run("charge 2", session_id="reuse-s")
+    assert out2.status == RunStatus.error
+    assert len(executions) == 2  # 1 from turn 1 + 1 from turn 2 (not replayed)
