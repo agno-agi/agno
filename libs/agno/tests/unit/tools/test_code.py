@@ -19,7 +19,7 @@ from agno.tools.code.code_mode import (  # noqa: E402
     derive_handle_name,
     handle_names_for,
 )
-from agno.tools.code.kernel import KernelSession, OutputAccumulator  # noqa: E402
+from agno.tools.code.kernel import KernelSession, LoopRunner, OutputAccumulator  # noqa: E402
 
 # ------------------------------------------------------------------
 # Handle-name derivation
@@ -988,3 +988,216 @@ def test_stderr_tail_keeps_only_the_last_bytes():
     tail._thread.join(timeout=5)
     assert tail.tail().endswith("the reason it died")
     assert len(tail.tail()) <= 64
+
+
+# ------------------------------------------------------------------
+# LoopRunner lifecycle and event-loop cleanup
+# ------------------------------------------------------------------
+
+
+def test_loop_runner_closes_loop_after_stop():
+    import asyncio
+
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    runner = LoopRunner()
+    loop = runner.submit(current_loop()).result(timeout=5)
+    thread = runner._thread
+    assert thread is not None
+    try:
+        runner.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert loop.is_closed()
+        assert not runner.started
+    finally:
+        runner.stop()
+        thread.join(timeout=5)
+        if not thread.is_alive() and not loop.is_closed():
+            loop.close()
+
+
+def test_loop_runner_closes_loop_when_stopped_from_worker():
+    import asyncio
+    import threading
+
+    async def stop_self():
+        loop = asyncio.get_running_loop()
+        loop.call_soon(loop.stop)
+        return loop, threading.current_thread()
+
+    runner = LoopRunner()
+    loop, thread = runner.submit(stop_self()).result(timeout=5)
+    try:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert loop.is_closed()
+        assert not runner.started
+        assert runner._loop is None
+    finally:
+        runner.stop()
+        thread.join(timeout=5)
+        if not thread.is_alive() and not loop.is_closed():
+            loop.close()
+
+
+def test_loop_runner_does_not_leak_file_descriptors_across_cycles():
+    import asyncio
+    import os
+
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    runner = LoopRunner()
+    # Warm up one cycle so baseline FDs reflect steady state.
+    first_loop = runner.submit(current_loop()).result(timeout=5)
+    first_thread = runner._thread
+    assert first_thread is not None
+    runner.stop()
+    first_thread.join(timeout=5)
+    assert first_loop.is_closed()
+
+    fd_dir = "/proc/self/fd"
+    before_fds = len(os.listdir(fd_dir)) if os.path.isdir(fd_dir) else None
+
+    for _ in range(20):
+        loop = runner.submit(current_loop()).result(timeout=5)
+        thread = runner._thread
+        assert thread is not None
+        runner.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert loop.is_closed()
+
+    if before_fds is not None:
+        after_fds = len(os.listdir(fd_dir))
+        assert after_fds - before_fds <= 2
+
+
+def test_loop_runner_concurrent_submit_and_stop():
+    import asyncio
+    import concurrent.futures
+    import threading
+
+    async def ping(n: int):
+        return n, asyncio.get_running_loop(), threading.current_thread()
+
+    runner = LoopRunner()
+    seen_loops = set()
+    seen_threads = set()
+    try:
+        for i in range(10):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(lambda v=v: runner.submit(ping(v))) for v in range(4)]
+                if i % 2 == 0:
+                    runner.stop()
+                for submit_fut in futs:
+                    coro_fut = submit_fut.result(timeout=5)
+                    try:
+                        _, loop, thread = coro_fut.result(timeout=5)
+                        seen_loops.add(loop)
+                        seen_threads.add(thread)
+                    except concurrent.futures.CancelledError:
+                        pass
+            thread = runner._thread
+            if thread is not None:
+                seen_threads.add(thread)
+            runner.stop()
+    finally:
+        thread = runner._thread
+        if thread is not None:
+            seen_threads.add(thread)
+        runner.stop()
+        for t in seen_threads:
+            t.join(timeout=5)
+        for t in seen_threads:
+            assert not t.is_alive()
+        for lp in seen_loops:
+            assert lp.is_closed()
+
+
+def test_loop_runner_stop_cancels_pending_tasks_and_closes_asyncgens():
+    import asyncio
+
+    cancelled = False
+    agen_closed = False
+
+    async def spawn_pending():
+        nonlocal cancelled, agen_closed
+
+        async def sleeper():
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        async def gen():
+            nonlocal agen_closed
+            try:
+                yield 1
+                await asyncio.sleep(60)
+            finally:
+                agen_closed = True
+
+        task = asyncio.create_task(sleeper())
+        g = gen()
+        assert await g.__anext__() == 1
+        await asyncio.sleep(0)
+        return asyncio.get_running_loop(), task, g
+
+    runner = LoopRunner()
+    loop, task, agen = runner.submit(spawn_pending()).result(timeout=5)
+    thread = runner._thread
+    assert thread is not None
+    try:
+        runner.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert loop.is_closed()
+        assert task.cancelled()
+        assert cancelled
+        assert agen_closed
+        assert agen is not None
+    finally:
+        runner.stop()
+        thread.join(timeout=5)
+        if not thread.is_alive() and not loop.is_closed():
+            loop.close()
+
+
+def test_loop_runner_stop_is_idempotent_and_restarts_cleanly():
+    import asyncio
+
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    runner = LoopRunner()
+    loop1 = runner.submit(current_loop()).result(timeout=5)
+    thread1 = runner._thread
+    assert thread1 is not None
+
+    runner.stop()
+    runner.stop()
+
+    loop2 = runner.submit(current_loop()).result(timeout=5)
+    thread2 = runner._thread
+    assert thread2 is not None
+    try:
+        thread1.join(timeout=5)
+        assert not thread1.is_alive()
+        assert loop1.is_closed()
+        assert loop2 is not loop1
+        assert not loop2.is_closed()
+        assert runner.started
+        assert runner.submit(current_loop()).result(timeout=5) is loop2
+    finally:
+        runner.stop()
+        thread2.join(timeout=5)
+        if not thread2.is_alive() and not loop2.is_closed():
+            loop2.close()
+        thread1.join(timeout=5)
+        if not thread1.is_alive() and not loop1.is_closed():
+            loop1.close()

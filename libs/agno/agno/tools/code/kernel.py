@@ -210,36 +210,66 @@ class LoopRunner:
 
     @property
     def started(self) -> bool:
-        return self._loop is not None and self._loop.is_running()
+        loop = self._loop
+        return loop is not None and loop.is_running()
+
+    def _ensure_loop_locked(self) -> asyncio.AbstractEventLoop:
+        if self._loop is not None and self._loop.is_running():
+            return self._loop
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def _run() -> None:
+            asyncio.set_event_loop(loop)
+            loop.call_soon(ready.set)
+            try:
+                loop.run_forever()
+            finally:
+                with self._lock:
+                    if self._loop is loop:
+                        self._loop = None
+                        self._thread = None
+                try:
+                    # Run one turn to materialize any call_soon_threadsafe tasks queued
+                    # right before self._loop was cleared, then cancel every pending task.
+                    loop.run_until_complete(asyncio.sleep(0))
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                    loop.run_until_complete(loop.shutdown_default_executor())
+                finally:
+                    asyncio.set_event_loop(None)
+                    loop.close()
+
+        thread = threading.Thread(target=_run, name="agno-code-mode", daemon=True)
+        thread.start()
+        ready.wait()
+        self._loop = loop
+        self._thread = thread
+        return loop
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         with self._lock:
-            if self._loop is not None and self._loop.is_running():
-                return self._loop
-            loop = asyncio.new_event_loop()
-            ready = threading.Event()
-
-            def _run() -> None:
-                asyncio.set_event_loop(loop)
-                loop.call_soon(ready.set)
-                loop.run_forever()
-
-            thread = threading.Thread(target=_run, name="agno-code-mode", daemon=True)
-            thread.start()
-            ready.wait()
-            self._loop = loop
-            self._thread = thread
-            return loop
+            return self._ensure_loop_locked()
 
     def submit(self, coro: Coroutine[Any, Any, Any]) -> "concurrent.futures.Future[Any]":
-        return asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
+        with self._lock:
+            loop = self._ensure_loop_locked()
+            return asyncio.run_coroutine_threadsafe(coro, loop)
 
     def stop(self) -> None:
         with self._lock:
-            if self._loop is not None and self._loop.is_running():
-                self._loop.call_soon_threadsafe(self._loop.stop)
+            loop = self._loop
             self._loop = None
             self._thread = None
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except RuntimeError:
+                pass
 
 
 class KernelSession:
