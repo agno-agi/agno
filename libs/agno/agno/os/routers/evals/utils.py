@@ -286,7 +286,9 @@ def build_registered_suite(
 
 
 def _same_suite_inputs(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
-    """Registered suites support changes over time. Posted suites need the same test definition."""
+    """Only ad hoc runs require identical definitions. Saved runs compare each check in the manifest."""
+    if "suite_revision" in left or "suite_revision" in right:
+        return "suite_revision" in left and "suite_revision" in right
     if "cases" not in left or "cases" not in right:
         return "cases" not in left and "cases" not in right
 

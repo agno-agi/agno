@@ -1936,3 +1936,28 @@ def test_queued_team_checks_nested_member_pins(studio_db, studio_queue, change):
             with pytest.raises(EvalError, match="changed"):
                 asyncio.run(execution)
             run.assert_not_called()
+
+
+def test_saved_comparison_across_rename_keeps_the_pre_versioned_suite_id(db):
+    client = TestClient(AgentOS(db=db, telemetry=False).get_app())
+    # A saved run from before versioned targets has cases but no version key.
+    # Its manifest already identifies the suite by ID, independently of its display name.
+    for revision, name in [(1, "Orders"), (2, "Renamed")]:
+        inputs = {"suite_id": "stable", "suite_revision": revision, "name": name, "cases": [{"name": "lookup"}]}
+        if revision == 2:
+            inputs["version"] = 3
+        db.create_eval_run(
+            EvalRunRecord(
+                run_id=str(revision),
+                eval_type=EvalType.SUITE,
+                eval_input=inputs,
+                eval_data={
+                    "manifest": {"suite_id": "stable", "cases": ["lookup"], "suite_revision": revision},
+                    "summary": {"status": "PASS", "total": 1},
+                    "cases": [{"name": "lookup", "passed": True}],
+                },
+            )
+        )
+    comparison = client.get("/eval-runs/2/comparison", params={"baseline_run_id": "1"}).raise_for_status().json()
+    assert comparison["suite_id"] == "stable"
+    assert comparison["summary"]["counts"] == {"unchanged": 1}

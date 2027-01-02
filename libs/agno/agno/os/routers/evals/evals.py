@@ -145,11 +145,25 @@ async def _require_eval_read(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Reading a baseline requires evals:read")
 
 
+async def _baseline(
+    request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, inputs: Dict[str, Any]
+) -> Dict[str, Any]:
+    await _require_eval_read(request)
+    row = await aread_eval_suite_run(db, run_id, user_id=get_scoped_user_id(request))
+    if not row:
+        raise HTTPException(status_code=404, detail="Baseline run not found")
+    if not valid_baseline(row, inputs.get("suite_id")):
+        raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
+    if not _same_suite_inputs(inputs, row["eval_input"]):
+        raise HTTPException(status_code=400, detail="Select the same suite or matching posted cases for both targets")
+    return row
+
+
 def _comparison_data(row: Dict[str, Any]) -> Dict[str, Any]:
     """Older posted code runs have no manifest, or only a sampled flag."""
     data = row["eval_data"]
     inputs = row["eval_input"]
-    if "cases" not in inputs or "version" in inputs:
+    if "cases" not in inputs or "version" in inputs or "suite_revision" in inputs:
         return data
     manifest = {
         **(data.get("manifest") or {}),
@@ -165,20 +179,6 @@ def _suite_submission(payload: Dict[str, Any]) -> Dict[str, Any]:
     if "requested_version" in payload:
         return {**inputs, "version": payload["requested_version"]}
     return inputs
-
-
-async def _baseline(
-    request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, inputs: Dict[str, Any]
-) -> Dict[str, Any]:
-    await _require_eval_read(request)
-    row = await aread_eval_suite_run(db, run_id, user_id=get_scoped_user_id(request))
-    if not row:
-        raise HTTPException(status_code=404, detail="Baseline run not found")
-    if not valid_baseline(row, inputs.get("suite_id")):
-        raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
-    if not _same_suite_inputs(inputs, row["eval_input"]):
-        raise HTTPException(status_code=400, detail="Select the same suite revision and cases for both targets")
-    return row
 
 
 async def _readable_eval_suites(request: Request, eval_suites: Optional[List[EvalSuite]]) -> List[EvalSuite]:
