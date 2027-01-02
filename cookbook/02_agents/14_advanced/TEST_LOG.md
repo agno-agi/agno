@@ -212,6 +212,6 @@
 
 **Description:** Used a local HTTP fixture to run the same agent with catalog pricing and a negotiated rate.
 
-**Result:** One priced call per run. The estimates were $0.001170 and $0.000936. No network requests.
+**Result:** The original run and the rerun after the coverage changes both reported one priced call per run. The estimates were $0.001170 and $0.000936. No network requests.
 
 ---

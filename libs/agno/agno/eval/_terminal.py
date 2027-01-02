@@ -204,8 +204,7 @@ def _detail(console: Console, row: Any, *, verbose: bool) -> None:
             known = coverage.get("priced_calls", 0)
             line(
                 "Priced calls",
-                f"{known}/{known + coverage['unpriced_calls']} · subtotal "
-                + _number(coverage.get("cost_subtotal"), "USD"),
+                f"{known}/{known + coverage['unpriced_calls']} · subtotal " + _number(coverage.get("cost"), "USD"),
             )
 
 

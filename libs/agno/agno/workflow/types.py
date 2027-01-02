@@ -754,7 +754,7 @@ class WorkflowMetrics:
             "duration": self.duration,
         }
         totals = self.totals.to_dict()
-        for field in ("cost", "cost_source", "cost_subtotal", "priced_calls", "unpriced_calls"):
+        for field in ("cost", "cost_source", "priced_calls", "unpriced_calls"):
             if field in totals:
                 result[field] = totals[field]
         return result

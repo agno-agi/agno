@@ -78,10 +78,19 @@ output with `yield_run_output=True`. Both return the cost in USD. A provider amo
 including an explicit zero, takes precedence over any estimate.
 
 - `cost_source` identifies `provider`, `estimated`, or `mixed` amounts.
-- `cost` is `None` when any request is unpriced. `cost_subtotal` holds the known
-  amount, or `None` if no request could be priced. Check `priced_calls` and `unpriced_calls`.
+- Run and session `cost` sum the known charges. If `unpriced_calls` is positive,
+  treat the amount as a subtotal. With no known charges, `cost` is `None`.
+  A provider-reported zero counts as priced.
+- Evaluation totals and cost thresholds require complete coverage. An unpriced
+  reader call leaves `reader_cost` and `total_cost` unknown. An unpriced judge
+  leaves `judge_cost` and `total_cost` unknown.
 - `metrics.details` groups usage by role, provider and model. Team totals include
   members, and workflow totals include the leaf steps. Adding them again would overcount.
+  Repeated workflow step names use keys such as `read` and `read (2)`.
+  AgentOS counts a tool's child run separately when it has its own stored row.
+- Gemini input includes tool-use prompt tokens. Total tokens include thoughts.
+  Audio usage without provider pricing stays unknown.
+- Tracing creates an `embedding.usage` span for each embedding request.
 - For an evaluation, `result.spend` shows case coverage and the subtotal for fully
   priced cases. `call_subtotal` also includes priced calls from incomplete cases.
   Reader cost includes follow-ups. Total cost adds the judge to the reader.

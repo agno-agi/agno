@@ -35,10 +35,8 @@ if TYPE_CHECKING:
 
 
 class _CostCoverage:
-    # Defaults for the base class. Concrete dataclasses append these fields after their legacy
-    # parameters so positional construction keeps working, including on Python 3.9.
+    # Concrete metrics append coverage fields after positional arguments to preserve their order.
     cost_source: Optional[str] = None
-    cost_subtotal: Optional[float] = None
     priced_calls: int = 0
     unpriced_calls: int = 0
 
@@ -56,6 +54,7 @@ class BaseMetrics(_CostCoverage):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
+    # Sum of known USD amounts. Check unpriced_calls before using it as a complete total.
     cost: Optional[float] = None
 
     def _merge_cost(self, right: "BaseMetrics", *, base: Optional["BaseMetrics"] = None) -> None:
@@ -67,8 +66,6 @@ class BaseMetrics(_CostCoverage):
             # Older records have no request counts. Treat each non-empty record as one observation.
             if value.cost is not None:
                 return 1, 0
-            if value.cost_subtotal is not None:
-                return 1, 1
             return 0, int(
                 bool(
                     value.total_tokens
@@ -84,14 +81,12 @@ class BaseMetrics(_CostCoverage):
         left = base if base is not None else self
         known_a, unknown_a = coverage(left)
         known_b, unknown_b = coverage(right)
-        a = left.cost_subtotal if left.cost_subtotal is not None else left.cost
-        b = right.cost_subtotal if right.cost_subtotal is not None else right.cost
+        a, b = left.cost, right.cost
         sources = {src for src in (left.cost_source, right.cost_source) if src}
         self.cost_source = "mixed" if len(sources) > 1 else next(iter(sources), None)
         self.priced_calls = known_a + known_b
         self.unpriced_calls = unknown_a + unknown_b
-        self.cost_subtotal = (a or 0.0) + (b or 0.0) if a is not None or b is not None else None
-        self.cost = None if self.unpriced_calls else self.cost_subtotal
+        self.cost = (a or 0.0) + (b or 0.0) if a is not None or b is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -103,17 +98,18 @@ class BaseMetrics(_CostCoverage):
 class ModelMetrics(BaseMetrics):
     """Metrics for a specific model, aggregated by (provider, id).
 
-    At run level: one entry per unique model in details[model_type].
-    At session level: same structure, tokens summed across runs.
+    Run details keep child calls separate until the database knows which children
+    have their own rows. Session details sum each model across runs.
     """
 
     id: str = ""
     provider: str = ""
     provider_metrics: Optional[Dict[str, Any]] = None
     cost_source: Optional[str] = None
-    cost_subtotal: Optional[float] = None
     priced_calls: int = 0
     unpriced_calls: int = 0
+
+    tool_run_ids: Optional[List[str]] = None
 
     def accumulate(self, other: "ModelMetrics") -> None:
         """Add token counts and cost from another ModelMetrics into this one."""
@@ -148,7 +144,7 @@ class ModelMetrics(BaseMetrics):
             k: v
             for k, v in metrics_dict.items()
             if v is not None
-            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (k == "cost" or not isinstance(v, int) or v != 0)
             and (not isinstance(v, dict) or len(v) > 0)
         }
 
@@ -233,7 +229,6 @@ class MessageMetrics(BaseMetrics):
     # Transit field: set by providers, consumed by accumulate_model_metrics → ModelMetrics
     provider_metrics: Optional[Dict[str, Any]] = None
     cost_source: Optional[str] = None
-    cost_subtotal: Optional[float] = None
     priced_calls: int = 0
     unpriced_calls: int = 0
 
@@ -244,7 +239,7 @@ class MessageMetrics(BaseMetrics):
             k: v
             for k, v in metrics_dict.items()
             if v is not None
-            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (k == "cost" or not isinstance(v, int) or v != 0)
             and (not isinstance(v, dict) or len(v) > 0)
         }
 
@@ -316,7 +311,7 @@ class MessageMetrics(BaseMetrics):
         # Provider cost fragments are additive. Discard any per-fragment estimates.
         amounts = [u.cost for u in (self, delta) if u.cost_source != "estimated" and u.cost is not None]
         combined.cost = sum(amounts) if amounts else None
-        combined.cost_source = combined.cost_subtotal = None
+        combined.cost_source = None
         combined.priced_calls = combined.unpriced_calls = 0
         return combined
 
@@ -365,7 +360,6 @@ class RunMetrics(BaseMetrics):
     # Any additional metrics (e.g., eval_duration)
     additional_metrics: Optional[Dict[str, Any]] = None
     cost_source: Optional[str] = None
-    cost_subtotal: Optional[float] = None
     priced_calls: int = 0
     unpriced_calls: int = 0
 
@@ -386,7 +380,7 @@ class RunMetrics(BaseMetrics):
                         for k, v in model_metric.items()
                         if k in valid_model_metrics_fields
                         and v is not None
-                        and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+                        and (k == "cost" or not isinstance(v, int) or v != 0)
                     }
                     for model_metric in model_metrics_list
                 ]
@@ -395,7 +389,7 @@ class RunMetrics(BaseMetrics):
             k: v
             for k, v in metrics_dict.items()
             if v is not None
-            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (k == "cost" or not isinstance(v, int) or v != 0)
             and (not isinstance(v, (dict, list)) or len(v) > 0)
         }
 
@@ -439,7 +433,7 @@ class RunMetrics(BaseMetrics):
         self_details = self.details
         other_details = getattr(other, "details", None)
         if self_details or other_details:
-            lookup: Dict[str, Dict[Tuple[str, str], ModelMetrics]] = {}
+            lookup: Dict[str, Dict[Tuple[str, str, Tuple[str, ...]], ModelMetrics]] = {}
 
             for source_details in (self_details, other_details):
                 if source_details:
@@ -447,7 +441,7 @@ class RunMetrics(BaseMetrics):
                         if model_type not in lookup:
                             lookup[model_type] = {}
                         for mm in model_metrics_list:
-                            key = (mm.provider, mm.id)
+                            key = (mm.provider, mm.id, tuple(mm.tool_run_ids or ()))
                             if key in lookup[model_type]:
                                 lookup[model_type][key].accumulate(mm)
                             else:
@@ -553,7 +547,6 @@ class SessionMetrics(BaseMetrics):
     # Carried from runs
     additional_metrics: Optional[Dict[str, Any]] = None
     cost_source: Optional[str] = None
-    cost_subtotal: Optional[float] = None
     priced_calls: int = 0
     unpriced_calls: int = 0
 
@@ -569,7 +562,7 @@ class SessionMetrics(BaseMetrics):
                         for k, v in model_metric.items()
                         if k in valid_model_metrics_fields
                         and v is not None
-                        and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+                        and (k == "cost" or not isinstance(v, int) or v != 0)
                     }
                     for model_metric in model_metrics_list
                 ]
@@ -578,7 +571,7 @@ class SessionMetrics(BaseMetrics):
             k: v
             for k, v in metrics_dict.items()
             if v is not None
-            and (k in ("cost", "cost_subtotal") or not isinstance(v, int) or v != 0)
+            and (k == "cost" or not isinstance(v, int) or v != 0)
             and (not isinstance(v, (dict, list)) or len(v) > 0)
         }
 
@@ -652,7 +645,9 @@ class SessionMetrics(BaseMetrics):
                             break
                     if not found:
                         # Create a copy so we don't alias the run-level entry
-                        existing_list.append(ModelMetrics.from_dict(model_metrics.to_dict()))
+                        entry = ModelMetrics.from_dict(model_metrics.to_dict())
+                        entry.tool_run_ids = None
+                        existing_list.append(entry)
 
     def __add__(self, other: "SessionMetrics") -> "SessionMetrics":
         """Sum two SessionMetrics objects."""
@@ -786,7 +781,6 @@ def _accumulate_usage(
         reasoning_tokens=reasoning_tokens,
         cost=usage.cost,
         cost_source=usage.cost_source,
-        cost_subtotal=usage.cost_subtotal,
         priced_calls=usage.priced_calls,
         unpriced_calls=usage.unpriced_calls,
         provider_metrics=usage.provider_metrics,
@@ -799,7 +793,7 @@ def _accumulate_usage(
         metrics.details[_model_type_key] = [model_metrics]
     else:
         for entry in entries:
-            if entry.id == model_id and entry.provider == model_provider:
+            if entry.id == model_id and entry.provider == model_provider and not entry.tool_run_ids:
                 entry.accumulate(model_metrics)
                 break
         else:
@@ -840,6 +834,8 @@ def accumulate_eval_metrics(
     eval_metrics: Optional[RunMetrics] = None,
     run_metrics: Optional[RunMetrics] = None,
     prefix: str = "eval",
+    *,
+    tool_run_id: Optional[str] = None,
 ) -> None:
     """Accumulate child agent/eval metrics into run_metrics.
 
@@ -847,6 +843,13 @@ def accumulate_eval_metrics(
     """
     if run_metrics is None or eval_metrics is None:
         return
+
+    from agno.models._tool_metrics import _active
+
+    # A reasoning or evaluation agent attributed here already belongs to its parent.
+    collector = _active.get()
+    if collector is not None:
+        collector.children.pop(id(eval_metrics), None)
 
     if run_metrics.details is None:
         run_metrics.details = {}
@@ -860,14 +863,17 @@ def accumulate_eval_metrics(
 
             # Find-and-add by (provider, id) into the prefixed list
             for mm in model_metrics_list:
+                owners = [tool_run_id, *(mm.tool_run_ids or [])] if tool_run_id else mm.tool_run_ids
                 found = False
                 for existing in run_metrics.details[prefixed_key]:
-                    if existing.provider == mm.provider and existing.id == mm.id:
+                    if existing.provider == mm.provider and existing.id == mm.id and existing.tool_run_ids == owners:
                         existing.accumulate(mm)
                         found = True
                         break
                 if not found:
-                    run_metrics.details[prefixed_key].append(ModelMetrics.from_dict(mm.to_dict()))
+                    entry = ModelMetrics.from_dict(mm.to_dict())
+                    entry.tool_run_ids = owners
+                    run_metrics.details[prefixed_key].append(entry)
 
     run_metrics._merge_cost(eval_metrics)
     # Accumulate top-level token counts
