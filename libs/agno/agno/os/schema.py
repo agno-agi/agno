@@ -1450,6 +1450,14 @@ class ComponentGuard(BaseModel):
         return value
 
 
+class AgentCopy(BaseModel):
+    """Create an independent draft from a registered agent."""
+
+    model_config = ConfigDict(extra="forbid")
+    new_agent_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+
+
 class ComponentCreate(BaseModel):
     name: str = Field(..., description="Display name")
     component_id: Optional[str] = Field(

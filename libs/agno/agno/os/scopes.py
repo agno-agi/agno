@@ -647,6 +647,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "GET /components": ["components:read"],
         "GET /components/*": ["components:read"],
         "POST /components": ["components:write"],
+        "POST /components/*/copy": ["components:write"],
         "PATCH /components/*": ["components:write"],
         "DELETE /components/*": ["components:delete"],
         "POST /components/*/restore": ["components:delete"],

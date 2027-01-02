@@ -444,6 +444,8 @@ class StudioTools(Toolkit):
 
         if self.enable_agents:
             tools.extend([self.create_agent, self.edit_agent, self.run_agent])
+            if self.enable_versions:
+                tools.append(self.copy_agent)
         if self.enable_teams:
             tools.extend([self.create_team, self.edit_team, self.run_team])
         if self.enable_workflows:
@@ -494,6 +496,8 @@ class StudioTools(Toolkit):
             async_tools.extend(
                 [(self.acreate_agent, "create_agent"), (self.aedit_agent, "edit_agent"), (self.arun_agent, "run_agent")]
             )
+            if self.enable_versions:
+                async_tools.append((self.acopy_agent, "copy_agent"))
         if self.enable_teams:
             async_tools.extend(
                 [(self.acreate_team, "create_team"), (self.aedit_team, "edit_team"), (self.arun_team, "run_team")]
@@ -1353,8 +1357,8 @@ class StudioTools(Toolkit):
         if blocked:
             return error_result(
                 "tool_not_allowed",
-                f"Not buildable: {blocked}. These tools exist for resolution but are outside the build "
-                "palette; a deployer allows one by name via allowed_tools.",
+                f"Not buildable: {blocked}. Declare the tools in Registry(tools=[...]) on AgentOS. "
+                "Explicitly denied tools remain unavailable.",
                 blocked=blocked,
             )
         return None
@@ -1840,6 +1844,9 @@ class StudioTools(Toolkit):
             knowledge = config.get("knowledge")
             if isinstance(knowledge, dict) and knowledge.get("name"):
                 view["knowledge_name"] = knowledge.get("name")
+            page_context = config.get("page_context")
+            if isinstance(page_context, dict) and page_context.get("knowledge"):
+                view["page_context_knowledge_name"] = page_context["knowledge"]
             learning = config.get("learning")
             # A registry reference is {"name": ...} and nothing else; any
             # other dict is a machine inlined before Studio authored learning
@@ -1975,7 +1982,7 @@ class StudioTools(Toolkit):
 
     @requires_permission("registry", "read")
     def list_knowledge(self) -> str:
-        """List the knowledge bases attachable to a component via knowledge_name.
+        """List collections for knowledge_name.
 
         Returns:
             str: StudioResult JSON; data.knowledge is a list of exact names.
@@ -1985,7 +1992,7 @@ class StudioTools(Toolkit):
 
     @requires_permission("registry", "read")
     def list_schemas(self) -> str:
-        """List the output schemas attachable to a component via output_schema_name.
+        """List schemas for output_schema_name.
 
         Returns:
             str: StudioResult JSON; data.schemas is a list of exact names.
@@ -1995,7 +2002,7 @@ class StudioTools(Toolkit):
 
     @requires_permission("registry", "read")
     def list_learning(self) -> str:
-        """List the learning machines attachable to a component via learning_name.
+        """List machines for learning_name.
 
         Returns:
             str: StudioResult JSON; data.learning is a list of {name, namespace,
@@ -2504,6 +2511,106 @@ class StudioTools(Toolkit):
     # ------------------------------------------------------------------
     # Create
     # ------------------------------------------------------------------
+
+    @requires_permission("components", "write")
+    def copy_agent(
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        name: str,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        """Copy a code-defined agent by exact id to an independent version 1 draft. Use a new id and name."""
+        require_permission("agents", "read", agent_id, _agno_run_context)
+        require_permission("agents", "run", agent_id, _agno_run_context)
+        source = self._copy_source(agent_id)
+        if source is not None and (source.knowledge is not None or hasattr(source.context, "knowledge")):
+            require_permission("knowledge", "read", run_context=_agno_run_context)
+        return self._copy_agent(source, new_agent_id, name, _actor_id(_agno_run_context))
+
+    @requires_permission("components", "write")
+    async def acopy_agent(
+        self,
+        agent_id: str,
+        new_agent_id: str,
+        name: str,
+        _agno_run_context: Optional[RunContext] = None,
+    ) -> str:
+        await arequire_permission("agents", "read", agent_id, _agno_run_context)
+        await arequire_permission("agents", "run", agent_id, _agno_run_context)
+        source = self._copy_source(agent_id)
+        if source is not None and (source.knowledge is not None or hasattr(source.context, "knowledge")):
+            await arequire_permission("knowledge", "read", run_context=_agno_run_context)
+        return await self._run_sync_tool(self._copy_agent, source, new_agent_id, name, _actor_id(_agno_run_context))
+
+    def _copy_source(self, agent_id: str) -> Optional["Agent"]:
+        from agno.agent.agent import Agent
+        from agno.registry._reserved import RESERVED_MANAGER_IDS
+
+        if not agent_id or agent_id in RESERVED_MANAGER_IDS:
+            return None
+        matches = [a for a in self._iter_agents() if type(a) is Agent and a.id == agent_id]
+        if len(matches) != 1 or self.registry.is_component_excluded(matches[0]):
+            return None
+        return matches[0]
+
+    def _copy_agent(self, source: Optional["Agent"], new_agent_id: str, name: str, actor: Optional[str]) -> str:
+        from agno.db.base import ComponentType
+        from agno.registry._reserved import RESERVED_MANAGER_IDS
+        from agno.tools._studio_copy import copy_config
+
+        if source is None:
+            return error_result("component_not_found", "Code-defined agent not found")
+        if self.db is None:
+            return error_result("db_not_configured", "StudioTools has no db configured.")
+        if not self.enable_versions or not self.enable_agents:
+            return error_result("invalid_request", "Copying requires agent creation and versioning.")
+        if not name.strip() or new_agent_id in RESERVED_MANAGER_IDS:
+            return error_result("invalid_request", "Provide a name and a non-reserved agent id.")
+        try:
+            _, conflict = self._mint_component_id(name, new_agent_id, "agent", actor=actor)
+            if conflict:
+                return conflict
+            if callable(source.tools) or self._carries_studio_toolkit(source):
+                return error_result("tool_not_allowed", "Cannot copy dynamic tools or Studio controls.")
+            policy_error = self._check_tool_policy(_summarize_tools(source.tools or []))
+            if policy_error:
+                return policy_error
+            config = copy_config(source, self.registry, self.db, new_agent_id, name)
+            for tool in config.get("tools", []):
+                if tool.get("name") in self._denied_tools:
+                    return error_result("tool_not_allowed", "A tool on this agent is denied.")
+            # A competing create must never turn a copy into an edit of somebody else's component.
+            _, row = self.db.create_component_with_config(
+                component_id=new_agent_id,
+                component_type=ComponentType.AGENT,
+                name=name,
+                description=source.description,
+                metadata=config["metadata"],
+                config=config,
+                stage="draft",
+                user_id=actor,
+            )
+            warnings = []
+            if source.session_state:
+                warnings.append(
+                    "The copy omits session_state. Supply any values used by instructions or tools at run time."
+                )
+            if source.db is None:
+                warnings.append("The source has no database. The copy will save runs in the Studio database.")
+            return ok_result(
+                "created",
+                warnings=warnings,
+                id=new_agent_id,
+                name=name,
+                component_type="agent",
+                version=row["version"],
+                stage="draft",
+                is_current=False,
+                source_agent_id=source.id,
+            )
+        except Exception as exc:
+            return self._error_from_exception(exc, "Failed to copy agent")
 
     @requires_permission("components", "write")
     def create_agent(
@@ -3182,6 +3289,7 @@ class StudioTools(Toolkit):
                 return mutate_err
             result = self._save_edit(
                 component,
+                warnings=warnings,
                 replaced_keys=replaced_keys,
                 pinned_children=pinned_children,
                 run_context=run_context,
@@ -3221,13 +3329,9 @@ class StudioTools(Toolkit):
         publish: bool = False,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Edit a stored agent: appends a new version. Call get_component first
-        and pass only the fields that change.
-
-        Omitted fields keep their stored values; an empty string clears a text
-        field; an empty tool_names list clears the tools. name renames the
-        agent - the id never changes. The new version is a draft unless
-        publish=True; the live version keeps serving until publish.
+        """Call get_component first. Pass only changes to append a draft.
+        Omit fields to keep them. Clear text with "" or tools with [].
+        Renaming preserves the id. Only publish=True changes the live version.
 
         Args:
             agent_id (str): Exact id (or exact display name) of a stored agent.
@@ -3235,8 +3339,7 @@ class StudioTools(Toolkit):
             instructions (Optional[str]): New instructions.
             model_id (Optional[str]): New exact model id from list_models.
             tool_names (Optional[List[str]]): Replacement tool list; [] clears.
-            description (Optional[str]): New description added at the beginning
-                of the system message; "" clears.
+            description (Optional[str]): System message prefix. Use "" to clear.
             role (Optional[str]): New member role; "" clears.
             markdown (Optional[bool]): Format responses as markdown.
             expected_output (Optional[str]): What a good answer looks like; "" clears.
@@ -3250,11 +3353,9 @@ class StudioTools(Toolkit):
             output_schema (Optional[Dict]): Inline JSON Schema, object root; {} detaches.
             reasoning_model_id (Optional[str]): Reasoning model id; "" detaches.
             learning_name (Optional[str]): Exact name from list_learning; "" detaches.
-            enable_learning (Optional[bool]): True gives the default learning machine
-                unless one is already wired (kept, with a warning); False turns
-                learning off whatever shape it has. A non-empty learning_name takes
-                precedence; learning_name="" with enable_learning=True switches a
-                wired component to the default machine.
+            enable_learning (Optional[bool]): True keeps existing learning or uses the
+                default. False disables it. A named machine takes precedence.
+                Set learning_name="" with True to reset to the default.
             metadata (Optional[Dict]): Replacement metadata.
             expected_version (Optional[int]): Compare-and-set guard against the
                 latest version you read; a conflict means someone else edited.
@@ -3337,8 +3438,7 @@ class StudioTools(Toolkit):
             instructions (Optional[str]): New collaboration instructions.
             model_id (Optional[str]): New leader model id.
             member_ids (Optional[List[str]]): Replacement member list (exact ids).
-            description (Optional[str]): New description added at the beginning
-                of the system message; "" clears.
+            description (Optional[str]): System message prefix. Use "" to clear.
             mode (Optional[str]): 'coordinate', 'route', 'broadcast', or 'tasks'.
             markdown (Optional[bool]): Format responses as markdown.
             expected_output (Optional[str]): What a good answer looks like; "" clears.
@@ -5458,6 +5558,7 @@ class StudioTools(Toolkit):
         "input_schema",
         "output_schema",
         "knowledge",
+        "page_context",
         "memory_manager",
         "learning",
         "reasoning_model",
@@ -5473,6 +5574,7 @@ class StudioTools(Toolkit):
         run_context: Optional[RunContext] = None,
         publish: bool = False,
         expected_latest_version: Optional[int] = None,
+        warnings: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Persist an edited component.
 
@@ -5490,6 +5592,13 @@ class StudioTools(Toolkit):
         replaced = replaced_keys or set()
         component_id = getattr(component, "id", None)
         self._preserve_unresolved_keys(component_id, config, replaced)
+        if "knowledge" in replaced and warnings is not None:
+            context = config.get("page_context")
+            collection = context.get("knowledge") if isinstance(context, dict) else None
+            if collection and collection != getattr(getattr(component, "knowledge", None), "name", None):
+                warnings.append(
+                    f"Page context still searches {collection!r} independently of the knowledge attachment."
+                )
         # description and metadata are also row-only columns (PATCH
         # /components), so the catalog projection needs an explicit signal
         # that THIS version authored them: for description the key's presence
@@ -6108,9 +6217,9 @@ def _component_to_dict(component: Component, carry: Optional[Dict[str, Any]] = N
     from agno.workflow.workflow import Workflow
 
     if isinstance(component, Agent):
-        from agno.agent._storage import to_dict as agent_to_dict
+        from agno.tools._studio_copy import studio_agent_config
 
-        config = agent_to_dict(component)
+        config = studio_agent_config(component)
     elif isinstance(component, Team):
         from agno.team._storage import to_dict as team_to_dict
 
