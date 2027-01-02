@@ -32,6 +32,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+aws = ["boto3>=1.40.61"]
 dev = [
   "mypy==2.1.0",
   "pytest==9.1.1",
@@ -54,6 +55,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["agnoctl*"]
 
+[tool.setuptools.package-data]
+"agnoctl.sandbox" = ["*.yaml"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py39"
@@ -67,7 +71,7 @@ warn_unused_configs = true
 exclude = ["tests*", "build*"]
 
 [[tool.mypy.overrides]]
-module = ["tomli.*"]
+module = ["tomli.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
