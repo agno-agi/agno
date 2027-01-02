@@ -41,9 +41,17 @@ class _Access:
 
 def _apply_claims(request: Request) -> None:
     """Forward only overrides from trusted claims, never the conversation's session or dependencies."""
+    from agno.os.authz.run_context import _request_overrides
     from agno.os.middleware.jwt import JWTMiddleware
     from agno.os.utils import resolve_ws_jwt_config
 
+    live = _request_overrides.get()
+    if live is not None:
+        for key, value in live(request.state.user_id).items():
+            setattr(request.state, key, value)
+        return
+
+    # Direct Python calls and workers can carry a verified authority without a live request.
     claims = request.state.claims
     if not claims:
         return
@@ -89,10 +97,19 @@ def _compare(row: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
     diff = compare_runs(
         row["run_id"], row["eval_data"], baseline["run_id"], baseline["eval_data"], suite_id=info["suite_id"]
     )
+    # Outcome compares verdicts. Numeric scores can move even when both answers pass.
+    before = {c["name"]: c.get("judge_score") for c in baseline["eval_data"]["cases"]}
+    after = {c["name"]: c.get("judge_score") for c in row["eval_data"]["cases"]}
+    changes = []
+    for case in diff.cases:
+        change: Dict[str, Any] = {"name": case.name, "outcome": case.outcome}
+        if before.get(case.name) is not None or after.get(case.name) is not None:
+            change.update(baseline_score=before.get(case.name), candidate_score=after.get(case.name))
+        changes.append(change)
     return {
         "baseline": _summary(baseline),
         "summary": diff.summary.model_dump(),
-        "cases": [{"name": case.name, "outcome": case.outcome} for case in diff.cases],
+        "cases": changes,
     }
 
 
@@ -156,6 +173,10 @@ class EvalTools(Toolkit):
             for action in actions:
                 await authority.arequire("evals", action)
         request = _person_request(app, authority, user, method, path)
+        if authority is None and user is None:
+            # Draft preview distinguishes a local deployment without authentication
+            # from an authenticated user who has no scopes.
+            del request.state.scopes
         return _Access(server.db, request, get_scoped_user_id(request))
 
     @requires_permission()
@@ -210,6 +231,7 @@ class EvalTools(Toolkit):
                             "name",
                             "passed",
                             "error",
+                            "judge_score",
                             "question",
                             "output",
                             "tools_called",
@@ -305,7 +327,7 @@ class EvalTools(Toolkit):
         team_id: Optional[str] = None,
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
-        """Run the exact saved revision on one agent_id or team_id. Pin version for Studio. compare_with is an optional baseline run ID from this revision. The target's tools really execute."""
+        """Run the exact saved revision on one agent_id or team_id. Use version only on servers supporting pinned Studio targets. compare_with is an optional baseline run ID from this revision. The target's tools really execute."""
         return asyncio.run(
             self.arun_eval_suite(suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
         )
@@ -366,7 +388,10 @@ class EvalTools(Toolkit):
             raise
         except Exception:
             result["warning"] = "The target ran, but the saved report is unavailable. Do not retry automatically."
-        result["cases"] = [{"name": c["name"], "passed": c.get("passed")} for c in row["eval_data"]["cases"]]
+        result["cases"] = [
+            {k: c[k] for k in ("name", "passed", "judge_score") if c.get(k) is not None}
+            for c in row["eval_data"]["cases"]
+        ]
         if baseline:
             result["comparison"] = _compare(row, baseline)
         return result

@@ -143,6 +143,12 @@ models drive real manager chat requests and database operations. With private
 history, Studio copy and pinned eval targets available it also reviews a
 synthetic reader conversation and compares two unpublished drafts.
 
+For an interactive session, set `OPENAI_API_KEY` and add `--chat` to the command.
+This mode uses paid OpenAI calls for the two reader examples and your
+conversation. Type `/quit` to exit. With private review enabled, start a message
+with `/review ` to examine the synthetic history in isolation. The local SQLite
+database lasts for this session.
+
 ## Check regular-user access without a model call
 
 Set `JWT_VERIFICATION_KEY` to a local development signing key of at least 32

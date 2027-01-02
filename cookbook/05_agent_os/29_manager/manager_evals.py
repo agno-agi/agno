@@ -9,6 +9,7 @@ and Platform Builder. With history and Studio version support installed the
 same conversation also reviews a reader session and compares two drafts.
 """
 
+import argparse
 import json
 import logging
 import os
@@ -255,8 +256,14 @@ class Builder(DocsModel):
         )
 
 
-def service(db):
-    model = DocsModel(id="offline-docs", name="Offline Docs", provider="local")
+def service(db, live=False):
+    if live:
+        from agno.models.openai import OpenAIResponses
+
+        model = manager_model = OpenAIResponses(id="gpt-5.6-luna")
+    else:
+        model = DocsModel(id="offline-docs", name="Offline Docs", provider="local")
+        manager_model = Chat(id="offline-chat", provider="local")
     docs = Agent(
         id=CODE,
         name="Docs Agent",
@@ -274,7 +281,7 @@ def service(db):
         manage_evals=True,
         **({"history_review": True} if HISTORY else {}),
         access_docs=False,
-        model=Chat(id="offline-chat", provider="local"),
+        model=manager_model,
     )
     server = AgentOS(
         id="demo",
@@ -289,10 +296,13 @@ def service(db):
             verification_keys=[KEY], algorithm="HS256", audience="demo"
         ),
     )
-    builder = next(
-        member for member in server.manager.members if member.id == "platform-builder"
-    )
-    builder.model = Builder(id="offline-builder", provider="local")
+    if not live:
+        builder = next(
+            member
+            for member in server.manager.members
+            if member.id == "platform-builder"
+        )
+        builder.model = Builder(id="offline-builder", provider="local")
     return TestClient(server.get_app(), headers=headers("editor", GRANTS)), server, docs
 
 
@@ -305,7 +315,7 @@ def checked(response):
     return response.json()
 
 
-def main(folder):
+def main(folder, live=False):
     def database():
         if os.environ.get("DEMO_PG"):
             from agno.db.postgres import PostgresDb
@@ -316,7 +326,7 @@ def main(folder):
         return SqliteDb(id="demo-db", db_file=str(Path(folder) / "docs.sqlite"))
 
     schema = "demo_" + uuid4().hex[:12]
-    client, server, original = service(database())
+    client, server, original = service(database(), live)
 
     def ask(question):
         return checked(
@@ -332,7 +342,9 @@ def main(folder):
         )["content"]
 
     print(
-        "Docs Agent | Synthetic data and offline models |",
+        "Docs Agent | Live models |"
+        if live
+        else "Docs Agent | Synthetic data and offline models |",
         "PostgreSQL" if os.environ.get("DEMO_PG") else "SQLite",
     )
     first = "How can my agent recall preferences during this chat?"
@@ -348,10 +360,37 @@ def main(folder):
             form["history_review"] = "true"
         else:
             form["session_id"] = "maintainer-chat"
-        print("You     ", message)
+        if not live:
+            print("You     ", message)
         reply = checked(client.post("/teams/superagent/runs", data=form))["content"]
         print("Super   ", reply)
         return reply
+
+    if live:
+        print("Ask Super Agent to save a synthetic eval and run it against docs-agent.")
+        if HISTORY:
+            print(
+                "Start with /review for an isolated history review. Only share a generalized finding in chat."
+            )
+        print(
+            "Use /quit to exit. This local demo discards its SQLite database on exit."
+        )
+        try:
+            while True:
+                message = input("You > ").strip()
+                if message == "/quit":
+                    break
+                if message:
+                    private = HISTORY and message.startswith("/review ")
+                    chat(
+                        message[len("/review ") :] if private else message,
+                        private=private,
+                    )
+        except (EOFError, KeyboardInterrupt):
+            pass
+        finally:
+            client.close()
+        return
 
     if HISTORY:
         assert "new session" in chat(
@@ -384,6 +423,16 @@ def main(folder):
 
 
 if __name__ == "__main__":
-    logging.disable(logging.CRITICAL)
+    parser = argparse.ArgumentParser(description="Try saved evals through Super Agent.")
+    parser.add_argument(
+        "--chat",
+        action="store_true",
+        help="Use live OpenAI models for the reader examples and interactive chat. Provider charges apply.",
+    )
+    args = parser.parse_args()
+    if args.chat and not os.getenv("OPENAI_API_KEY"):
+        parser.error("--chat requires OPENAI_API_KEY")
+    if not args.chat:
+        logging.disable(logging.CRITICAL)
     with TemporaryDirectory() as folder:
-        main(folder)
+        main(folder, live=args.chat)

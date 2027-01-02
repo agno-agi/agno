@@ -618,11 +618,20 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         app = (os._manager_app or os._schedule_app or os.base_app) if os is not None else None
         return configured_isolation or (app is not None and resolve_ws_deployment_scope_config(app)[1])
 
+    builder_instructions = [BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS]
     eval_tools = []
     if config.manage_evals:
+        from agno.os.routers.evals.schemas import EvalSuiteInput
         from agno.tools.eval import EvalTools
 
         eval_tools.append(EvalTools(agent_os))
+        builder_instructions.append(BUILDER_EVAL_INSTRUCTIONS)
+        if "version" in EvalSuiteInput.model_fields:
+            builder_instructions.append("Always pin the exact Studio version when running evals.")
+        else:
+            builder_instructions.append(
+                "Only registered targets support evals here. Omit version. Decline requests for Studio versions."
+            )
 
     builder = Agent(
         id=BUILDER_ID,
@@ -648,8 +657,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             ),
             *eval_tools,
         ],
-        instructions=[BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS]
-        + ([BUILDER_EVAL_INSTRUCTIONS] if eval_tools else []),
+        instructions=builder_instructions,
         tool_call_limit=config.member_tool_call_limit,
         add_datetime_to_context=True,
         add_history_to_context=True,

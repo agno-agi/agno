@@ -1,7 +1,8 @@
 """Bind verified request identity to SDK tool authorization."""
 
 import json
-from typing import Any, Dict, Optional
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import unquote
 
 from starlette.requests import HTTPConnection
@@ -12,6 +13,12 @@ from agno.os._public_context import _public_request
 from agno.os.authz.provider import AuthorizationContext
 from agno.run.authorization import AUTHORIZATION_HEADER, RunAuthorization, authorization_scope
 from agno.run.schedule import schedule_dispatch
+
+# A JWT can bind sessions and tenant inputs even when the deployment does not
+# enforce roles. Keep those constraints separate from tool permissions.
+_request_overrides: ContextVar[Optional[Callable[[Optional[str]], Dict[str, Any]]]] = ContextVar(
+    "request_run_overrides", default=None
+)
 
 
 def _snapshot_goal_id(snapshot: Dict[str, Any]) -> Optional[str]:
@@ -189,6 +196,17 @@ class RunAuthorizationMiddleware:
                     return unquote(value)
             return None
 
+        def run_overrides(user_id: Optional[str]) -> Dict[str, Any]:
+            state = request.state
+            if not getattr(state, "authenticated", False) or getattr(state, "user_id", None) != user_id:
+                return {}
+            return {
+                key: getattr(state, key)
+                for key in ("session_id", "dependencies", "session_state")
+                if getattr(state, key, None) is not None
+            }
+
+        overrides_token = _request_overrides.set(run_overrides)
         # A nested AgentOS request may bypass public admission or have no public surface.
         token = _public_request.set(None)
         try:
@@ -196,3 +214,4 @@ class RunAuthorizationMiddleware:
                 await self.app(scope, receive, send)
         finally:
             _public_request.reset(token)
+            _request_overrides.reset(overrides_token)

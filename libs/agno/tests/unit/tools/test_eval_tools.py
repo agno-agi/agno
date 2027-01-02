@@ -243,3 +243,103 @@ def test_only_configured_claims_reach_cases(server, monkeypatch):
     assert json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))["ok"]
     assert captured[0].dependencies == {"tenant": "A"}
     assert captured[0].session_state == {"org": "B"}
+
+
+def test_numeric_scores_are_visible_even_when_both_pass(server, monkeypatch):
+    from types import SimpleNamespace
+
+    from agno.eval.agent_as_judge import AgentAsJudgeEval
+
+    scores = iter([10, 7])
+
+    async def judge(*args, **kwargs):
+        return SimpleNamespace(results=[SimpleNamespace(passed=True, score=next(scores), reason="OK")])
+
+    monkeypatch.setattr(AgentAsJudgeEval, "arun", judge)
+    tools = EvalTools(server)
+    ctx = actor()
+    cases = [{"name": "quality", "input": "Look it up", "criteria": "Give the guide", "judge_mode": "numeric"}]
+    sid = json.loads(tools.save_eval_suite("Quality", cases, _agno_run_context=ctx))["suite_id"]
+    before = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+    after = json.loads(tools.run_eval_suite(sid, 1, "docs", compare_with=before["run_id"], _agno_run_context=ctx))
+    assert after["comparison"]["cases"] == [
+        {"name": "quality", "outcome": "unchanged", "baseline_score": 10, "candidate_score": 7}
+    ]
+    assert before["cases"][0]["judge_score"] == 10
+    detail = json.loads(tools.get_evals(run_id=after["run_id"], _agno_run_context=ctx))
+    assert detail["cases"][0]["judge_score"] == 7
+
+
+@pytest.mark.asyncio
+async def test_local_unauthenticated_preview_matches_api(tmp_path):
+    from agno.os.utils import adraft_preview_identity
+
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "local.db")), authorization=False, goals=False, telemetry=False)
+    tools = EvalTools(server)
+    caller = await tools._access(None, "POST", "/saved-eval-suites/test/runs", "read", "write")
+    assert await adraft_preview_identity(caller.request) == (None, True)
+    other = await tools._access(
+        RunContext(run_id="r", session_id="s", user_id="bob"), "POST", "/saved-eval-suites/test/runs", "read", "write"
+    )
+    assert await adraft_preview_identity(other.request) == ("bob", False)
+
+
+def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path, monkeypatch):
+    import jwt
+
+    from agno.os.middleware.jwt import JWTMiddleware
+    from agno.os.routers.evals import evals
+
+    db = SqliteDb(db_file=str(tmp_path / "tenant.db"))
+    model = LocalModel(id="local", provider="local")
+    server = AgentOS(
+        id="test",
+        db=db,
+        agents=[Agent(id="docs", db=db, model=model, tools=[lookup])],
+        authorization=False,
+        goals=False,
+        telemetry=False,
+    )
+    app = server.get_app()
+    secret = "a-test-key-long-enough-for-hs256"
+    app.add_middleware(
+        JWTMiddleware,
+        verification_keys=[secret],
+        algorithm="HS256",
+        authorization=False,
+        dependencies_claims=["org"],
+        session_state_claims=["tenant"],
+        session_id_claim="bound",
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat", user_id="alice")
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    seen = []
+    original = evals.arun_cases
+
+    async def capture(cases, **kwargs):
+        seen.extend(cases)
+        return await original(cases, **kwargs)
+
+    monkeypatch.setattr(evals, "arun_cases", capture)
+
+    @app.post("/test-chat")
+    async def chat():
+        try:
+            return json.loads(await tools.arun_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        except PermissionError:
+            return {"denied": True}
+
+    def headers(**extra):
+        token = jwt.encode(
+            {"sub": "alice", "org": "one", "tenant": "A", "aud": "test", **extra}, secret, algorithm="HS256"
+        )
+        return {"Authorization": "Bearer " + token}
+
+    with TestClient(app) as client:
+        assert client.post("/test-chat", headers=headers(bound="chat")).json() == {"denied": True}
+        assert not seen
+        result = client.post("/test-chat", headers=headers()).json()
+        assert result.get("ok"), result
+        assert seen[0].dependencies == {"org": "one"}
+        assert seen[0].session_state == {"tenant": "A"}
