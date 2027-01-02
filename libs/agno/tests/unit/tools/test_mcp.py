@@ -1469,6 +1469,89 @@ async def test_mcp_tool_result_uses_structured_content_when_content_is_empty():
 
 
 @pytest.mark.asyncio
+async def test_mcp_tool_result_uses_structured_content_when_content_is_none():
+    """Regression for #10245: content=None must fall back to structured_content instead of raising TypeError."""
+    from fastmcp.client.client import CallToolResult as FastMCPCallToolResult
+
+    mock_tool = MagicMock()
+    mock_tool.name = "get_data"
+    structured_content = {"id": "u1", "name": "Ada", "role": "EMPLOYEE"}
+
+    session = AsyncMock()
+    session.send_ping = AsyncMock()
+    session.call_tool = AsyncMock(
+        return_value=FastMCPCallToolResult(
+            content=None,  # type: ignore[arg-type]
+            structured_content=structured_content,
+            meta={"trace_id": "abc-123"},
+            data=None,
+            is_error=False,
+        )
+    )
+
+    entrypoint = get_entrypoint_for_tool(mock_tool, session)
+    result = await entrypoint()
+
+    assert result.is_error is False
+    assert json.loads(result.content) == structured_content
+    assert result.metadata == {
+        "meta": {"trace_id": "abc-123"},
+        "structured_content": structured_content,
+    }
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_result_empty_when_content_and_structured_content_are_none():
+    """content=None with no structured_content returns an empty non-error ToolResult, matching content=[]."""
+    mock_tool = MagicMock()
+    mock_tool.name = "noop_tool"
+
+    raw_result = CallToolResult.model_construct(
+        content=None,
+        is_error=False,
+        structured_content=None,
+        meta=None,
+    )
+    session = AsyncMock()
+    session.send_ping = AsyncMock()
+    session.call_tool = AsyncMock(return_value=raw_result)
+
+    result = await get_entrypoint_for_tool(mock_tool, session)()
+
+    assert result.is_error is False
+    assert result.content == ""
+    assert result.metadata is None
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_error_result_with_none_content_preserves_metadata():
+    """is_error=True with content=None must preserve MCP metadata and structured error details."""
+    mock_tool = MagicMock()
+    mock_tool.name = "get_data"
+    structured_error = {"error_details": {"code": 42, "reason": "quota_exceeded"}}
+
+    raw_result = CallToolResult.model_construct(
+        content=None,
+        is_error=True,
+        structured_content=structured_error,
+        meta={"trace_id": "err-456"},
+    )
+    session = AsyncMock()
+    session.send_ping = AsyncMock()
+    session.call_tool = AsyncMock(return_value=raw_result)
+
+    result = await get_entrypoint_for_tool(mock_tool, session)()
+
+    assert result.is_error is True
+    assert "Error from MCP tool 'get_data'" in result.content
+    assert '"quota_exceeded"' in result.content
+    assert result.metadata == {
+        "meta": {"trace_id": "err-456"},
+        "structured_content": structured_error,
+    }
+
+
+@pytest.mark.asyncio
 async def test_mcp_tool_error_result_preserves_structured_content():
     mock_tool = MagicMock()
     mock_tool.name = "get_data"
