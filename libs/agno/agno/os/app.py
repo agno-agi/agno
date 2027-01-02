@@ -2453,7 +2453,7 @@ class AgentOS:
 
             if not isinstance(self.public, PublicSurface):
                 raise ValueError("AgentOS.public must be a PublicSurface")
-            self.public._bind(self)
+            self.public = self.public._bind(self)
         # Pick up MCP tools added to the registry after construction, before the
         # lifespan that connects them is assembled below
         collect_mcp_tools_from_registry(self.registry, self.mcp_tools)
