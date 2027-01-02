@@ -289,7 +289,18 @@ class Model(ABC):
 
         raise RuntimeError("Retry loop ended without a result")
 
-    def _invoke_stream_with_retry(self, **kwargs) -> Iterator[ModelResponse]:
+    def _restart_stream_metrics(
+        self, stream_data: MessageData, run_response: Optional[Union[RunOutput, TeamRunOutput]]
+    ) -> None:
+        """A retry starts a new billable request even when the previous stream omitted usage."""
+        self._record_request(stream_data.response_metrics, run_response)
+        stream_data.received_chunk = False
+        stream_data.response_metrics = MessageMetrics()
+        stream_data.response_metrics.start_timer()
+
+    def _invoke_stream_with_retry(
+        self, *, stream_data: Optional[MessageData] = None, **kwargs
+    ) -> Iterator[ModelResponse]:
         """
         Invoke the model stream with retry logic for ModelProviderError.
 
@@ -299,6 +310,8 @@ class Model(ABC):
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
+            if stream_data is not None and stream_data.received_chunk:
+                self._restart_stream_metrics(stream_data, kwargs.get("run_response"))
             try:
                 yield from self.invoke_stream(**kwargs)
                 return  # Success, exit the retry loop
@@ -319,10 +332,12 @@ class Model(ABC):
                 # Append the guidance message to help the model avoid the error in the next invoke.
                 kwargs["messages"].append(Message(role="user", content=e.retry_guidance_message, temporary=True))
 
-                yield from self._invoke_stream_with_retry(**kwargs, retry_with_guidance=True)
+                yield from self._invoke_stream_with_retry(stream_data=stream_data, **kwargs, retry_with_guidance=True)
                 return  # Success, exit after regeneration
 
-    async def _ainvoke_stream_with_retry(self, **kwargs) -> AsyncIterator[ModelResponse]:
+    async def _ainvoke_stream_with_retry(
+        self, *, stream_data: Optional[MessageData] = None, **kwargs
+    ) -> AsyncIterator[ModelResponse]:
         """
         Asynchronously invoke the model stream with retry logic for ModelProviderError.
 
@@ -332,6 +347,8 @@ class Model(ABC):
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
+            if stream_data is not None and stream_data.received_chunk:
+                self._restart_stream_metrics(stream_data, kwargs.get("run_response"))
             try:
                 async for response in self.ainvoke_stream(**kwargs):
                     yield response
@@ -353,7 +370,9 @@ class Model(ABC):
                 # Append the guidance message to help the model avoid the error in the next invoke.
                 kwargs["messages"].append(Message(role="user", content=e.retry_guidance_message, temporary=True))
 
-                async for response in self._ainvoke_stream_with_retry(**kwargs, retry_with_guidance=True):
+                async for response in self._ainvoke_stream_with_retry(
+                    stream_data=stream_data, **kwargs, retry_with_guidance=True
+                ):
                     yield response
                 return  # Success, exit after regeneration
 
@@ -1313,6 +1332,7 @@ class Model(ABC):
         """
 
         for response_delta in self._invoke_stream_with_retry(
+            stream_data=stream_data,
             messages=messages,
             assistant_message=assistant_message,
             response_format=response_format,
@@ -1591,6 +1611,7 @@ class Model(ABC):
         Process a streaming response from the model with retry logic for ModelProviderError.
         """
         async for response_delta in self._ainvoke_stream_with_retry(
+            stream_data=stream_data,
             messages=messages,
             assistant_message=assistant_message,
             response_format=response_format,

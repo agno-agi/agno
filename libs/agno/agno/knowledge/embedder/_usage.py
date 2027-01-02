@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from agno.metrics import MessageMetrics, RunMetrics, _accumulate_usage
 from agno.models._tool_metrics import _active
-from agno.pricing import _price_usage, _trace_cost, _uses_custom_openai_endpoint, _uses_vertex
+from agno.pricing import _price_usage, _trace_cost, _uses_custom_endpoint, _uses_vertex
 
 
 def _embedding_usage(
@@ -20,7 +20,7 @@ def _embedding_usage(
     )
     metrics = MessageMetrics(input_tokens=tokens, total_tokens=tokens, cost=data.get("cost"))
     tier = data.get("service_tier")
-    if provider == "OpenAI" and embedder is not None and _uses_custom_openai_endpoint(embedder):
+    if embedder is not None and _uses_custom_endpoint(embedder, provider):
         tier = "nonstandard"
     _price_usage(metrics, provider, model_id, tier)
     _trace_cost(metrics, embedding=model_id)
@@ -47,4 +47,4 @@ def _google_usage(response: Any, model_id: str, embedder: Any = None) -> Optiona
     if metadata and hasattr(metadata, "billable_character_count"):
         data["billable_character_count"] = metadata.billable_character_count
     # Character counts alone do not determine a billable token count.
-    return _embedding_usage("VertexAI" if _uses_vertex(embedder) else "Google", model_id, data)
+    return _embedding_usage("VertexAI" if _uses_vertex(embedder) else "Google", model_id, data, embedder=embedder)

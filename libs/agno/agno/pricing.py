@@ -203,19 +203,37 @@ def _price_usage(usage: "MessageMetrics", provider: str, model_id: str, tier: Op
         usage.priced_calls = 1
 
 
-def _uses_custom_openai_endpoint(model: Any) -> bool:
-    """An OpenAI-compatible API can use the same model IDs at different rates."""
-    from httpx import URL
+_STANDARD_ENDPOINTS = {
+    "openai": ("https://api.openai.com/v1", "OPENAI_BASE_URL"),
+    "anthropic": ("https://api.anthropic.com", "ANTHROPIC_BASE_URL"),
+    "google": ("https://generativelanguage.googleapis.com", "GOOGLE_GEMINI_BASE_URL"),
+}
 
+
+def _uses_custom_endpoint(model: Any, provider: str) -> bool:
+    """A compatible API can use catalog IDs at different rates."""
+    key = _provider_key(provider)
+    if key not in _STANDARD_ENDPOINTS:
+        return False
+    standard, env = _STANDARD_ENDPOINTS[key]
     params = getattr(model, "client_params", None) or {}
-    endpoint = params.get("base_url") or getattr(model, "base_url", None)
-    # Read configured clients without constructing an embedder's lazy client.
+    # Inspect configured clients without constructing an embedder's lazy client.
     fields = getattr(model, "__dict__", {})
-    urls = [getattr(fields.get(name), "base_url", None) for name in ("client", "openai_client", "async_client")]
-    urls = [url for url in urls if isinstance(url, (str, URL))]
+    if key == "google":
+        options = params.get("http_options")
+        endpoint = options.get("base_url") if isinstance(options, dict) else getattr(options, "base_url", None)
+        client = fields.get("gemini_client") or fields.get("client")
+        # The Google SDK keeps the resolved HTTP options on its API client.
+        resolved = getattr(getattr(client, "_api_client", None), "_http_options", None)
+        urls = [getattr(resolved, "base_url", None)]
+    else:
+        endpoint = params.get("base_url") or getattr(model, "base_url", None)
+        urls = [getattr(fields.get(name), "base_url", None) for name in ("client", "openai_client", "async_client")]
+    # SDK releases use different URL classes, including httpx.URL and httpx2.URL.
+    urls = [url for url in urls if isinstance(url, str) or isinstance(getattr(url, "host", None), str)]
     if endpoint or not urls:
-        urls.append(endpoint or getenv("OPENAI_BASE_URL"))
-    return any(url and str(url).rstrip("/") != "https://api.openai.com/v1" for url in urls)
+        urls.append(endpoint or getenv(env))
+    return any(url and str(url).rstrip("/") != standard for url in urls)
 
 
 def _uses_vertex(model: Any) -> bool:
@@ -243,7 +261,7 @@ def _price_model_usage(model: Any, usage: "MessageMetrics", service_tier: Option
             tier = body.get("service_tier", params.get("service_tier", getattr(model, "service_tier", None)))
         if (
             (provider == "Google" and _uses_vertex(model))
-            or (_provider_key(provider) == "openai" and _uses_custom_openai_endpoint(model))
+            or _uses_custom_endpoint(model, provider)
             or params.get("background", getattr(model, "background", False))
             or params.get("inference_geo") == "us"
             or params.get("speed") == "fast"

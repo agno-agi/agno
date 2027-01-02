@@ -698,6 +698,7 @@ class StepMetrics:
     executor_type: str  # "agent", "team", etc.
     executor_name: str
     metrics: Optional[RunMetrics] = None
+    step_run_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
@@ -706,6 +707,7 @@ class StepMetrics:
             "executor_type": self.executor_type,
             "executor_name": self.executor_name,
             "metrics": self.metrics.to_dict() if self.metrics else None,
+            **({"step_run_id": self.step_run_id} if self.step_run_id else {}),
         }
 
     @classmethod
@@ -726,6 +728,7 @@ class StepMetrics:
             executor_type=data["executor_type"],
             executor_name=data["executor_name"],
             metrics=metrics,
+            step_run_id=data.get("step_run_id"),
         )
 
 

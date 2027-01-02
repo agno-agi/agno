@@ -2962,6 +2962,7 @@ class Workflow:
                     executor_type=step_output.executor_type or "unknown",
                     executor_name=step_output.executor_name or "unknown",
                     metrics=step_output.metrics,
+                    step_run_id=step_output.step_run_id,
                 )
                 steps_dict[key] = step_metrics
 

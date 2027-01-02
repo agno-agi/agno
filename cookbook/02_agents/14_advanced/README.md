@@ -80,7 +80,8 @@ including an explicit zero, takes precedence over any estimate.
 - `cost_source` identifies `provider`, `estimated`, or `mixed` amounts.
 - Run and session `cost` sum the known charges. If `unpriced_calls` is positive,
   treat the amount as a subtotal. With no known charges, `cost` is `None`.
-  A provider-reported zero counts as priced.
+  A provider-reported zero counts as priced. Each streamed attempt that emits a
+  chunk counts separately. A successful retry can still leave an unpriced attempt.
 - Evaluation totals and cost thresholds require complete coverage. An unpriced
   reader call leaves `reader_cost` and `total_cost` unknown. An unpriced judge
   leaves `judge_cost` and `total_cost` unknown.
@@ -88,11 +89,13 @@ including an explicit zero, takes precedence over any estimate.
   members, and workflow totals include the leaf steps. Adding them again would overcount.
   Repeated workflow step names use keys such as `read` and `read (2)`.
   AgentOS counts a tool's child run separately when it has its own stored row.
+  With `store_executor_outputs=False`, daily totals use the saved step metrics.
 - Gemini input includes tool-use prompt tokens. Total tokens include thoughts.
   Audio usage without provider pricing stays unknown.
 - Tracing creates an `embedding.usage` span for each embedding request.
 - Daily AgentOS `token_metrics` include `priced_calls` and `unpriced_calls`
-  when recorded. Older records have no call counts.
+  when recorded. Component totals can show both counts as zero for older records.
+  In that case, pricing coverage is unknown.
 - For an evaluation, `result.metrics.cost` sums known charges.
   `result.spend` shows case coverage and the subtotal for fully
   priced cases. `call_subtotal` also includes priced calls from incomplete cases.
@@ -110,8 +113,9 @@ Storage, hosted tools, taxes, regional adjustments and account credits can chang
 OpenAI cache writes default to 30 minutes and Anthropic writes to 5 minutes
 when the provider omits the lifetime breakdown. An explicit 12-hour OpenAI
 cache lifetime overrides the default. Character counts alone cannot price
-token-based embeddings. Custom OpenAI-compatible endpoints, Vertex AI and unsupported
-service tiers need an explicit rate or a provider amount.
+token-based embeddings. Custom OpenAI, Anthropic and Gemini endpoints, Vertex AI
+and unsupported service tiers need an explicit rate or a provider amount. This also
+applies when the endpoint is configured on a supplied SDK client.
 
 A local response cache hit keeps the original token metadata on the cached
 response and adds no new usage to the run. A judge that returns an invalid

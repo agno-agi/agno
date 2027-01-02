@@ -938,10 +938,11 @@ def test_partially_priced_followups_and_judge_are_not_totals():
     assert spend["total_cost"]["unpriced_calls"] == 2
 
 
+@pytest.mark.parametrize("store_outputs", [False, True])
 @pytest.mark.parametrize("storage", ["shared", "separate", "none"])
 @pytest.mark.parametrize("use_async", [True, False])
 @pytest.mark.asyncio
-async def test_workflow_tool_owns_step_usage(storage, use_async):
+async def test_workflow_tool_owns_step_usage(storage, use_async, store_outputs):
     from agno.db.in_memory import InMemoryDb
     from agno.tools.workflow import WorkflowTools
     from agno.workflow import Step, Workflow
@@ -949,6 +950,7 @@ async def test_workflow_tool_owns_step_usage(storage, use_async):
     db = InMemoryDb()
     workflow = Workflow(
         name="Consult",
+        store_executor_outputs=store_outputs,
         steps=[Step(name="step", agent=Agent(model=model(answer(0.05)), telemetry=False))],
         db=db if storage == "shared" else InMemoryDb() if storage == "separate" else None,
         telemetry=False,
@@ -1104,7 +1106,6 @@ def test_openai_compatible_endpoints_require_explicit_prices(monkeypatch):
         CometAPI(api_key="offline"),
         OpenAILike(id=custom.id, base_url=endpoint),
         OpenAIResponses(id=custom.id, client_params={"base_url": endpoint}),
-        OpenAIResponses(id=custom.id, client=NS(base_url=endpoint)),
     ):
         assert request(client).unpriced_calls == 1
         assert request(client, 0.123).cost == 0.123
@@ -1161,3 +1162,163 @@ async def test_failed_stream_after_content_counts_one_unpriced_request(use_async
         else:
             list(provider.response_stream(**kwargs))
     assert output.metrics.unpriced_calls == 1 and output.metrics.cost is None
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+@pytest.mark.parametrize("store_outputs", [False, True])
+@pytest.mark.parametrize("nested", [True, False])
+def test_workflow_rollup_uses_step_usage_once(tmp_path, sqlite, store_outputs, nested):
+    from agno.db.in_memory import InMemoryDb
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow import Step, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "workflow.db")) if sqlite else InMemoryDb()
+    workflow = Workflow(
+        name="Consult",
+        steps=[Step(name="step", agent=Agent(model=model(answer(0.05)), telemetry=False))],
+        db=db,
+        store_executor_outputs=store_outputs,
+        telemetry=False,
+    )
+    if nested:
+        workflow = Workflow(
+            name="Outer",
+            steps=[Step(name="inner", workflow=workflow)],
+            db=db,
+            store_executor_outputs=store_outputs,
+            telemetry=False,
+        )
+    run = workflow.run("hello")
+    assert run.metrics.cost == 0.05 and bool(run.step_executor_runs) == store_outputs
+    leaf = run.step_results[0].steps[0] if nested else run.step_results[0]
+    assert run.metrics.steps["step"].step_run_id == leaf.step_run_id
+    daily = db.calculate_metrics()[0]
+    assert daily["token_metrics"]["cost"] == pytest.approx(0.05)
+    assert daily["token_metrics"]["input_tokens"] == 10 and daily["token_metrics"]["priced_calls"] == 1
+    assert sum(m["cost"] for m in daily["model_metrics"]) == pytest.approx(0.05)
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "google"])
+def test_custom_catalog_endpoint_requires_override(provider):
+    from agno.pricing import _price_model_usage
+
+    url = "https://gateway.test"
+    if provider == "anthropic":
+        pytest.importorskip("anthropic.types")
+        from agno.models.anthropic import Claude
+
+        client = Claude(id="claude-sonnet-4-5", api_key="offline", client_params={"base_url": url})
+    else:
+        pytest.importorskip("google.genai")
+        from agno.models.google import Gemini
+
+        client = Gemini(id="gemini-2.5-flash", api_key="offline", client_params={"http_options": {"base_url": url}})
+    assert _price_model_usage(client, MessageMetrics(input_tokens=100)).unpriced_calls == 1
+    # A supplied SDK client may resolve an endpoint without Agno's client_params.
+    client.get_client()
+    client.client_params = None
+    assert _price_model_usage(client, MessageMetrics(input_tokens=100)).unpriced_calls == 1
+    assert _price_model_usage(client, MessageMetrics(cost=0.05)).cost == 0.05
+    register_pricing(provider, client.id, ModelPricing(1, 2))
+    try:
+        assert _price_model_usage(client, MessageMetrics(input_tokens=100)).cost == pytest.approx(0.0001)
+    finally:
+        register_pricing(provider, client.id, None)
+
+
+def test_real_sdk_custom_openai_client_and_embedding():
+    import httpx
+    from openai import OpenAI
+
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.models.openai import OpenAIChat
+    from agno.pricing import _price_model_usage
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "text-embedding-3-small",
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0]}],
+                "usage": {"prompt_tokens": 20, "total_tokens": 20},
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        client = OpenAI(api_key="offline", base_url="https://gateway.test/v1", http_client=http)
+        chat = OpenAIChat(id="gpt-5-mini", client=client)
+        assert _price_model_usage(chat, MessageMetrics(input_tokens=100)).unpriced_calls == 1
+        embedder = OpenAIEmbedder(openai_client=client)
+        _, usage = embedder.get_embedding_and_usage("hello")
+        assert usage["prompt_tokens"] == 20 and "cost" not in usage
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("scenario", ["custom", "before", "partial", "reported"])
+async def test_real_sdk_stream_retry_coverage(use_async, scenario):
+    import json
+
+    import httpx
+    from openai import AsyncOpenAI, OpenAI
+
+    attempts = 0
+    endpoint = "https://gateway.test/v1" if scenario == "custom" else "https://api.openai.com/v1"
+    text = {
+        "type": "response.output_text.delta",
+        "delta": "ok",
+        "item_id": "msg",
+        "output_index": 0,
+        "content_index": 0,
+    }
+    completed = {
+        "type": "response.completed",
+        "response": {
+            "id": "resp",
+            "object": "response",
+            "model": "gpt-5-mini",
+            "status": "completed",
+            "output": [],
+            "usage": {
+                "input_tokens": 16000,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens": 0,
+                "output_tokens_details": {"reasoning_tokens": 0},
+                "total_tokens": 16000,
+            },
+        },
+    }
+
+    def respond(request):
+        nonlocal attempts
+        attempts += 1
+        events = [text, completed]
+        if attempts == 1 and scenario != "custom":
+            events = events[: {"before": 0, "partial": 1, "reported": 2}[scenario]]
+            events.append({"error": {"message": "interrupted"}})
+        content = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=content)
+
+    opts = dict(api_key="offline", base_url=endpoint, max_retries=0)
+    settings = dict(id="gpt-5-mini", retries=1, delay_between_retries=0)
+    if use_async:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            provider = OpenAIResponses(**settings, async_client=AsyncOpenAI(http_client=http, **opts))
+            report = await cost_suite(0.01, agent=Agent(model=provider, telemetry=False)).arun()
+            assert report.results[0].error is None
+            assert report.measurements[0].passed is (scenario in ("before", "reported"))
+            metrics = report.metrics
+    else:
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+            provider = OpenAIResponses(**settings, client=OpenAI(http_client=http, **opts))
+            agent = Agent(model=provider, telemetry=False)
+            metrics = list(agent.run("hi", stream=True, yield_run_output=True))[-1].metrics
+    assert attempts == (1 if scenario == "custom" else 2)
+    expected = {"custom": (0, 1), "before": (1, 0), "partial": (1, 1), "reported": (2, 0)}
+    assert (metrics.priced_calls, metrics.unpriced_calls) == expected[scenario]
+    if scenario == "custom":
+        assert metrics.cost is None
+    else:
+        assert metrics.input_tokens == 16000 * metrics.priced_calls
+        assert metrics.cost == pytest.approx(0.004 * metrics.priced_calls)

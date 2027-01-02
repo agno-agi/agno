@@ -32,12 +32,11 @@ class _ToolUsage:
         for response, model in self.requests.values():
             accumulate_model_metrics(response, model, "tool_model", target)
         for child in self.children.values():
-            # Teams already include their members. Workflow steps are collected here
-            # and belong to the workflow row, which may live in another database.
+            # Teams already include their members. A workflow step has the same
+            # run ID in both the saved executor and the metrics-only representation.
             if child.metrics is target or (child.parent_run_id and not child.workflow_step_id):
                 continue
-            owner = child.parent_run_id or child.run_id
-            accumulate_eval_metrics(child.metrics, target, prefix="tool", child_run_id=owner)
+            accumulate_eval_metrics(child.metrics, target, prefix="tool", child_run_id=child.run_id)
         merge_background_metrics(target, self.embeddings)
 
 

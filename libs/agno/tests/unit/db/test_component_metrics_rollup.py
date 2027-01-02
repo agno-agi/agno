@@ -1715,3 +1715,24 @@ def test_inclusive_workflow_and_team_totals_do_not_duplicate_child_usage():
     assert row["input_tokens"] == 30
     assert row["token_details"]["cost"] == pytest.approx(0.03)
     assert row["model_metrics"]["OpenAI"]["gpt-5"] == {"count": 2, "cost": pytest.approx(0.03)}
+
+
+@pytest.mark.parametrize("parent_first", [False, True])
+def test_workflow_tool_step_cost_is_independent_of_storage_order(parent_first):
+    step = {"id": "gpt-5", "provider": "OpenAI", "input_tokens": 10, "cost": 0.05, "priced_calls": 1}
+    steps = {"lookup": {"step_run_id": "leaf", "metrics": {**step, "details": {"model": [step]}}}}
+    workflow = _run("workflow", run_type="workflow", component_id="lookup", model=None, tokens={"steps": steps})
+    leader = {**step, "cost": 0.04}
+    agent = _run(
+        "parent",
+        tokens={
+            "cost": 0.09,
+            "input_tokens": 20,
+            "priced_calls": 2,
+            "details": {"model": [leader], "tool_model": [{**step, "child_run_ids": ["leaf"]}]},
+        },
+        details=False,
+    )
+    rows = _rows(runs=[agent, workflow] if parent_first else [workflow, agent])
+    assert rows[("alice", "agent", "agent-1")]["token_details"]["cost"] == pytest.approx(0.04)
+    assert rows[("alice", "workflow", "lookup")]["token_details"]["cost"] == pytest.approx(0.05)
