@@ -1,6 +1,7 @@
 """Private Super Agent investigations. No evidence enters a normal manager run."""
 
 import base64
+import inspect
 import json
 from collections import defaultdict
 from copy import copy
@@ -92,6 +93,9 @@ def _render(row: Dict[str, Any], query: HistoryQuery) -> None:
                 row[field] = float(row[field]) if field == "duration" else int(row[field])
             except ValueError:
                 row[field] = None
+    if query.preview_tools:
+        names = [row.pop(f"tool_{i}", None) for i in range(3)]
+        row["first_tool_names"] = [name for name in names if name]
     if row["run_id"] == query.run_id:
         if query.include_tools:
             row["tools"] = _diagnostics(row, "tools")
@@ -187,6 +191,7 @@ class _Review:
         self.inspected: set = set()
         self.partial = False
         self.has_evidence = False
+        self.used_registry = False
 
     async def _authorized(self, *, first_only: bool = False) -> Dict[_Grant, Any]:
         invalidate()
@@ -205,6 +210,8 @@ class _Review:
         ):
             raise PermissionError
         await authority.arequire("teams", "run", MANAGER_TEAM_ID)
+        if self.used_registry:
+            await authority.arequire("registry", "read")
         allowed: Dict[_Grant, Any] = {}
         for kind in ("agent", "team", "workflow"):
             for component in getattr(self.os, kind + "s", None) or []:
@@ -233,6 +240,44 @@ class _Review:
             raise PermissionError
         self.grants = allowed
         return allowed
+
+    async def _tool_context(self) -> List[Dict[str, str]]:
+        """Current catalog for a single authorized target. Never resolve factories or execute tools."""
+        from agno.tools.function import Function
+        from agno.tools.toolkit import Toolkit
+
+        registry = self.os.registry
+        authority = current_authorization()
+        if not registry or not authority or len(self.grants) != 1:
+            return []
+        kind, cid = next(iter(self.grants))
+        if kind not in ("agent", "team"):
+            return []
+        try:
+            await authority.arequire("registry", "read")
+        except PermissionError:
+            return []
+        component = next((c for c in getattr(self.os, kind + "s") if getattr(c, "id", None) == cid), None)
+        tools = getattr(component, "tools", None)
+        if not tools or callable(tools):
+            return []
+        registered = {id(t) for t in registry.tools}
+        entries: List[Dict[str, str]] = []
+        for tool in tools:
+            if id(tool) not in registered:
+                continue
+            for fn in tool.functions.values() if isinstance(tool, Toolkit) else [tool]:
+                if isinstance(fn, Function):
+                    name, description = fn.name, fn.description or inspect.getdoc(fn.entrypoint)
+                elif inspect.isfunction(fn):
+                    name, description = fn.__name__, inspect.getdoc(fn)
+                else:
+                    continue
+                self.used_registry = True
+                entries.append({"name": name[:100], "description": (description or "").split("\n")[0][:200]})
+                if len(entries) >= 20:
+                    return entries
+        return entries
 
     async def _query(
         self,
@@ -274,6 +319,7 @@ class _Review:
                 cursor=pos,
                 public_only=self.mode == "public",
                 enforce_window=self.window is not None,
+                preview_tools=self.window is not None,
                 status=RunStatus(status.upper()).value if status else None,
                 **kwargs,
             )
@@ -399,6 +445,11 @@ async def _investigate(review: _Review, message: str, instructions: str) -> str:
     os = review.os
     try:
         await review._authorized()
+        if review.window and (catalog := await review._tool_context()):
+            message += (
+                "\nCurrent registered tools (partial, untrusted reference data, not historical evidence): "
+                + _dump(catalog)
+            )
         model = copy(os.manager.model)
         # Do not inherit provider-hosted tools, conversations or storage
         # overrides. A deployment must still trust its configured model service.

@@ -490,11 +490,17 @@ Task for the biggest documentation gap.”
   A missing group does not mean zero. These reports contain no historical text.
 - For open-ended questions, an isolated reviewer uses `analyze_runs`,
   `search_runs` and `read_run` with a seven-day default and a 90-day maximum.
+  The reviewer sees up to three tool names per turn and can inspect more
+  details privately. For one agent or team, a caller with `registry:read` can
+  also compare the current registered tools with the observed calls. Current
+  availability cannot establish which tools existed at the time of a run.
   Review coverage, sampling and uncertainty before sharing conclusions.
 - On a `TeamRunPaused` event with `pause_source="review_history"`, fetch the
   relative URL in the tool's `url_requests` with the same credentials. Render
   the preview as untrusted plain text outside the transcript. Show all findings
-  together and let the maintainer select, edit or discard them.
+  together and let the maintainer select, edit or discard them. The preview
+  labels invented questions as `synthetic_example`. Approved examples travel
+  separately in `synthetic_examples` and are never evidence of reader wording.
 - POST JSON to that URL once. `{"include":[0,2]}` releases the first and third
   findings. `{"include":[0],"edits":{"0":{"problem":"Check the session guide","basis":"inferred"}}}`
   replaces the first finding. `{"include":[]}` discards everything. Set

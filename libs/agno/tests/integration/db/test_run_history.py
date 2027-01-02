@@ -76,6 +76,9 @@ async def test_cross_user_history(db):
         input={"input_content": " How? "},
         content="100%_ready",
         metrics={"duration": 1.75, "total_tokens": 64},
+        tools=[
+            {"tool_name": name, "tool_args": {"private": 1}, "result": "secret"} for name in ("a", "b", "c", "omitted")
+        ],
         metadata={COMPONENT_VERSION_METADATA_KEY: 2},
     )
     await save("old", "child", 101, agent_id="docs", parent_run_id="first")
@@ -120,6 +123,10 @@ async def test_cross_user_history(db):
     assert (await read(query="hidden"))["runs"] == []
     assert (await read(query="%_READY"))["runs"][0]["version"] == 2
 
+    for filters in [{"query": "%_READY"}, {"run_id": "second", "before": 1}]:
+        preview = await read(preview_tools=True, **filters)
+        assert preview["runs"][0]["first_tool_names"] == ["a", "b", "c"]
+        assert not any(word in str(preview) for word in ("omitted", "private", "secret", "tool_args"))
     page = await read(session_id="old", limit=1)
     assert page["runs"][0]["run_id"] == "second" and page["runs"][0]["truncated"] and page["cursor"]
     tail = await read(session_id="old", limit=1, cursor=(100, "second"))

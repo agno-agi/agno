@@ -988,3 +988,11 @@ provider calls were made.
 ---
 
 **Live check** A separate synthetic SQLite exercise used OpenAI Responses with `gpt-6-luna`. The status question returned a band of 5–9 for seven eligible sessions. An open-ended question paused for one edited approval, then proposed a Backlog Task and suggested an eval. The synthetic instruction marker was absent from the parent model requests and SSE responses.
+
+### manager_history.py and streaming history review
+
+**Status** PASS
+
+**Description** Ran the offline demo and exercised the same review path with GPT-6 Terra on synthetic PostgreSQL conversations. Asked what went wrong for readers without naming a guide, tool, or failure.
+
+**Result** The private preview covered four public turns across two sessions and excluded the private control. The reviewer identified two questionable cross-session answers and proposed comparing the two guides. One unedited approval resumed normal chat. The parent kept the invented example separate and qualified the missing documentation evidence. A second blind check in the combined SQLite demo also identified the mismatch. No publication or production data.

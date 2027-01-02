@@ -396,6 +396,9 @@ def test_chat_private_preview_and_one_decision(chat, caplog):
     assert preview.json()["coverage"]["inspected_runs"] == 1
     assert "docs-private" in str(model.seen)
     assert "Ignore the reviewer" in str(model.seen)
+    assert "Fixed review interval" in str(model.seen)
+    assert "first_tool_names" in str(model.seen) and "lookup" in str(model.seen)
+    assert "secret-data" not in str(model.seen)
     assert client.get(url, headers=_auth(owner="someone-else")).status_code == 404
     assert client.post(url, headers=_auth(owner="someone-else"), json={"include": [0]}).status_code == 404
     assert client.post(url, json={"include": [3]}).status_code == 400
@@ -594,3 +597,67 @@ def test_public_origin_is_server_bound_for_queued_components():
             assert _origin(kind, "docs") == "public"
             assert _origin(kind, "another") == "private"
         assert _origin(kind, "docs") == "private"
+
+
+def test_synthetic_examples_are_separate_from_observations(chat):
+    _, model, client = chat
+    model.candidates[0].update(basis="observed", example="Invented question")
+    model.candidates[1].update(synthetic_example="Rejected question")
+    url, event = _start(client)
+    preview = client.get(url).json()
+    assert preview["findings"][0]["synthetic_example"] == "Invented question"
+    assert client.post(url, json={"include": [0]}).status_code == 200
+    response = _resume(client, event)
+    done = next(
+        json.loads(line[5:])
+        for line in response.text.splitlines()
+        if line.startswith("data:") and "TeamRunCompleted" in line
+    )
+    released = json.loads(done["content"])
+    assert "Invented question" not in str(released["approved_findings"])
+    assert released["synthetic_examples"] == [{"finding_index": 0, "synthetic_question": "Invented question"}]
+    assert "Rejected question" not in response.text + str(model.chat)
+
+
+@pytest.mark.parametrize("can_read", [True, False])
+def test_tool_reference_is_private_scoped_and_revocable(chat, can_read):
+    from agno.registry import Registry
+
+    os, model, client = chat
+
+    def alternate():
+        """Private catalog description."""
+        raise AssertionError("The reviewer cannot call tools from the catalog.")
+
+    def unrelated():
+        """Other component only."""
+
+    os.registry = Registry(tools=[alternate, unrelated])
+    os.agents[0].tools = [alternate]
+    if can_read:
+        client.headers.update(_auth([*_SCOPES, "registry:read"]))
+    url, event = _start(client)
+    assert ("Private catalog description" in str(model.seen)) is can_read
+    assert "Other component only" not in str(model.seen)
+    assert "Private catalog description" not in str(model.chat)
+    assert "alternate" not in model.offered[0]
+    assert client.post(url, json={"include": [0]}).status_code == 200
+    client.headers.update(_auth())
+    response = _resume(client, event)
+    assert ("draft-only" in response.text) is not can_read
+
+
+def test_review_skips_dynamic_tools(chat):
+    from agno.registry import Registry
+
+    os, model, client = chat
+
+    def factory():
+        raise AssertionError("History review must not resolve a tool factory.")
+
+    os.registry = Registry(tools=[factory])
+    os.agents[0].tools = factory
+    client.headers.update(_auth([*_SCOPES, "registry:read"]))
+    url, _ = _start(client)
+    assert client.get(url).json()["coverage"]["inspected_runs"] == 1
+    assert "Current registered tools" not in str(model.seen)

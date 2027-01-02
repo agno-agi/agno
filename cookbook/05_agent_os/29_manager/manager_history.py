@@ -67,7 +67,7 @@ class OfflineModel(Model):
                             "problem": GAP,
                             "basis": "observed",
                             "frequency": f"{group['sessions']} conversations, one answer checked.",
-                            "example": "How can I store sessions in PostgreSQL?",
+                            "synthetic_example": "How can I store sessions in PostgreSQL?",
                             "recommendation": "Check the persistence guide.",
                         }
                     ]

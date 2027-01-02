@@ -27,6 +27,7 @@ class HistoryQuery:
     include_steps: bool = False
     public_only: bool = False
     enforce_window: bool = False
+    preview_tools: bool = False
 
 
 def query_history(
@@ -164,6 +165,17 @@ def query_history(
         func.substr(question, 1, size + 1).label("input"),
         func.substr(answer, 1, size + 1).label("output"),
     ]
+
+    if request.preview_tools:
+        # Compare tool selection across turns without fetching arguments, results
+        # or a full tools array for every search hit. read_run has more detail.
+        for i in range(3):
+            name = (
+                field("tools", str(i), "tool_name")
+                if postgres
+                else func.json_extract(r.run_data, f"$.tools[{i}].tool_name")
+            )
+            columns.append(func.substr(name, 1, 100).label(f"tool_{i}"))
 
     if request.run_id:
         columns += [
