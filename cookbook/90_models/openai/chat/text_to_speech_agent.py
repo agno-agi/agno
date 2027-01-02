@@ -2,7 +2,7 @@
 
 This script demonstrates how to use an agent to generate speech from a given text input and optionally save it to a specified audio file.
 
-Run `uv pip install openai agno` to install the necessary dependencies.
+Run `uv pip install 'openai[realtime]' agno` to install the necessary dependencies.
 """
 
 import base64
@@ -17,7 +17,7 @@ from agno.utils.media import save_base64_data
 # Create Agent
 # ---------------------------------------------------------------------------
 
-output_file: str = str(Path("tmp/speech_output.mp3"))
+output_file: str = str(Path("tmp/speech_output.wav"))
 
 agent: Agent = Agent(
     model=Gemini(id="gemini-2.5-pro"),

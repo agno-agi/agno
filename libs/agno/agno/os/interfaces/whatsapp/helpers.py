@@ -394,13 +394,26 @@ async def upload_and_send_media_async(
             filename = f"video.{mime_type.split('/')[-1]}"
         elif media_type == "audio":
             mime_type = item.mime_type or "audio/mpeg"
-            if mime_type.split(";")[0] in _WHATSAPP_AUDIO_MIMES:
-                fmt = item.format or mime_type.split("/")[-1]
+            media_base, separator, parameters = mime_type.partition(";")
+            media_base = media_base.strip().lower()
+            media_base = {"audio/mp3": "audio/mpeg", "audio/x-wav": "audio/wav", "audio/wave": "audio/wav"}.get(
+                media_base, media_base
+            )
+            mime_type = media_base + (separator + parameters if separator else "")
+            if media_base in _WHATSAPP_AUDIO_MIMES:
+                fmt = item.format or {"audio/mpeg": "mp3", "audio/wav": "wav"}.get(
+                    media_base, media_base.split("/")[-1]
+                )
                 filename = f"audio.{fmt}"
-            else:
+            elif media_base in ("audio/pcm", "audio/l16", "audio/x-pcm", "audio/raw"):
                 # Raw PCM (e.g. Gemini TTS "audio/L16;rate=24000") — wrap as WAV
                 raw_bytes = pcm_to_wav_bytes(raw_bytes, channels=item.channels, rate=item.sample_rate)
                 mime_type, filename = "audio/wav", "audio.wav"
+            else:
+                log_warning(f"Unsupported audio format '{media_base}' for WhatsApp, skipping upload")
+                if send_text_fallback:
+                    await send_whatsapp_message_async(recipient, response_content or "", config)
+                continue
         else:
             mime_type, filename = "application/octet-stream", media_type
 

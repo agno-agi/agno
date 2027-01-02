@@ -170,6 +170,86 @@ async def test_upload_files_no_extension():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mime, expected, filename, payload",
+    [
+        ("audio/mp3", "audio/mpeg", "audio.mp3", b"\xff\xfb\x90\x00"),
+        ("audio/mpeg", "audio/mpeg", "audio.mp3", b"\xff\xfb\x90\x00"),
+        ("audio/mp3;rate=24000", "audio/mpeg", "audio.mp3", b"\xff\xfb\x90\x00"),
+        ("audio/wav", "audio/wav", "audio.wav", b"RIFFtestWAVE"),
+        ("audio/x-wav", "audio/wav", "audio.wav", b"RIFFtestWAVE"),
+        ("audio/wave; codecs=1", "audio/wav", "audio.wav", b"RIFFtestWAVE"),
+        ("audio/ogg", "audio/ogg", "audio.ogg", b"OggSdata"),
+    ],
+)
+async def test_upload_audio_mp3_alias_passthrough(mime, expected, filename, payload):
+    item = Audio(content=payload, mime_type=mime)
+    with (
+        patch("agno.os.interfaces.whatsapp.helpers.upload_media_async", new_callable=AsyncMock) as upload,
+        patch("agno.os.interfaces.whatsapp.helpers._send_media", new_callable=AsyncMock),
+    ):
+        upload.return_value = "audio_media_id"
+        await upload_and_send_media_async([item], "audio", "phone", _TEST_CONFIG)
+        assert upload.call_args.kwargs["media_data"] == payload
+        assert upload.call_args.kwargs["mime_type"].split(";")[0] == expected
+        assert upload.call_args.kwargs["filename"] == filename
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mime", ["audio/mp3", "audio/mpeg", "audio/x-wav", "audio/wave", "audio/wav"])
+async def test_a2a_audio_upload_preserves_bytes(mime):
+    from agno.client.a2a.schemas import Artifact, TaskResult
+    from agno.client.a2a.utils import map_task_result_to_team_run_output
+
+    payload = b"\xff\xfb\x90\x00" if mime in ("audio/mp3", "audio/mpeg") else b"RIFFtestWAVE"
+    result = TaskResult(
+        task_id="task",
+        context_id="context",
+        status="completed",
+        content="audio",
+        artifacts=[Artifact(artifact_id="audio", mime_type=mime, content=payload)],
+    )
+    output = map_task_result_to_team_run_output(result, team_id="team")
+    assert output.audio is not None
+    with (
+        patch("agno.os.interfaces.whatsapp.helpers.upload_media_async", new_callable=AsyncMock) as upload,
+        patch("agno.os.interfaces.whatsapp.helpers._send_media", new_callable=AsyncMock),
+    ):
+        upload.return_value = "media_id"
+        await upload_and_send_media_async(output.audio, "audio", "phone", _TEST_CONFIG)
+        assert upload.call_args.kwargs["media_data"] == payload
+        assert upload.call_args.kwargs["mime_type"] == (
+            "audio/mpeg" if mime in ("audio/mp3", "audio/mpeg") else "audio/wav"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mime", ["audio/flac", "audio/opus", "audio/unknown"])
+async def test_unsupported_encoded_audio_is_not_wrapped_as_pcm(mime):
+    from agno.client.a2a.schemas import Artifact, TaskResult
+    from agno.client.a2a.utils import map_task_result_to_team_run_output
+
+    result = TaskResult(
+        task_id="task",
+        context_id="context",
+        status="completed",
+        content="audio",
+        artifacts=[Artifact(artifact_id="audio", mime_type=mime, content=b"encoded-audio")],
+    )
+    output = map_task_result_to_team_run_output(result, team_id="team")
+    assert output.audio is not None
+    with (
+        patch("agno.os.interfaces.whatsapp.helpers.upload_media_async", new_callable=AsyncMock) as upload,
+        patch("agno.os.interfaces.whatsapp.helpers._send_media", new_callable=AsyncMock),
+        patch("agno.os.interfaces.whatsapp.helpers.send_whatsapp_message_async", new_callable=AsyncMock) as fallback,
+    ):
+        sent = await upload_and_send_media_async(output.audio, "audio", "phone", _TEST_CONFIG, "text")
+        assert not sent
+        upload.assert_not_awaited()
+        fallback.assert_awaited_once_with("phone", "text", _TEST_CONFIG)
+
+
+@pytest.mark.asyncio
 async def test_upload_audio_mpeg_passthrough():
     items = [Audio(content=b"\xff\xfb\x90\x00", mime_type="audio/mpeg")]
     with (
@@ -185,9 +265,10 @@ async def test_upload_audio_mpeg_passthrough():
 
 
 @pytest.mark.asyncio
-async def test_upload_audio_pcm_converted():
+@pytest.mark.parametrize("mime", ["audio/L16;rate=24000", "audio/pcm", "audio/x-pcm", "audio/raw"])
+async def test_upload_audio_pcm_converted(mime):
     pcm = struct.pack("<" + "h" * 10, *range(10))
-    items = [Audio(content=pcm, mime_type="audio/L16;rate=24000")]
+    items = [Audio(content=pcm, mime_type=mime)]
     with (
         patch("agno.os.interfaces.whatsapp.helpers.upload_media_async", new_callable=AsyncMock) as mock_upload,
         patch("agno.os.interfaces.whatsapp.helpers._send_media", new_callable=AsyncMock),

@@ -22,7 +22,7 @@ class DalleTools(Toolkit):
 
     def __init__(
         self,
-        model: str = "gpt-image-2",
+        model: str = "gpt-image-2.6-sunburst",
         n: int = 1,
         size: Optional[str] = "1024x1024",
         quality: Literal["auto", "low", "medium", "high"] = "auto",

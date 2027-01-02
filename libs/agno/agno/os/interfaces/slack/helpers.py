@@ -516,10 +516,24 @@ async def upload_response_media_async(async_client: Any, response: Any, channel_
             try:
                 content_bytes = item.get_content_bytes()
                 if content_bytes:
+                    filename = getattr(item, "filename", None)
+                    item_default_name = default_name
+                    if not filename and attr == "audio":
+                        # Audio artifacts carry no filename; name the upload after the format the bytes are in.
+                        audio_format = (
+                            getattr(item, "format", None)
+                            or (getattr(item, "mime_type", None) or "").split("/")[-1].split(";", 1)[0].strip()
+                        )
+                        if isinstance(audio_format, str) and audio_format:
+                            # MIME subtypes are not always conventional filename extensions.
+                            extension = {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}.get(
+                                audio_format.lower(), audio_format
+                            )
+                            item_default_name = f"audio.{extension}"
                     await async_client.files_upload_v2(
                         channel=channel_id,
                         content=content_bytes,
-                        filename=getattr(item, "filename", None) or default_name,
+                        filename=filename or item_default_name,
                         thread_ts=thread_ts,
                     )
             except Exception as e:

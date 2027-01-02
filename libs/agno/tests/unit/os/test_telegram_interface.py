@@ -5,8 +5,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agno.media import Audio
 from agno.os.interfaces.telegram import Telegram
 from agno.os.interfaces.telegram.formatting import markdown_to_telegram_html
+from agno.os.interfaces.telegram.helpers import send_response_media
 from agno.os.interfaces.telegram.security import _is_dev_mode as is_development_mode
 from agno.os.interfaces.telegram.security import get_webhook_secret_token, validate_webhook_secret_token
 
@@ -2867,3 +2869,232 @@ class TestIdempotencyGuard:
 
         assert resp1.json()["status"] == "processing"
         assert resp2.json()["status"] == "duplicate"
+
+
+class TestSendResponseMediaAudio:
+    """Bot API sendAudio takes MP3 and M4A files only, so WAV uploads are sent as documents."""
+
+    @pytest.mark.asyncio
+    async def test_wav_bytes_are_sent_as_a_document(self):
+        bot = AsyncMock()
+        wav = b"RIFF" + b"\x00" * 40
+        response = MagicMock(
+            images=None, audio=[Audio(content=wav, format="wav", mime_type="audio/wav")], videos=None, files=None
+        )
+
+        assert await send_response_media(bot, response, 12345, reply_to_message_id=7) is True
+
+        bot.send_document.assert_awaited_once_with(
+            12345, wav, reply_to_message_id=7, message_thread_id=None, visible_file_name="audio.wav"
+        )
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "audio",
+        [
+            Audio(content=b"WAV", mime_type="audio/x-wav"),
+            Audio(content=b"WAV", format=".WAV"),
+            Audio(content=b"WAV", mime_type="audio/wave"),
+            Audio(content=b"WAV", mime_type="audio/wav; codecs=1"),
+        ],
+    )
+    async def test_other_wav_spellings_are_sent_as_documents_too(self, audio):
+        bot = AsyncMock()
+        response = MagicMock(images=None, audio=[audio], videos=None, files=None)
+
+        await send_response_media(bot, response, 12345)
+
+        bot.send_document.assert_awaited_once()
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["images", "audio", "videos", "files"])
+    async def test_empty_media_is_skipped_without_consuming_reply(self, kind):
+        bot = AsyncMock()
+        empty = MagicMock(url=None, content=None, media_reference=None, format="wav" if kind == "audio" else None)
+        empty.get_content_bytes.return_value = None
+        values = dict(images=None, audio=None, videos=None, files=None)
+        values[kind] = [empty]
+        assert await send_response_media(bot, MagicMock(**values), 12345, reply_to_message_id=7) is False
+        bot.send_photo.assert_not_awaited()
+        bot.send_audio.assert_not_awaited()
+        bot.send_video.assert_not_awaited()
+        bot.send_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_skipped_empty_media_keeps_reply_for_next_item(self):
+        bot = AsyncMock()
+        empty = MagicMock(url=None, content=None, media_reference=None, format="wav")
+        empty.get_content_bytes.return_value = None
+        response = MagicMock(images=None, videos=None, files=None, audio=[empty, Audio(content=b"mp3")])
+        assert await send_response_media(bot, response, 12345, reply_to_message_id=7) is True
+        bot.send_audio.assert_awaited_once_with(12345, b"mp3", reply_to_message_id=7, message_thread_id=None)
+        bot.send_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_mp3_bytes_are_still_sent_as_audio(self):
+        bot = AsyncMock()
+        mp3 = b"ID3" + b"\x00" * 8
+        response = MagicMock(
+            images=None, audio=[Audio(content=mp3, format="mp3", mime_type="audio/mpeg")], videos=None, files=None
+        )
+
+        assert await send_response_media(bot, response, 12345, reply_to_message_id=7) is True
+
+        bot.send_audio.assert_awaited_once_with(12345, mp3, reply_to_message_id=7, message_thread_id=None)
+        bot.send_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_audio_without_a_known_format_is_still_sent_as_audio(self):
+        bot = AsyncMock()
+        response = MagicMock(images=None, audio=[Audio(content=b"???")], videos=None, files=None)
+
+        await send_response_media(bot, response, 12345)
+
+        bot.send_audio.assert_awaited_once()
+        bot.send_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_wav_url_is_downloaded_and_sent_as_document(self):
+        bot = AsyncMock()
+        url = "https://example.com/a.wav"
+        response = MagicMock(images=None, audio=[Audio(url=url, format="wav")], videos=None, files=None)
+        with patch(
+            "agno.knowledge.reader.utils.public_fetch.afetch_public_page",
+            new_callable=AsyncMock,
+            return_value=(url, b"RIFF"),
+        ) as fetch:
+            assert await send_response_media(bot, response, 12345) is True
+        fetch.assert_awaited_once_with(url, max_bytes=50 * 1024 * 1024)
+        bot.send_document.assert_awaited_once()
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_private_wav_url_is_not_fetched_or_sent(self):
+        bot = AsyncMock()
+        response = MagicMock(
+            images=None, audio=[Audio(url="http://127.0.0.1/internal.wav", format="wav")], videos=None, files=None
+        )
+        assert await send_response_media(bot, response, 12345) is False
+        bot.send_document.assert_not_awaited()
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_wav_with_bytes_and_a_reference_uploads_the_bytes_it_has(self):
+        from agno.media.reference import MediaReference
+
+        reference = MediaReference(media_id="1", storage_key="x", storage_backend="s3", url="https://example.com/a.wav")
+        audio = Audio(content=b"RIFF" + b"\x00" * 40, format="wav", media_reference=reference)
+        response = MagicMock(images=None, audio=[audio], videos=None, files=None)
+        bot = AsyncMock()
+        with patch("agno.media.media._bytes_from_url_or_storage") as fetch:
+            assert await send_response_media(bot, response, 12345) is True
+        fetch.assert_not_called()
+        bot.send_document.assert_awaited_once_with(
+            12345, audio.content, reply_to_message_id=None, message_thread_id=None, visible_file_name="audio.wav"
+        )
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_wav_with_only_a_reference_uploads_the_stored_bytes(self):
+        """A stored artifact that kept just its reference is read back and uploaded, as every audio item was before."""
+        from agno.media.reference import MediaReference
+
+        reference = MediaReference(media_id="1", storage_key="x", storage_backend="s3", url="https://example.com/a.wav")
+        audio = Audio(format="wav", media_reference=reference)
+        response = MagicMock(images=None, audio=[audio], videos=None, files=None)
+        bot = AsyncMock()
+        with patch(
+            "agno.knowledge.reader.utils.public_fetch.afetch_public_page",
+            new_callable=AsyncMock,
+            return_value=(reference.url, b"RIFF" + b"\x00" * 40),
+        ) as read:
+            assert await send_response_media(bot, response, 12345) is True
+        read.assert_awaited_once()
+        bot.send_document.assert_awaited_once_with(
+            12345,
+            b"RIFF" + b"\x00" * 40,
+            reply_to_message_id=None,
+            message_thread_id=None,
+            visible_file_name="audio.wav",
+        )
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_offloaded_wav_is_read_back_and_sent_as_a_document(self):
+        """A WAV whose bytes were moved to storage goes out as a document, not through sendAudio."""
+        from agno.media.reference import MediaReference
+
+        url = "https://example.com/a.wav"
+        reference = MediaReference(media_id="1", storage_key="x", storage_backend="s3", url=url)
+        audio = Audio(url=url, format="wav", media_reference=reference)
+        response = MagicMock(images=None, audio=[audio], videos=None, files=None)
+        bot = AsyncMock()
+        with patch(
+            "agno.knowledge.reader.utils.public_fetch.afetch_public_page",
+            new_callable=AsyncMock,
+            return_value=(url, b"RIFF" + b"\x00" * 40),
+        ) as read:
+            assert await send_response_media(bot, response, 12345) is True
+        read.assert_awaited_once()
+        bot.send_document.assert_awaited_once()
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_wav_with_bytes_and_a_url_uploads_the_bytes_without_a_fetch(self):
+        """Inline WAV bytes are used even when the artifact also carries a URL and a storage reference."""
+        from agno.media.reference import MediaReference
+
+        reference = MediaReference(media_id="1", storage_key="x", storage_backend="s3", url="http://127.0.0.1/a.wav")
+        audio = Audio(content=b"RIFFgood", url="http://127.0.0.1/a.wav", media_reference=reference, format="wav")
+        response = MagicMock(images=None, audio=[audio], videos=None, files=None)
+        bot = AsyncMock()
+        with patch("agno.knowledge.reader.utils.public_fetch.afetch_public_page", new_callable=AsyncMock) as fetch:
+            assert await send_response_media(bot, response, 12345) is True
+        fetch.assert_not_awaited()
+        bot.send_document.assert_awaited_once_with(
+            12345, b"RIFFgood", reply_to_message_id=None, message_thread_id=None, visible_file_name="audio.wav"
+        )
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_wav_that_is_only_a_file_is_read_and_sent_as_a_document(self, tmp_path):
+        path = tmp_path / "speech.wav"
+        path.write_bytes(b"RIFF" + b"\x00" * 40)
+        response = MagicMock(images=None, audio=[Audio(filepath=str(path), format="wav")], videos=None, files=None)
+        bot = AsyncMock()
+        assert await send_response_media(bot, response, 12345) is True
+        bot.send_document.assert_awaited_once()
+        bot.send_audio.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_offloaded_wav_that_cannot_be_read_is_not_sent(self):
+        """An unreadable WAV is not sent to the MP3-only audio endpoint."""
+        from agno.media.reference import MediaReference
+
+        url = "https://example.com/a.wav"
+        reference = MediaReference(media_id="1", storage_key="x", storage_backend="s3", url=url)
+        audio = Audio(url=url, format="wav", media_reference=reference)
+        response = MagicMock(images=None, audio=[audio], videos=None, files=None)
+        bot = AsyncMock()
+        with patch(
+            "agno.knowledge.reader.utils.public_fetch.afetch_public_page",
+            new_callable=AsyncMock,
+            side_effect=OSError("unavailable"),
+        ) as read:
+            assert await send_response_media(bot, response, 12345) is False
+        read.assert_awaited_once()
+        bot.send_audio.assert_not_awaited()
+        bot.send_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failed_wav_send_does_not_stop_later_media(self):
+        bot = AsyncMock()
+        bot.send_document.side_effect = OSError("send failed")
+        wav = Audio(content=b"wav", format="wav")
+        mp3 = Audio(content=b"mp3", format="mp3")
+        response = MagicMock(images=None, audio=[wav, mp3], videos=None, files=None)
+        assert await send_response_media(bot, response, 12345) is True
+        bot.send_document.assert_awaited_once()
+        bot.send_audio.assert_awaited_once_with(12345, b"mp3", reply_to_message_id=None, message_thread_id=None)
