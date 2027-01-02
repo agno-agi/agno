@@ -7,6 +7,7 @@ from uuid import uuid4
 from packaging import version as packaging_version
 
 if TYPE_CHECKING:
+    from agno.db.sql.history import HistoryQuery
     from agno.run.status_persist import RunPersistOutcome
     from agno.tracing.schemas import Span, Trace
 
@@ -1239,6 +1240,16 @@ class AsyncPostgresDb(AsyncBaseDb):
         except Exception as e:
             log_error(f"Exception upserting run to runs table: {str(e)}")
             raise e
+
+    async def _query_run_history(self, allowed: Dict[str, List[str]], request: "HistoryQuery") -> Dict[str, Any]:
+        from agno.db.sql.history import query_history
+
+        runs = await self._get_table(table_type="runs")
+        sessions = await self._get_table(table_type="sessions")
+        if runs is None or sessions is None:
+            raise LookupError("Run storage is unavailable")
+        async with self.db_engine.connect() as connection:
+            return await connection.run_sync(query_history, runs, sessions, allowed, request)
 
     async def get_runs(
         self,

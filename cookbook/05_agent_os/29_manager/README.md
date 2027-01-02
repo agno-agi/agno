@@ -453,3 +453,34 @@ Drain queued or paused manager runs before upgrading. Mixed pre-3.2 and 3.2 serv
   could not be changed. If you set `tool_call_limit=None`, Mini Agent's unattended Routine
   and Task runs now have no limit either, and a low value stops them early. Set a number
   to keep a limit on those runs.
+
+## Review historical runs privately
+
+Run `python cookbook/05_agent_os/29_manager/manager_history.py` for a local
+review of two synthetic support conversations. A scripted model calls
+`analyze_runs`, `search_runs` and `read_run` through Super Agent's API. The
+example uses SQLite and makes no provider calls.
+
+Opt in with `OSManager(history_review=True)` only when each registered
+component's run store belongs exclusively to this deployment. Run rows do
+not identify their deployment. The manager model receives private evidence.
+Choose a model and logging configuration approved for this data, without
+hosted tools or request overrides.
+
+Send `message`, `history_review=true` and `stream=false` as form fields to
+`POST /teams/superagent/runs`. Use a signed-in administrator or a maintainer
+with `teams:superagent:run`, `agents:support:read` and
+`agents:support:read_history`. Substitute the component ID and use `teams` or
+`workflows` for those component types. Ordinary manager chats have no review tools.
+
+The review reads top-level turns for registered agents, teams and workflows
+from PostgreSQL or SQLite run tables, including their async adapters.
+It excludes Studio-only components and legacy session blobs. The default is
+seven days in UTC. A single query covers at most 90 days. Missing original
+text, clipped previews and partial store coverage limit what can be concluded.
+
+The response contains only `content` and stays private to this request.
+There is no chat history, streaming, background execution, delegation,
+external search or Task creation during a review. Verify recommendations
+against published sources separately and share only approved, generalized
+findings.

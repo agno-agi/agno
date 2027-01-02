@@ -964,3 +964,13 @@ provider calls were made.
 **Result:** At startup the channel name was resolved with `auth.test` and `conversations.list`. The first check returned `waiting: 1, new: 1, posted: 1, model_runs: 1, raised: "Upgrade to Agno 3.3.2"` and made one `chat.postMessage` call to the channel's ID: two sentences that say the installation is behind upstream, then "Reply in this thread: <@U0BOT> **start it**". The second check returned `new: 0, posted: 0, model_runs: 0` and made no Slack call. No warning in the log. Not run against a real Slack workspace.
 
 ---
+
+### manager_history.py
+
+**Status:** PASS
+
+**Description:** `cookbook/05_agent_os/29_manager/manager_history.py` ran an authenticated review of two synthetic support sessions on temporary SQLite.
+
+**Result:** The offline model counted two conversations, searched their original inputs and inspected one answer through the private Super Agent endpoint. No external model calls were made.
+
+---
