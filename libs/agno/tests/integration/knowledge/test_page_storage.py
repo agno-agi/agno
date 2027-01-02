@@ -4814,3 +4814,188 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
     with pytest.raises(ValueError, match="less than half"):
         await workflow.arun(input={"operation": "refresh_knowledge", "knowledge_id": ids["DocsKnowledge"]})
     assert len(docs.list_pages().pages) == 3
+
+
+@pytest.mark.asyncio
+async def test_native_refresh_counts_only_published_pages(docs_site):
+    import httpx
+
+    from agno.os import AgentOS
+
+    docs, site = docs_site
+    app = AgentOS(db=docs.db, knowledge=[docs], telemetry=False).get_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as api:
+        del site[docs.url + "/tools.md"]
+        assert (await docs.arefresh()).failed == 1
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["page_count"] == len(docs.list_pages().pages) == 1
+
+        # A failed update keeps the previously published page available.
+        del site[docs.url + "/agent.md"]
+        assert (await docs.arefresh()).failed == 2
+        config = (await api.get("/knowledge/config")).json()
+        assert config["refresh"]["page_count"] == len(docs.list_pages().pages) == 1
+
+
+@pytest.mark.asyncio
+async def test_native_refresh_published_history_and_worker_restart(engine, monkeypatch):
+    """Restart the queue between acceptance and claim, with no model or network access."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import PageMoved
+    from agno.os import AgentOS, QueueConfig
+    from agno.os.job_queue import QueueWorker, queue_lifespan
+
+    site = "https://local.example.org"
+    pages = {f"{site}/{i}.md": f"# Test {i}\n\nExample {i}." for i in range(4)}
+    index = list(pages)
+    requests = []
+    redirects = set()
+
+    def fetch(self, url, max_bytes):
+        requests.append(url)
+        if url == site + "/llms.txt":
+            return "\n".join(f"- [Example]({p})" for p in index)
+        if url in redirects:
+            raise PageMoved(site + "/login")
+        return pages[url]
+
+    monkeypatch.setattr(PageSource, "fetch", fetch)
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    embedder = RecordingEmbedder()
+
+    def server():
+        db = PostgresDb(db_engine=engine, id="native-refresh")
+        kb = DocsKnowledge(name="Product", db=db, url=site, namespace="native", embedder=embedder)
+        os = AgentOS(id="native", db=db, knowledge=[kb], queue=QueueConfig(durable=True, db=db), telemetry=False)
+        return os, os.get_app(), kb
+
+    def client(app):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+
+    os, app, kb = server()
+    headers = {"Idempotency-Key": "promotion"}
+    async with queue_lifespan(app, os), client(app) as api:
+        assert (await api.get("/health")).status_code == 200
+        assert (await api.get("/info")).status_code == 200
+        response = await api.post("/knowledge/refresh", headers=headers)
+        assert response.status_code == 202, response.text
+        assert not embedder.calls and not requests
+
+    os, app, kb = server()
+    async with queue_lifespan(app, os), client(app) as api:
+        worker = app.state.queue_worker
+
+        async def finish(receipt):
+            assert receipt.status_code == 202, receipt.text
+            run_id = receipt.json()["run_id"]
+            job = await worker.store.claim_job(worker.worker_id, os.queue.lock_grace_seconds)
+            assert job and job["id"] == run_id
+            await worker._execute_claimed(job)
+            status = await api.get("/knowledge/refresh/" + run_id)
+            assert status.status_code == 200, status.text
+            return status.json()
+
+        assert (await api.post("/knowledge/refresh", headers=headers)).json() == response.json()
+        initial = await finish(response)
+        assert initial["status"] == "COMPLETED", initial
+        assert initial["report"]["new"] == 4 and len(embedder.calls) == 4
+        repeat = await finish(await api.post("/knowledge/refresh"))
+        assert repeat["report"]["status"] == "unchanged" and len(embedder.calls) == 4
+        reindex = await finish(await api.post("/knowledge/refresh", json={"reindex": True}))
+        assert reindex["status"] == "COMPLETED" and len(embedder.calls) == 8
+        pages[index[0]] += "\nNew section."
+        changed = await finish(await api.post("/knowledge/refresh"))
+        assert changed["report"]["changed"] == changed["report"]["updated"] == 1
+        assert changed["report"]["new"] == 0 and len(embedder.calls) == 9
+
+        redirects.update(index)
+        for force in (False, True):
+            blocked = await finish(await api.post("/knowledge/refresh", json={"force": force}))
+            assert blocked["status"] == "ERROR" and "no pages" in blocked["error"], blocked
+            assert "redirect" in blocked["error"]
+            assert len(kb.list_pages().pages) == 4
+        redirects.remove(index[0])
+        blocked = await finish(await api.post("/knowledge/refresh"))
+        assert blocked["status"] == "ERROR" and "less than half" in blocked["error"], blocked
+        assert len(kb.list_pages().pages) == 4
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["last_success"]["run_id"] == changed["run_id"]
+        allowed = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert allowed["status"] == "COMPLETED" and allowed["report"]["removed"] == 3
+        redirects.clear()
+        restored = await finish(await api.post("/knowledge/refresh"))
+        assert restored["report"]["new"] == 3
+
+        index.pop()
+        missing = pages.pop(index[-1])
+        failed = await finish(await api.post("/knowledge/refresh"))
+        assert failed["status"] == "ERROR" and failed["report"]["failed"] == 1, failed
+        assert len(kb.list_pages().pages) == 4
+        pages[index[-1]] = missing
+        del index[1:]
+        guarded = await finish(await api.post("/knowledge/refresh", json={"reindex": True}))
+        assert guarded["status"] == "ERROR" and "4" in guarded["error"] and "1" in guarded["error"], guarded
+        assert len(kb.list_pages().pages) == 4
+        forced = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert forced["report"]["removed"] == 3, forced
+        index.clear()
+        empty = await finish(await api.post("/knowledge/refresh", json={"force": True}))
+        assert empty["status"] == "ERROR" and len(kb.list_pages().pages) == 1
+        history = (await api.get("/knowledge/config")).json()["refresh"]
+        assert history["page_count"] == 1
+        assert history["last_success"]["run_id"] == forced["run_id"]
+        assert history["last_attempt"]["run_id"] == empty["run_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_stage", [None, "dispatch", "write", "read"])
+async def test_concurrent_refresh_idempotency_across_app_instances(engine, monkeypatch, failure_stage):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import SyncReport
+    from agno.os import AgentOS
+
+    db = PostgresDb(db_engine=engine, id="concurrent-refresh")
+    kb = DocsKnowledge(db=db, url="https://example.org", embedder=RecordingEmbedder())
+    kb.arefresh = AsyncMock(return_value=SyncReport(status="unchanged"))
+
+    def replica():
+        app = AgentOS(db=db, knowledge=[kb], telemetry=False).get_app()
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+
+    async with replica() as first, replica() as second:
+        headers = {"Idempotency-Key": str(uuid4())}
+        if failure_stage in ("write", "read"):
+            method = "upsert_run" if failure_stage == "write" else "get_run"
+            with monkeypatch.context() as failure:
+                failure.setattr(db, method, Mock(side_effect=RuntimeError(f"{failure_stage} failed")))
+                rejected = await first.post("/knowledge/refresh", headers=headers)
+                assert rejected.status_code == 503, rejected.text
+                kb.arefresh.assert_not_called()
+        if failure_stage == "dispatch":
+            from agno.workflow import Workflow
+
+            with monkeypatch.context() as failure:
+                failure.setattr(Workflow, "arun", AsyncMock(side_effect=RuntimeError("dispatch failed")))
+                with pytest.raises(RuntimeError, match="dispatch failed"):
+                    await first.post("/knowledge/refresh", headers=headers)
+        a, b = await asyncio.gather(
+            first.post("/knowledge/refresh", headers=headers), second.post("/knowledge/refresh", headers=headers)
+        )
+        assert a.status_code == b.status_code == 202, (a.text, b.text)
+        assert a.json() == b.json()
+        for _ in range(100):
+            result = await second.get("/knowledge/refresh/" + a.json()["run_id"])
+            if result.json()["status"] == "COMPLETED":
+                break
+            await asyncio.sleep(0.05)
+        assert result.json()["status"] == "COMPLETED", result.text
+        kb.arefresh.assert_awaited_once()

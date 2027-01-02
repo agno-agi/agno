@@ -68,7 +68,10 @@ logger = logging.getLogger(__name__)
 
 
 def get_knowledge_router(
-    knowledge_instances: List[Union[Knowledge, RemoteKnowledge]], settings: AgnoAPISettings = AgnoAPISettings()
+    knowledge_instances: List[Union[Knowledge, RemoteKnowledge]],
+    settings: AgnoAPISettings = AgnoAPISettings(),
+    *,
+    agent_os: Any = None,
 ) -> APIRouter:
     """Create knowledge router with comprehensive OpenAPI documentation for content management endpoints."""
     router = APIRouter(
@@ -83,7 +86,11 @@ def get_knowledge_router(
             503: {"description": "No knowledge base is configured on this AgentOS"},
         },
     )
-    return attach_routes(router=router, knowledge_instances=knowledge_instances)
+    if agent_os is not None:
+        from agno.os.routers.knowledge.refresh import _attach_refresh
+
+        _attach_refresh(router, agent_os)
+    return attach_routes(router=router, knowledge_instances=knowledge_instances, agent_os=agent_os)
 
 
 def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], content: Optional[Content] = None) -> None:
@@ -94,7 +101,9 @@ def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], conte
         raise HTTPException(status_code=400, detail="Managed pages can only be changed through page synchronization.")
 
 
-def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, RemoteKnowledge]]) -> APIRouter:
+def attach_routes(
+    router: APIRouter, knowledge_instances: List[Union[Knowledge, RemoteKnowledge]], agent_os: Any = None
+) -> APIRouter:
     @router.post(
         "/knowledge/content",
         response_model=ContentResponseSchema,
@@ -1582,7 +1591,10 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
                     )
                     for config in remote_configs
                 ]
+        from agno.os.routers.knowledge.refresh import _collection_refresh
+
         return ConfigResponseSchema(
+            refresh=await _collection_refresh(agent_os, knowledge) if agent_os is not None else None,
             readers=reader_schemas,
             vector_dbs=vector_dbs,
             readersForType=types_of_readers,

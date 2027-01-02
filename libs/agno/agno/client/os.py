@@ -29,6 +29,7 @@ from agno.os.routers.evals.schemas import (
     SuiteComparison,
     UpdateEvalRunRequest,
 )
+from agno.os.routers.knowledge.refresh_schemas import RefreshReceipt, RefreshRequest, RefreshRun
 from agno.os.routers.knowledge.schemas import (
     ConfigResponseSchema as KnowledgeConfigResponse,
 )
@@ -245,6 +246,13 @@ def _run_result(data: Any, parse: Callable[[Dict[str, Any]], _Run], expected: Op
     run = parse(data)
     if (run.run_id, run.session_id) != ids or run.status is not status:
         raise ValueError("Deserialized run does not match the AgentOS response")
+    return run
+
+
+def _refresh_result(data: Any, run_id: str) -> RefreshRun:
+    run = RefreshRun.model_validate(data)
+    if run.run_id != run_id:
+        raise ValueError("AgentOS returned a different refresh run_id")
     return run
 
 
@@ -3364,6 +3372,107 @@ class AgentOSClient:
                 original_error=e,
             ) from e
 
+    async def refresh_knowledge(
+        self,
+        knowledge_id: Optional[str] = None,
+        *,
+        reason: Optional[str] = None,
+        force: bool = False,
+        reindex: bool = False,
+        idempotency_key: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RefreshReceipt:
+        """Submit a managed refresh. Reindexing regenerates embeddings and may incur additional costs."""
+        options = RefreshRequest(reason=reason, force=force, reindex=reindex)
+        if idempotency_key is not None:
+            headers = {**(headers or {}), "Idempotency-Key": idempotency_key}
+        data = await self._arequest(
+            "POST",
+            "/knowledge/refresh",
+            data=options.model_dump(exclude_none=True),
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        receipt = RefreshReceipt.model_validate(data)
+        if knowledge_id is not None and knowledge_id != receipt.knowledge_id:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return receipt
+
+    async def get_knowledge_refresh(self, run_id: str, headers: Optional[Dict[str, str]] = None) -> RefreshRun:
+        """Inspect a knowledge refresh by run ID."""
+        data = await self._arequest("GET", f"/knowledge/refresh/{_segment(run_id, 'run_id')}", headers=headers)
+        return _refresh_result(data, run_id)
+
+    async def cancel_knowledge_refresh(self, run_id: str, headers: Optional[Dict[str, str]] = None) -> RefreshRun:
+        """Request cancellation of a knowledge refresh by run ID."""
+        data = await self._arequest("POST", f"/knowledge/refresh/{_segment(run_id, 'run_id')}/cancel", headers=headers)
+        return _refresh_result(data, run_id)
+
+    async def wait_for_knowledge_refresh(
+        self, run_id: str, *, wait: Wait = Wait(timeout=2400), headers: Optional[Dict[str, str]] = None
+    ) -> RefreshRun:
+        """Wait for a terminal result. A timeout leaves the server run intact."""
+        return await poll(
+            lambda: self.get_knowledge_refresh(run_id, headers),
+            lambda run: run.status not in (RunStatus.pending, RunStatus.running),
+            wait,
+            TimeoutError(f"Timed out waiting for knowledge refresh {run_id}"),
+            max_retries=3 if wait.timeout is None else None,
+        )
+
+    def refresh_knowledge_sync(
+        self,
+        knowledge_id: Optional[str] = None,
+        *,
+        reason: Optional[str] = None,
+        force: bool = False,
+        reindex: bool = False,
+        idempotency_key: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RefreshReceipt:
+        """Submit a managed refresh. Reindexing regenerates embeddings and may incur additional costs."""
+        options = RefreshRequest(reason=reason, force=force, reindex=reindex)
+        if idempotency_key is not None:
+            headers = {**(headers or {}), "Idempotency-Key": idempotency_key}
+        data = self._request(
+            "POST",
+            "/knowledge/refresh",
+            data=options.model_dump(exclude_none=True),
+            params={"knowledge_id": knowledge_id} if knowledge_id is not None else None,
+            headers=headers,
+        )
+        receipt = RefreshReceipt.model_validate(data)
+        if knowledge_id is not None and knowledge_id != receipt.knowledge_id:
+            raise ValueError("AgentOS returned a different knowledge_id")
+        return receipt
+
+    def get_knowledge_refresh_sync(self, run_id: str, headers: Optional[Dict[str, str]] = None) -> RefreshRun:
+        """Inspect a knowledge refresh by run ID."""
+        data = self._request("GET", f"/knowledge/refresh/{_segment(run_id, 'run_id')}", headers=headers)
+        return _refresh_result(data, run_id)
+
+    def cancel_knowledge_refresh_sync(self, run_id: str, headers: Optional[Dict[str, str]] = None) -> RefreshRun:
+        """Request cancellation of a knowledge refresh by run ID."""
+        data = self._request("POST", f"/knowledge/refresh/{_segment(run_id, 'run_id')}/cancel", headers=headers)
+        return _refresh_result(data, run_id)
+
+    def wait_for_knowledge_refresh_sync(
+        self, run_id: str, *, wait: Wait = Wait(timeout=2400), headers: Optional[Dict[str, str]] = None
+    ) -> RefreshRun:
+        """Wait for a terminal result. A timeout leaves the server run intact."""
+        return poll_sync(
+            lambda deadline: _refresh_result(
+                self._request(
+                    "GET", f"/knowledge/refresh/{_segment(run_id, 'run_id')}", headers=headers, deadline=deadline
+                ),
+                run_id,
+            ),
+            lambda run: run.status not in (RunStatus.pending, RunStatus.running),
+            wait,
+            TimeoutError(f"Timed out waiting for knowledge refresh {run_id}"),
+            max_retries=3 if wait.timeout is None else None,
+        )
+
     async def upload_knowledge_content(
         self,
         name: Optional[str] = None,
@@ -3697,13 +3806,16 @@ class AgentOSClient:
         self,
         db_id: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
+        *,
+        knowledge_id: Optional[str] = None,
     ) -> KnowledgeConfigResponse:
         """Get knowledge base configuration.
 
-        Returns available readers, chunkers, vector DBs, and filters.
+        Returns available readers, chunkers, vector DBs, filters and managed refresh history.
 
         Args:
             db_id: Optional database ID to filter by
+            knowledge_id: AgentOS collection ID when several share a database
             headers: HTTP headers to include in the request (optional)
 
         Returns:
@@ -3712,7 +3824,7 @@ class AgentOSClient:
         Raises:
             HTTPStatusError: On HTTP errors
         """
-        params: Dict[str, Any] = {"db_id": db_id}
+        params: Dict[str, Any] = {"db_id": db_id, "knowledge_id": knowledge_id}
         params = {k: v for k, v in params.items() if v is not None}
         data = await self._aget("/knowledge/config", params=params, headers=headers)
         return KnowledgeConfigResponse.model_validate(data)

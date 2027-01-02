@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import zlib
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import PurePath
@@ -407,9 +408,16 @@ class PublicMiddleware:
                 return
             from agno.os.middleware.jwt import _VERIFIED_API_JWT
 
+            # A verified deployment credential can reach only the native refresh routes.
+            # The handlers check the collection grant and the owner of the specific run.
+            refresh_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app and (
+                (method == "POST" and path == "/knowledge/refresh")
+                or (method == "GET" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}", path))
+                or (method == "POST" and re.fullmatch(r"/knowledge/refresh/[0-9a-f-]{36}/cancel", path))
+            )
             if (
                 self.policy.authenticated_api
-                and getattr(request.state, "_agno_verified_api_jwt", None) is _VERIFIED_API_JWT
+                and (getattr(request.state, "_agno_verified_api_jwt", None) is _VERIFIED_API_JWT or refresh_account)
                 and not self.policy.is_mcp(path)
                 and path not in ("/", "/health", "/readyz")
             ):
