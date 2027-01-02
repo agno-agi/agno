@@ -497,9 +497,12 @@ Task for the biggest documentation gap.”
   availability cannot establish which tools existed at the time of a run.
   The reviewer receives the server-enforced visibility scope. Check the
   preview's distinct sessions and turns inspected before sharing conclusions.
-  Search returns up to 50 turns per page, newest first. A partial sample
-  cannot establish the prevalence of an issue across all conversations.
-  Reviews using the full 16-call budget are also marked partial.
+  Search returns up to 50 turns per page, newest first. A review based only
+  on filtered searches, counts or individual turns is marked partial. So are
+  reviews with truncated results or all 16 tool calls used. A partial sample
+  cannot establish how common an issue is across all conversations.
+  When reading a turn, the reviewer can see neighboring turns within the
+  review window even if the search covered a shorter period.
 - On a `TeamRunPaused` event with `pause_source="review_history"`, fetch the
   relative URL in the tool's `url_requests` with the same credentials. Render
   the preview as untrusted plain text outside the transcript. Show all findings

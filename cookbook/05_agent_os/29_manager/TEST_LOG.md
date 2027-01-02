@@ -971,9 +971,9 @@ provider calls were made.
 
 **Status:** PASS
 
-**Description:** Ran `cookbook/05_agent_os/29_manager/manager_history.py` with scripted approval and interactive discard. The offline model reviewed two public SQLite sessions and one control with no origin.
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_history.py` with scripted approval and interactive discard. The SQLite fixture included two public sessions and one control with no origin.
 
-**Result:** The preview covered two public turns and excluded the private session. Approval produced a Backlog proposal and a suggested eval. Discard resumed without a proposal.
+**Result:** The keyword search inspected both public turns and excluded the control. The preview correctly marked the filtered sample as partial. Approval produced a Backlog proposal and a suggested eval. Discard resumed without a proposal.
 
 ---
 
@@ -989,8 +989,8 @@ provider calls were made.
 
 ### Blind history review at higher volume
 
-**Status** PASS with partial coverage
+**Status:** PASS with partial coverage
 
-**Description** Exercised the streaming review route with GPT-6 Terra on six synthetic PostgreSQL datasets. Each contained 320 eligible public conversations and 40 excluded sessions. Repeated reviews used the same broad request in fresh chats. No failure category or expected tool was supplied in the request.
+**Description:** Exercised the streaming review route with GPT-6 Terra on six synthetic PostgreSQL datasets. Each contained 320 eligible public conversations and 40 excluded sessions. Repeated reviews used the same broad request in fresh chats. No failure category or expected tool was supplied in the request.
 
-**Result** One baseline review of a seeded set rejected the scope as unverifiable. With the server scope provided, the same set yielded five of six issue types. A separate five-issue set yielded five of five on three attempts and three of five on one keyword-only attempt. The last run sampled broadly before narrowing to keywords. The preview includes distinct inspected sessions as well as turns. The five-finding cap and targeted samples leave gaps, particularly low-frequency problems. Neither synthetic marker appeared in released results.
+**Result:** One baseline review of a seeded set rejected the scope as unverifiable. With the server scope provided, the same set yielded five of six issue types. A separate five-issue set yielded five of five on three attempts and three of five on one keyword-only attempt. The last run sampled broadly before narrowing to keywords. The preview includes distinct inspected sessions as well as turns. The five-finding cap and targeted samples leave gaps, particularly low-frequency problems. Neither synthetic marker appeared in released results.

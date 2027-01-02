@@ -167,6 +167,13 @@ def test_review_cannot_be_resumed_streamed_or_queued(review, extra):
     assert not model.offered
 
 
+def test_misspelled_private_request_does_not_start_chat(review):
+    os, model, post = review
+    response = post(review_history="false", history_review="true")
+    assert response.status_code == 400 and "review_history" in response.text
+    assert not model.offered and not os.db.get_sessions(user_id="alice")
+
+
 def test_direct_id_reads_hide_inaccessible_rows_and_strip_diagnostics(review):
     _, model, post = review
     model.tool = "read_run"
@@ -871,3 +878,105 @@ async def test_continuation_clears_public_origin(tmp_path, kind):
     assert result.status == RunStatus.completed
     assert "origin" not in result.to_dict()
     assert "origin" not in db.get_run(paused.run_id, deserialize=False)["run_data"]
+
+
+@pytest.mark.parametrize("filter_by", ["keyword", "date", "session", "status", "component", "aggregate", "none"])
+def test_chat_reports_sampled_coverage(chat, filter_by):
+    from agno.os.manager.history import _iso
+
+    os, model, client = chat
+    now = int(time.time())
+    os.db.upsert_run(
+        {"run_id": "older", "agent_id": "docs", "created_at": now - 3600, "status": "ERROR"},
+        session_id="docs",
+        user_id="reader",
+        run_index=1,
+    )
+    if filter_by == "component":
+        client.headers.update(_auth(["agent_os:admin"]))
+        model.component = ("agent", None)
+    if filter_by == "aggregate":
+        model.tool = "analyze_runs"
+    model.arguments = {
+        "keyword": {"query": "docs-private"},
+        "date": {"start_time": _iso(now - 60)},
+        "session": {"session_id": "docs"},
+        "status": {"status": "COMPLETED"},
+        "component": {"component_id": "docs"},
+        "aggregate": {},
+        "none": {"component_type": "agent", "component_id": "docs"},
+    }[filter_by]
+    url, _ = _start(client)
+    coverage = client.get(url).json()["coverage"]
+    assert coverage["partial"] is (filter_by != "none")
+
+
+def test_private_reviewer_gets_a_retryable_filter_error(chat):
+    _, model, client = chat
+    model.arguments = {"component_id": "Docs Agent"}
+    url, _ = _start(client)
+    error = json.loads(model.seen[-1][-1])["error"]
+    assert "exact component ID" in error
+    assert client.get(url).json()["coverage"]["partial"]
+    assert client.get(url).json()["findings"] == []
+    model.arguments = {"component_id": "hr"}
+    _start(client)
+    assert json.loads(model.seen[-1][-1])["error"] == error
+
+
+def test_chat_read_run_keeps_neighbors_inside_review_window(chat):
+    from agno.os.manager.history import _iso
+
+    os, model, client = chat
+    now = int(time.time())
+    os.db.upsert_session(
+        AgentSession(session_id="thread", agent_id="docs", user_id="reader", created_at=now, updated_at=now)
+    )
+    for index, days in enumerate([10, 2, 0]):
+        os.db.upsert_run(
+            {"run_id": f"turn-{days}", "agent_id": "docs", "created_at": now - days * 86400, "status": "COMPLETED"},
+            session_id="thread",
+            user_id="reader",
+            run_index=index,
+        )
+    model.tool = "read_run"
+    model.arguments = {"run_id": "turn-0", "before": 3, "start_time": _iso(now - 3600)}
+    url, _ = _start(client)
+    rows = json.loads(model.seen[-1][-1])["runs"]
+    assert [row["run_id"] for row in rows] == ["turn-2", "turn-0"]
+    assert client.get(url).json()["coverage"]["partial"]
+
+
+def test_long_generated_finding_preserves_batch_and_edit_limits(chat):
+    _, model, client = chat
+    model.candidates[0]["recommendation"] = "x" * 680
+    url, _ = _start(client)
+    findings = client.get(url).json()["findings"]
+    assert len(findings) == 2 and findings[1]["problem"] == "other-private"
+    assert findings[0]["recommendation"] == "x" * 511 + "…"
+    assert client.post(url, json={"include": [0], "edits": {"0": model.candidates[0]}}).status_code == 400
+    assert client.post(url, json={"include": [1]}).status_code == 200
+
+
+def test_review_catalog_includes_async_only_tools(chat):
+    from agno.registry import Registry
+    from agno.tools.toolkit import Toolkit
+
+    os, model, client = chat
+
+    def sync_search():
+        """Search the guide."""
+        raise AssertionError
+
+    async def async_lookup():
+        """Lookup a section."""
+        raise AssertionError
+
+    toolkit = Toolkit(tools=[sync_search], async_tools=[(async_lookup, "lookup_section")])
+    os.registry = Registry(tools=[toolkit])
+    os.agents[0].tools = [toolkit]
+    client.headers.update(_auth([*_SCOPES, "registry:read"]))
+    _start(client)
+    assert "sync_search" in str(model.seen)
+    assert "lookup_section" in str(model.seen)
+    assert "lookup_section" not in model.offered[0] and "lookup_section" not in str(model.chat)

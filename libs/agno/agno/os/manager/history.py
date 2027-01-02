@@ -200,6 +200,7 @@ class _Review:
         self.inspected_sessions: set = set()
         self.partial = False
         self.has_evidence = False
+        self.searched_all = False
         self.used_registry = False
 
     async def _authorized(self, *, first_only: bool = False) -> Dict[_Grant, Any]:
@@ -275,7 +276,7 @@ class _Review:
         for tool in tools:
             if id(tool) not in registered:
                 continue
-            for fn in tool.functions.values() if isinstance(tool, Toolkit) else [tool]:
+            for fn in tool.get_async_functions().values() if isinstance(tool, Toolkit) else [tool]:
                 if isinstance(fn, Function):
                     name, description = fn.name, fn.description or inspect.getdoc(fn.entrypoint)
                 elif inspect.isfunction(fn):
@@ -315,6 +316,9 @@ class _Review:
                 pos = (timestamp, rid)
                 if self.window and not (self.window[0] <= start < end <= self.window[1]):
                     raise ValueError
+            elif self.window and kwargs.get("run_id"):
+                # Nearby turns can precede the search interval but must stay inside the chat review.
+                start, end = self.window
             else:
                 end = int(parse_datetime_utc(end_time).timestamp()) if end_time else self.end
                 start = int(parse_datetime_utc(start_time).timestamp()) if start_time else end - 7 * 86400
@@ -338,9 +342,16 @@ class _Review:
             return _dump({"error": "Use valid filters, an unchanged cursor and a UTC window of at most 90 days."})
 
         stores: Dict[Any, Dict[str, List[str]]] = {}
+        all_components = True
         for (kind, cid), db in grants.items():
             if (not component_type or component_type == kind) and (not component_id or component_id == cid):
                 stores.setdefault(db, defaultdict(list))[kind].append(cid)
+            else:
+                all_components = False
+        if not stores:
+            return _dump(
+                {"error": "History unavailable for this component. Retry with the exact component ID and type."}
+            )
 
         parts = []
         incomplete = False
@@ -360,10 +371,8 @@ class _Review:
             parts.append(answer)
         if incomplete:
             self.partial = True
-        if not any(parts) and stores:
+        if not any(parts):
             return _dump({"error": "Run storage unavailable."})
-        if query.run_id and not stores:
-            return _dump({"error": "Run unavailable."})
         page = _page(
             [p or {"runs": [], "groups": [], "total_runs": 0, "total_sessions": 0} for p in parts], query, incomplete
         )
@@ -371,6 +380,13 @@ class _Review:
         if self.window:
             rendered = json.loads(page)
             self.has_evidence |= bool(rendered.get("total_runs") or rendered.get("runs"))
+            # A complete page of matches can still be a sample of the requested history.
+            self.searched_all |= (
+                "runs" in rendered
+                and all_components
+                and (start, end) == self.window
+                and not (query.run_id or query.query or query.session_id or query.status or query.cursor)
+            )
             self.partial |= bool(
                 rendered.get("partial") or rendered.get("truncated") or rendered.get("cursor") or rendered.get("error")
             )
@@ -441,7 +457,8 @@ class _Review:
             end_time: Optional[str] = None,
         ) -> str:
             """Read a turn and up to five neighbors either side, oldest first. Pass the component_type and
-            component_id from search to query just that component. Diagnostics report only names and outcomes."""
+            component_id from search to query just that component. In chat, neighbors use the full review
+            window regardless of search dates. Diagnostics report only names and outcomes."""
             return await self._query(
                 run_id=run_id,
                 component_type=component_type,

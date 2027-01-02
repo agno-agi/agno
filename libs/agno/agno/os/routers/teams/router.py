@@ -640,7 +640,8 @@ def get_team_router(
             description="JSON object with factory-specific parameters for dynamic team construction",
         ),
     ):
-        if "history_review" in await request.form():
+        # A misspelled private request must never become a persisted chat.
+        if os.manager is not None and team_id == os.manager.id and "history_review" in await request.form():
             raise HTTPException(status_code=400, detail="Use review_history for a private review.")
         if review_history:
             from agno.os.manager.history import _review_history

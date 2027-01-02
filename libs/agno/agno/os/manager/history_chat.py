@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from agno.os.manager.history import _INSTRUCTIONS, _Component, _dump, _Grant, _investigate, _iso, _Review
 from agno.run import RunContext
@@ -26,6 +26,7 @@ Return a JSON object with a findings list of up to five items. Use an empty list
 Each item has problem, basis ("observed" or "inferred"), frequency (include sample limits),
 synthetic_example (an invented test question) and recommendation. Keep each field under 500 characters.
 You may name relevant tools. Omit quotes, reader details, run and session IDs, links and secrets."""
+_MAX_FIELD_LENGTH = 512
 _TTL = 600
 _NO_STORE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 _UNAVAILABLE = "Private review unavailable or expired. No findings released."
@@ -33,7 +34,7 @@ _UNAVAILABLE = "Private review unavailable or expired. No findings released."
 
 class _Finding(BaseModel):
     # Bounds are for the private preview. Validation is NOT authorization to release text.
-    model_config = ConfigDict(extra="forbid", str_max_length=512, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_max_length=_MAX_FIELD_LENGTH, str_strip_whitespace=True)
     problem: str = Field(min_length=1)
     basis: Literal["observed", "inferred"]
     frequency: str = Field(default_factory=str)
@@ -41,8 +42,18 @@ class _Finding(BaseModel):
     recommendation: str = Field(default_factory=str)
 
 
+class _DraftFinding(_Finding):
+    # Clip generated text only. Maintainer edits must pass validation unchanged.
+    @field_validator("problem", "frequency", "synthetic_example", "recommendation", mode="before")
+    @classmethod
+    def clip_text(cls, value: Any) -> Any:
+        if isinstance(value, str) and len(value) > _MAX_FIELD_LENGTH:
+            return value[: _MAX_FIELD_LENGTH - 1] + "…"
+        return value
+
+
 class _Findings(BaseModel):
-    findings: List[_Finding]
+    findings: List[_DraftFinding]
 
     @model_validator(mode="before")
     @classmethod
@@ -66,7 +77,7 @@ class _Batch:
     grants: Dict[_Grant, Any]
     expires: float
     coverage: Dict[str, Any]
-    findings: List[_Finding]
+    findings: List[_DraftFinding]
     used_registry: bool
     approved: Optional[List[_Finding]] = None
 
@@ -287,6 +298,7 @@ class _HistoryChat:
             )
             if not isinstance(content, _Findings):
                 return "The private reviewer returned invalid findings. Retry the review in a new turn."
+            review.partial |= not review.searched_all
             findings = content.findings[:5] if review.has_evidence else []
             await review._authorized()
             key = secrets.token_urlsafe(24)
