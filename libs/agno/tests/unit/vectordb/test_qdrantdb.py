@@ -629,3 +629,38 @@ async def test_concurrent_async_searches_no_blocking(tracking_embedder):
     # All should use async embedder
     assert tracking_embedder.async_call_count == 5, "async_get_embedding should be called 5 times"
     assert tracking_embedder.sync_call_count == 0, "sync get_embedding should NOT be called"
+
+
+def test_filter_by_float_metadata():
+    """Filtering and deleting by float metadata values should not fail with MatchValue ValidationError."""
+    from agno.knowledge.document import Document
+
+    class _DummyEmbedder:
+        dimensions: int = 4
+
+        def get_embedding(self, text: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+        def get_embedding_and_usage(self, text: str) -> tuple[list[float], dict]:
+            return [1.0, 0.0, 0.0, 0.0], {}
+
+    db = Qdrant(collection="float_filter_test", location=":memory:", embedder=_DummyEmbedder())
+    db.create()
+    db.insert(
+        documents=[
+            Document(id="1", name="d1", content="probe", meta_data={"score": 0.5, "nested": {"weight": 1.25}}),
+            Document(id="2", name="d2", content="other", meta_data={"score": 0.9, "nested": {"weight": 2.5}}),
+        ],
+        content_hash="h1",
+    )
+
+    hits = db.search(query="probe", limit=5, filters={"score": 0.5})
+    assert len(hits) == 1
+    assert hits[0].name == "d1"
+
+    nested_hits = db.search(query="probe", limit=5, filters={"nested": {"weight": 1.25}})
+    assert len(nested_hits) == 1
+    assert nested_hits[0].name == "d1"
+
+    assert db.delete_by_metadata({"score": 0.5}) is True
+    assert db.search(query="probe", limit=5, filters={"score": 0.5}) == []
