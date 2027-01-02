@@ -17,6 +17,7 @@ from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schem
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
     METRICS_STALE_KEYS_LIMIT,
+    _is_table_creation_conflict,
     _session_data_with_name,
     abulk_upsert_aggregate_metrics_rows,
     abulk_upsert_component_metrics,
@@ -583,10 +584,8 @@ class AsyncPostgresDb(AsyncBaseDb):
             # Concurrent CREATE TABLE may lose the catalog's uniqueness race.
             # The caller still receives the exception and decides whether it can
             # resolve the winner; an existing winner is not a database outage.
-            cause = getattr(e, "orig", e)
-            sqlstate = getattr(cause, "sqlstate", getattr(cause, "pgcode", None))
             try:
-                lost_create_table_race = sqlstate in ("42P07", "23505") and await self.table_exists(table_name)
+                lost_create_table_race = _is_table_creation_conflict(e) and await self.table_exists(table_name)
             except BaseException:
                 self._invalidate_table_cache(table_name)
                 raise
@@ -890,7 +889,7 @@ class AsyncPostgresDb(AsyncBaseDb):
 
     async def get_latest_schema_version(self, table_name: str) -> str:
         """Get the latest version of the database schema."""
-        table = await self._get_table(table_type="versions", create_table_if_not_found=True)
+        table = await self._get_table_on_first_use("versions", self.versions_table_name)
         if table is None:
             return "2.0.0"
 
@@ -909,7 +908,7 @@ class AsyncPostgresDb(AsyncBaseDb):
 
     async def upsert_schema_version(self, table_name: str, version: str) -> None:
         """Upsert the schema version into the database."""
-        table = await self._get_table(table_type="versions", create_table_if_not_found=True)
+        table = await self._get_table_on_first_use("versions", self.versions_table_name)
         if table is None:
             return
         current_datetime = datetime.now().isoformat()
@@ -2642,9 +2641,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             return await self._get_table(table_type=table_type, create_table_if_not_found=True)
         except Exception as exc:
             # Another replica may have completed the first-time DDL meanwhile.
-            cause = getattr(exc, "orig", exc)
-            sqlstate = getattr(cause, "sqlstate", getattr(cause, "pgcode", None))
-            if sqlstate not in ("42P07", "23505") or not await self.table_exists(table_name):
+            if not _is_table_creation_conflict(exc) or not await self.table_exists(table_name):
                 raise
             self._invalidate_table_cache(table_name)
             return await self._get_table(table_type=table_type)
@@ -6410,16 +6407,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         Stores without this optional hook retain lazy initialization. Propagate
         provisioning failures so the worker can report unavailable storage.
         """
-        try:
-            table = await self._get_table(table_type="jobs", create_table_if_not_found=True)
-        except Exception as exc:
-            # Another replica may have completed the first-time DDL meanwhile.
-            cause = getattr(exc, "orig", exc)
-            sqlstate = getattr(cause, "sqlstate", getattr(cause, "pgcode", None))
-            if sqlstate not in ("42P07", "23505") or not await self.table_exists(self.job_table_name):
-                raise
-            self._invalidate_table_cache(self.job_table_name)
-            table = await self._get_table(table_type="jobs")
+        table = await self._get_table_on_first_use("jobs", self.job_table_name)
         if table is None:
             raise RuntimeError("Job queue table is unavailable after provisioning")
 

@@ -107,7 +107,9 @@ The Docker example assumes the site listens on port 3000 and serves links relati
 
 Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. `refresh()` is the inherited `Knowledge.sync_pages()` with this collection's `url`, `public_url`, `transform` and `index_version` filled in, so use it instead of calling `sync_pages()` directly.
 
-In [03_agent_os.py](03_agent_os.py), `AgentOS(knowledge=[docs], ...)` prepares storage at startup without fetching or indexing the site. Sharing `docs` with the agent runs setup only once. A source or schema mismatch stops startup. Set `auto_provision_dbs=False` to skip both database provisioning and Knowledge setup at startup.
+In [03_agent_os.py](03_agent_os.py), `AgentOS(knowledge=[docs], ...)` prepares storage at startup without fetching or indexing the site. AgentOS also discovers `docs` on an agent. Sharing the collection runs setup only once. Set `auto_provision_dbs=False` to skip both database provisioning and Knowledge setup at startup.
+
+If an older knowledge catalog needs a migration, AgentOS logs a warning and starts. Run `POST /databases/all/migrate` for registered databases. The next read retries setup. Other setup errors, including a source mismatch or an invalid current schema, stop startup.
 
 Standalone `DocsKnowledge` prepares storage on the first read or refresh. Call `setup()` or `await asetup()` to validate it earlier. Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry.
 

@@ -69,8 +69,11 @@ app = AgentOS(db=db, knowledge=[docs], queue=QueueConfig(durable=True, db=db)).g
 AgentOS calls `await docs.asetup()` during startup. It creates or validates the
 storage tables and indexes, even if the collection has no pages yet. Each
 replica runs setup once per collection instance, including when several agents
-share it. PostgreSQL locks coordinate first setup across replicas. A setup
-error stops startup and identifies the collection in the logs.
+share it. PostgreSQL locks coordinate first setup across replicas.
+
+If an older knowledge catalog needs a migration, AgentOS logs a warning and
+starts so you can run `POST /databases/all/migrate` for registered databases.
+The next Docs or Website read retries setup. Other setup errors stop startup.
 
 This also applies to `WebsiteKnowledge` and `Knowledge(page_store=...)`.
 Ordinary and remote collections skip this step. If a custom lifespan already

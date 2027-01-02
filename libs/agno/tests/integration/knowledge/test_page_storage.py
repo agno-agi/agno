@@ -3460,6 +3460,60 @@ def test_agentos_replicas_prepare_empty_storage_without_indexing(docs_site, monk
     fetch.assert_not_called()
 
 
+@pytest.mark.parametrize("target", ["knowledge_table_name", "versions_table_name"])
+def test_agentos_page_setup_loses_create_to_service_without_pages(docs_site, target):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+
+    from agno.db.migrations.manager import MigrationManager
+    from agno.db.postgres._bounded import bounded_engine
+    from agno.os import AgentOS
+
+    docs, _ = docs_site
+    db = docs.db
+    peer = PostgresDb(db_engine=db.db_engine, db_schema=db.db_schema)
+    docs._page_engine = bounded_engine(db.db_engine, capacity=8)
+    created_by_peer = False
+
+    @event.listens_for(docs._page_engine, "before_cursor_execute")
+    def provision_peer(conn, cursor, statement, parameters, context, executemany):
+        nonlocal created_by_peer
+        # The page service has checked that the table is absent. Let a worker win the CREATE.
+        if statement.strip().startswith(f"CREATE TABLE {db.db_schema}.{getattr(db, target)} "):
+            peer._create_all_tables()
+            created_by_peer = True
+
+    with TestClient(AgentOS(knowledge=[docs], telemetry=False).get_app()):
+        assert created_by_peer and docs._page_ready
+        assert (
+            db.get_latest_schema_version(db.knowledge_table_name) == MigrationManager(db).latest_schema_version.public
+        )
+
+
+def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site):
+    from fastapi.testclient import TestClient
+
+    from agno.agent import Agent
+    from agno.exceptions import MigrationRequiredError
+    from agno.os import AgentOS
+
+    docs, _ = docs_site
+    db = docs.db
+    db._create_all_tables()
+    with db.db_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {db.db_schema}.{db.knowledge_table_name} DROP COLUMN user_id"))
+    db.upsert_schema_version(db.knowledge_table_name, "2.5.6")
+
+    app = AgentOS(db=db, agents=[Agent(knowledge=docs)], telemetry=False).get_app()
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        with pytest.raises(MigrationRequiredError):
+            docs.list_pages()
+        assert client.post("/databases/all/migrate").status_code == 200
+        assert not docs.list_pages().pages
+        assert not docs.vector_db.embedder.calls
+
+
 def test_agentos_reuses_custom_setup_but_revalidates_on_restart(docs_site, monkeypatch):
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
@@ -3495,7 +3549,8 @@ def test_agentos_reuses_custom_setup_but_revalidates_on_restart(docs_site, monke
 
 
 @pytest.mark.parametrize("drop_table", [False, True])
-def test_agentos_rechecks_cached_catalog_on_restart(docs_site, drop_table):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_agentos_rechecks_prepared_catalog_at_startup(docs_site, drop_table, standalone):
     from fastapi.testclient import TestClient
 
     from agno.exceptions import SchemaMismatchError
@@ -3503,8 +3558,11 @@ def test_agentos_rechecks_cached_catalog_on_restart(docs_site, drop_table):
 
     docs, _ = docs_site
     app = AgentOS(knowledge=[docs], telemetry=False).get_app()
-    with TestClient(app) as client:
-        assert client.get("/knowledge/content").status_code == 200
+    if standalone:
+        docs.setup()
+    else:
+        with TestClient(app) as client:
+            assert client.get("/knowledge/content").status_code == 200
 
     table = docs._page_catalog.fullname
     with docs.db.db_engine.begin() as conn:
