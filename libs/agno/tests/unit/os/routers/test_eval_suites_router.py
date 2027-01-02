@@ -23,6 +23,7 @@ from agno.db.schemas.evals import EvalRunRecord, EvalType
 from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
 from agno.db.sqlite import SqliteDb
 from agno.eval import Case, EvalSuite, SuiteResult
+from agno.eval.comparison import compare_saved
 from agno.exceptions import RunCancelledException
 from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
@@ -1977,6 +1978,53 @@ def test_posted_comparison_checks_effective_sessions(studio_db):
     assert client.get(f"/eval-runs/{reused}/comparison", params=params).status_code == 400
     assert client.get(f"/eval-runs/{split}/comparison", params=params).status_code == 400
     assert client.get(f"/eval-runs/{baseline}/comparison", params={"baseline_run_id": split}).status_code == 400
+
+    def report(run_id):
+        return studio_db.get_eval_run(run_id).eval_data
+
+    assert compare_saved(report(fresh), report(baseline)).summary.comparable == 2
+    with pytest.raises(ValueError, match="fresh session"):
+        compare_saved(report(reused), report(baseline))
+    with pytest.raises(ValueError, match="group the same turns"):
+        compare_saved(report(split), report(baseline))
+
+
+def test_offline_posted_comparison_refuses_changed_checks(studio_db):
+    client = TestClient(AgentOS(db=studio_db, telemetry=False).get_app())
+    body = _posted_suite(version=2)
+    body["cases"][0]["expected_tool_calls"] = ["other"]
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        before = client.post("/eval-suites", json=_posted_suite(version=1)).raise_for_status().json()
+        after = client.post("/eval-suites", json=body).raise_for_status().json()
+    result = client.get(f"/eval-runs/{after['id']}/comparison", params={"baseline_run_id": before["id"]})
+    assert result.status_code == 400
+    with pytest.raises(ValueError, match="matching posted cases"):
+        compare_saved(after["eval_data"], before["eval_data"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_versioned_target_in_memory_sqlite(queued):
+    import httpx
+
+    from agno.db.base import ComponentType
+
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    db.upsert_component(component_id="assistant", component_type=ComponentType.AGENT)
+    db.upsert_config(component_id="assistant", config={"instructions": "First"}, stage="published")
+    server = AgentOS(db=db, telemetry=False)
+    app = server.get_app()
+    if queued:
+        store = InMemoryQueueStore()
+        app.state.queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        with patch.object(Agent, "arun", autospec=True, side_effect=_tool_run) as run:
+            result = await client.post("/eval-suites", params={"background": queued}, json=_posted_suite(version=1))
+            assert result.status_code == (202 if queued else 200), result.text
+            if queued:
+                job = await store.get_job(result.json()["id"])
+                assert await arun_queued_eval_suite(server.dbs, None, None, None, job, _holds_lease, agent_os=server)
+            assert run.call_args.args[0]._version == 1
 
 
 def test_legacy_code_retry_with_no_version(queued):

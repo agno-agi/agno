@@ -19,6 +19,7 @@ from agno.eval.metrics import Metric
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, _arun_selected
+from agno.eval.utils import _is_thread_affine_db
 from agno.exceptions import ComponentRehydrationError, EvalError, InputCheckError, RunCancelledException
 from agno.models.base import Model
 from agno.models.utils import get_model
@@ -285,25 +286,18 @@ def build_registered_suite(
     return replace(eval_suite, cases=tuple(replace(case, team=fresh_team) for case in eval_suite.cases))
 
 
-def _same_suite_inputs(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
-    """Only ad hoc runs require identical definitions. Saved runs compare each check in the manifest."""
-    if "suite_revision" in left or "suite_revision" in right:
-        return "suite_revision" in left and "suite_revision" in right
-    if "cases" not in left or "cases" not in right:
-        return "cases" not in left and "cases" not in right
-
-    def definition(inputs: Dict[str, Any]) -> Dict[str, Any]:
-        # Each target needs fresh history. Only the grouping of turns must match.
-        sessions: Dict[str, int] = {}
-        cases = []
-        for case in inputs["cases"]:
-            row = {k: v for k, v in case.items() if k not in ("agent_id", "team_id")}
-            if row.get("session_id"):
-                row["session_id"] = sessions.setdefault(row["session_id"], len(sessions))
-            cases.append(row)
-        return {**{k: v for k, v in inputs.items() if k != "version"}, "cases": cases}
-
-    return definition(left) == definition(right)
+def _posted_fingerprint(inputs: Dict[str, Any]) -> str:
+    """Identify identical posted checks across targets without putting inputs in the report."""
+    sessions: Dict[str, int] = {}
+    cases = []
+    for case in inputs["cases"]:
+        row = {k: v for k, v in case.items() if k not in ("agent_id", "team_id")}
+        # A fresh session per run is expected. Preserve which turns share history.
+        if row.get("session_id"):
+            row["session_id"] = sessions.setdefault(row["session_id"], len(sessions))
+        cases.append(row)
+    definition = {**{k: v for k, v in inputs.items() if k != "version"}, "cases": cases}
+    return hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
 
 
 def _target_fingerprint(db: BaseDb, row: Dict[str, Any]) -> str:
@@ -333,6 +327,18 @@ def _resolved_member_versions(team: Team) -> List[Tuple[str, int]]:
         if isinstance(member, Team):
             versions.extend(_resolved_member_versions(member))
     return versions
+
+
+async def _aresolve_studio_target(
+    agent_os: Optional["AgentOS"],
+    agent_id: Optional[str],
+    team_id: Optional[str],
+    version: Optional[int],
+    **preview: Any,
+) -> Tuple[Union[Agent, Team], str]:
+    if agent_os and isinstance(agent_os.db, BaseDb) and _is_thread_affine_db(agent_os.db):
+        return _resolve_studio_target(agent_os, agent_id, team_id, version, **preview)
+    return await asyncio.to_thread(_resolve_studio_target, agent_os, agent_id, team_id, version, **preview)
 
 
 def _resolve_studio_target(
@@ -864,8 +870,7 @@ async def arun_queued_eval_suite(
             agent_id = eval_suite_input.cases[0].agent_id or None
             team_id = eval_suite_input.cases[0].team_id or None
             if eval_suite_input.version is not None:
-                stored_target, fingerprint = await asyncio.to_thread(
-                    _resolve_studio_target,
+                stored_target, fingerprint = await _aresolve_studio_target(
                     agent_os,
                     agent_id,
                     team_id,

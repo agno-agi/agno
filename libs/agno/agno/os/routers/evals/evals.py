@@ -47,8 +47,8 @@ from agno.os.routers.evals.schemas import (
     UpdateEvalRunRequest,
 )
 from agno.os.routers.evals.utils import (
-    _resolve_studio_target,
-    _same_suite_inputs,
+    _aresolve_studio_target,
+    _posted_fingerprint,
     aborted_eval_suite_data,
     adelete_eval_suite_run,
     apply_case_overrides,
@@ -154,44 +154,32 @@ async def _baseline(
         raise HTTPException(status_code=404, detail="Baseline run not found")
     if not valid_baseline(row, inputs.get("suite_id")):
         raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
-    if not _same_suite_inputs(inputs, row["eval_input"]):
+    if ("suite_revision" in inputs) != ("suite_revision" in row["eval_input"]):
         raise HTTPException(status_code=400, detail="Select the same suite or matching posted cases for both targets")
     return row
 
 
 def _comparison_data(row: Dict[str, Any]) -> Dict[str, Any]:
-    """Older posted code runs have no manifest, or only a sampled flag."""
+    """Recover the comparison metadata for older posted runs from the stored inputs."""
     data = row["eval_data"]
     inputs = row["eval_input"]
-    if "cases" not in inputs or "version" in inputs or "suite_revision" in inputs:
+    if "cases" not in inputs or "suite_revision" in inputs:
         return data
-    manifest = {
-        **(data.get("manifest") or {}),
-        "suite_id": inputs["name"],
-        "target": {"agent_id": row.get("agent_id"), "team_id": row.get("team_id"), "version": None, "stage": None},
-    }
+    manifest = dict(data.get("manifest") or {})
+    if "posted_fingerprint" in manifest:
+        return data
+    manifest["posted_fingerprint"] = _posted_fingerprint(inputs)
+    manifest["suite_id"] = inputs["name"]
+    manifest.setdefault(
+        "target",
+        {
+            "agent_id": row.get("agent_id"),
+            "team_id": row.get("team_id"),
+            "version": inputs.get("version"),
+            "stage": None,
+        },
+    )
     return {**data, "manifest": manifest}
-
-
-def _check_comparison_sessions(baseline: Dict[str, Any], candidate: Dict[str, Any]) -> None:
-    """Check the sessions actually used after middleware overrides, including partial runs."""
-
-    def sessions(run: Dict[str, Any]) -> Dict[str, str]:
-        return {case["name"]: case["session_id"] for case in run["cases"] if case.get("session_id")}
-
-    before, after = sessions(baseline), sessions(candidate)
-    if set(before.values()).intersection(after.values()):
-        raise HTTPException(status_code=400, detail="Use fresh session IDs for each comparison run")
-
-    # A live candidate may have completed only a subset of the baseline's turns.
-    common = [name for name in before if name in after]
-
-    def groups(ids: Dict[str, str]) -> Dict[str, str]:
-        first: Dict[str, str] = {}
-        return {name: first.setdefault(ids[name], name) for name in common}
-
-    if groups(before) != groups(after):
-        raise HTTPException(status_code=400, detail="Both runs must group the same turns into conversations")
 
 
 def _suite_submission(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -484,9 +472,6 @@ def attach_routes(
             raise HTTPException(status_code=400, detail="Select two distinct suite runs")
         baseline = await _baseline(request, db, baseline_id, inputs)
         try:
-            # Saved runs allocate fresh sessions and compare changes to conversation history per case.
-            if "cases" in inputs and "suite_revision" not in inputs:
-                _check_comparison_sessions(baseline["eval_data"], candidate["eval_data"])
             return compare_runs(
                 candidate_run_id,
                 _comparison_data(candidate),
@@ -1058,6 +1043,8 @@ def attach_routes(
         selected = apply_case_overrides(selected, overrides, eval_input.get("version"))
         manifest = suite_manifest(eval_suite, selected)
         if "cases" in eval_input:
+            if "suite_revision" not in eval_input:
+                manifest["posted_fingerprint"] = _posted_fingerprint(eval_input)
             manifest["suite_id"] = eval_input.get("suite_id") or eval_input["name"]
             manifest["target"] = {
                 "agent_id": agent_id,
@@ -1518,8 +1505,8 @@ def attach_routes(
                 "privileged": privileged,
                 "user_isolation": getattr(request.app.state, "user_isolation_enabled", False),
             }
-            stored_target, fingerprint = await asyncio.to_thread(
-                _resolve_studio_target, agent_os, agent_id, team_id, eval_suite_input.version, **preview
+            stored_target, fingerprint = await _aresolve_studio_target(
+                agent_os, agent_id, team_id, eval_suite_input.version, **preview
             )
             pin = {"preview": preview, "fingerprint": fingerprint, "requested_version": eval_suite_input.version}
             eval_suite_input = eval_suite_input.model_copy(update={"version": stored_target._version})
