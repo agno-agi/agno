@@ -114,6 +114,7 @@ def test_tool_surface_and_parity(server):
         assert "_agno_run_context" not in str(fn.parameters)
         if name == "run_eval_suite":
             assert {"tag", "case_name"} <= fn.parameters["properties"].keys()
+    assert "team_id" in tools.functions["get_evals"].parameters["properties"]
 
 
 def test_opt_in_only(tmp_path):
@@ -447,12 +448,330 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
             assert response.status_code == (202 if background else 200), response.text[:250]
             return replies.get(timeout=8)
 
-        assert "Access denied" in run(bound="chat")
+        assert "fresh sessions" in run(bound="chat")
         assert not seen
         result = json.loads(run())
         assert result.get("ok"), result
         assert seen[0].dependencies == {"org": "one"}
         assert seen[0].session_state == {"tenant": "A"}
+
+
+@pytest.mark.parametrize("user", [None, "other"])
+def test_eval_refuses_to_drop_verified_tenant_overrides(tmp_path, user):
+    from agno.os.authz.run_context import _job_overrides
+
+    db = SqliteDb(db_file=str(tmp_path / "tenant.db"))
+    server = AgentOS(db=db, goals=False, telemetry=False, authorization=False)
+    ctx = RunContext(run_id="r", session_id="chat", user_id="alice")
+    tools = EvalTools(server)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    values = {"dependencies": {"org": "one"}, "session_state": {"tenant": "A"}}
+    with _job_overrides({"_agno_request_overrides": {"user_id": user, "values": values}}):
+        with pytest.raises(PermissionError, match="identity"):
+            tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx)
+
+
+@pytest.mark.parametrize("base_app", [False, True])
+def test_standalone_tools_use_the_app_with_manual_isolation(tmp_path, monkeypatch, base_app):
+    import asyncio
+
+    from fastapi import FastAPI
+
+    from agno.os.middleware.jwt import JWTMiddleware
+
+    server = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "standalone.db")),
+        manager=False,
+        telemetry=False,
+        base_app=FastAPI() if base_app else None,
+    )
+    tools = EvalTools(server)
+    app = server.get_app()
+    app.add_middleware(
+        JWTMiddleware,
+        verification_keys=["local-fixture-key-of-at-least-32-bytes"],
+        algorithm="HS256",
+        authorization=False,
+        user_isolation=True,
+    )
+    # Building another app before startup must not select its middleware when we serve the first.
+    server.get_app()
+    alice = RunContext(run_id="a", session_id="a", user_id="alice")
+    bob = RunContext(run_id="b", session_id="b", user_id="bob")
+    with TestClient(app):
+        server.get_app()
+        monkeypatch.setattr(server, "get_app", lambda: pytest.fail("Rebuilt the served app"))
+        assert server.get_routes()
+        sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=alice))["suite_id"]
+        assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=alice))["ok"]
+        assert not json.loads(tools.get_evals(suite_id=sid, _agno_run_context=bob))["ok"]
+        assert json.loads(tools.get_evals(_agno_run_context=bob))["total"] == 0
+        assert json.loads(asyncio.run(tools.aget_evals(_agno_run_context=bob)))["total"] == 0
+
+
+def test_sync_and_rest_evaluations_share_the_serving_loop(tmp_path, monkeypatch):
+    import asyncio
+
+    loops = []
+
+    async def stream(self, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        yield self.invoke(**kwargs)
+
+    monkeypatch.setattr(LocalModel, "ainvoke_stream", stream)
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "mixed.db")),
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+    with TestClient(server.get_app()) as client:
+        sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+        first = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        response = client.post(f"/saved-eval-suites/{sid}/runs", json={"agent_id": "docs", "revision": 1})
+        assert response.status_code == 200, response.text
+        assert response.json()["eval_data"]["summary"]["passed"] == 1
+        second = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        assert first["summary"]["passed"] == second["summary"]["passed"] == 1
+        assert len(loops) >= 3 and len(set(loops)) == 1
+
+
+def test_sync_tools_share_the_rest_asyncpg_pool():
+    if not os.getenv("TEST_DB_URL"):
+        pytest.skip("Set TEST_DB_URL for async Postgres")
+    pytest.importorskip("asyncpg")
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.schema import DropSchema
+
+    from agno.db.postgres import AsyncPostgresDb
+
+    url = make_url(os.environ["TEST_DB_URL"]).set(drivername="postgresql+asyncpg")
+    # Reuse the connection opened by REST so a second event loop cannot go unnoticed.
+    engine = create_async_engine(url, pool_size=1, max_overflow=0)
+    db = AsyncPostgresDb(db_engine=engine, db_schema="evaltools_" + uuid4().hex)
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=db,
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        goals=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+
+    async def cleanup():
+        async with engine.begin() as conn:
+            await conn.execute(DropSchema(db.db_schema, cascade=True, if_exists=True))
+
+    with TestClient(server.get_app()) as client:
+        try:
+            response = client.post("/saved-eval-suites", json={"name": "Guide", "cases": CASES})
+            assert response.status_code == 201, response.text
+            sid = response.json()["id"]
+            detail = json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))
+            assert detail["ok"] and detail["suite"]["revision"] == 1, detail
+            saved = json.loads(tools.save_eval_suite("Updated", CASES, sid, 1, ctx))
+            assert saved["ok"] and saved["revision"] == 2, saved
+            run = json.loads(tools.run_eval_suite(sid, 2, "docs", _agno_run_context=ctx))
+            assert run["ok"] and run["summary"]["passed"] == 1, run
+            inspected = json.loads(tools.get_evals(run_id=run["run_id"], _agno_run_context=ctx))
+            assert inspected["revision"] == 2 and inspected["cases"][0]["tools_called"] == ["lookup"]
+            assert client.get(f"/saved-eval-suites/{sid}").json()["name"] == "Updated"
+        finally:
+            client.portal.call(cleanup)
+
+
+@pytest.mark.asyncio
+async def test_sync_eval_does_not_block_its_own_serving_loop(tmp_path):
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "local.db")), manager=False, telemetry=False)
+    app = server.get_app()
+    tools = EvalTools(server)
+    async with app.router.lifespan_context(app):
+        with pytest.raises(RuntimeError, match="await aget_evals"):
+            tools.get_evals()
+        with pytest.raises(RuntimeError, match="await asave_eval_suite"):
+            tools.save_eval_suite("Guide", CASES)
+        with pytest.raises(RuntimeError, match="await arun_eval_suite"):
+            tools.run_eval_suite("suite", 1, "docs")
+    assert server._serving_loop is None
+
+
+def test_standalone_sync_keeps_in_memory_sqlite_on_callers_thread(monkeypatch):
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    loops = []
+
+    async def stream(self, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        yield self.invoke(**kwargs)
+
+    monkeypatch.setattr(LocalModel, "ainvoke_stream", stream)
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=db,
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        goals=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    assert db.get_eval_suite(sid)["revision"] == 1
+    assert json.loads(asyncio.run(tools.aget_evals(suite_id=sid, _agno_run_context=ctx)))["ok"]
+    for _ in range(2):
+        result = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        assert result["summary"]["passed"] == 1
+        assert db.get_eval_run(result["run_id"]) is not None
+    assert len(set(loops)) == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_eval_from_last_fastapi_worker_can_still_access_db(tmp_path):
+    from anyio import to_thread
+
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "workers.db")), manager=False, goals=False, telemetry=False)
+    tools = EvalTools(server)
+    app = server.get_app()
+    async with app.router.lifespan_context(app):
+        limiter = to_thread.current_default_thread_limiter()
+        original = limiter.total_tokens
+        limiter.total_tokens = 1
+        worker = asyncio.create_task(to_thread.run_sync(tools.get_evals))
+        try:
+            done, _ = await asyncio.wait([worker], timeout=3)
+            assert worker in done, "The sync tool is waiting for its own worker slot"
+            assert json.loads(worker.result())["total"] == 0
+        finally:
+            limiter.total_tokens = original
+            await worker
+
+
+@pytest.mark.asyncio
+async def test_interrupted_lifespan_releases_serving_loop_immediately(tmp_path):
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "shutdown.db")), manager=False, goals=False, telemetry=False)
+    app = server.get_app()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        async with app.router.lifespan_context(app):
+            raise RuntimeError("interrupted")
+    assert server._serving_loop is None
+
+
+def test_stopping_nested_client_restores_active_app_and_loop(tmp_path):
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "nested.db")), manager=False, goals=False, telemetry=False)
+    app = server.get_app()
+    with TestClient(app) as outer:
+        with TestClient(server.get_app()) as inner:
+            assert server._serving_loop is inner.portal.call(asyncio.get_running_loop)
+        assert server._serving_loop is outer.portal.call(asyncio.get_running_loop)
+        assert server._schedule_app is app
+    assert server._serving_loop is None
+
+
+def test_unexpected_database_value_error_is_not_returned_to_chat(tmp_path, monkeypatch):
+    db = SqliteDb(db_file=str(tmp_path / "error.db"))
+    server = AgentOS(db=db, manager=False, goals=False, telemetry=False)
+    tools = EvalTools(server)
+
+    def fail(**kwargs):
+        raise ValueError("internal database diagnostic")
+
+    monkeypatch.setattr(db, "get_eval_suites", fail)
+    reply = json.loads(tools.get_evals())
+    assert not reply["ok"] and "AgentOS logs" in reply["error"]
+    assert "internal database diagnostic" not in reply["error"]
+    assert "Choose one" in json.loads(tools.get_evals(agent_id="a", team_id="t"))["error"]
+
+
+def test_standalone_sync_selection_and_cross_revision_comparison(tmp_path):
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "standalone.db")),
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+    cases = [{**CASES[0], "tags": ["smoke"]}, {**CASES[0], "name": "other"}]
+    sid = json.loads(tools.save_eval_suite("Guide", cases, _agno_run_context=ctx))["suite_id"]
+    baseline = json.loads(tools.run_eval_suite(sid, 1, "docs", tag="smoke", _agno_run_context=ctx))
+    assert [c["name"] for c in baseline["cases"]] == ["lookup"]
+    expanded = [*cases, {**CASES[0], "name": "added"}]
+    assert json.loads(tools.save_eval_suite("Guide", expanded, sid, 1, ctx))["revision"] == 2
+    result = json.loads(
+        tools.run_eval_suite(sid, 2, "docs", case_name="lookup", compare_with=baseline["run_id"], _agno_run_context=ctx)
+    )
+    assert [c["name"] for c in result["cases"]] == ["lookup"]
+    assert result["comparison"]["summary"]["counts"] == {"unchanged": 1}
+
+
+def test_sync_runs_reuse_target_http_client_loop(server, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    loops = []
+
+    async def respond(request):
+        loops.append(asyncio.get_running_loop())
+        return httpx.Response(200, text="ok")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+    async def stream(self, **kwargs):
+        await client.get("https://local.test/")
+        yield self.invoke(**kwargs)
+
+    monkeypatch.setattr(LocalModel, "ainvoke_stream", stream)
+    ctx = actor()
+    tools = EvalTools(server)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    try:
+        first = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        second = json.loads(
+            EvalTools(server).run_eval_suite(sid, 1, "docs", compare_with=first["run_id"], _agno_run_context=ctx)
+        )
+        assert first["summary"]["passed"] == second["summary"]["passed"] == 1
+        assert len(loops) >= 2 and len(set(loops)) == 1
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_team_run_filter(server, monkeypatch):
+    from agno.models.response import ToolExecution
+    from agno.run.base import RunStatus
+    from agno.run.team import TeamRunOutput
+    from agno.team import Team
+
+    async def run(self, *args, **kwargs):
+        yield TeamRunOutput(
+            content="Guide",
+            status=RunStatus.completed,
+            tools=[ToolExecution(tool_call_id="call", tool_name="lookup", tool_args={})],
+        )
+
+    monkeypatch.setattr(Team, "arun", run)
+    server.teams.append(Team(id="helpers", members=server.agents, model=server.agents[0].model))
+    server.resync(server._manager_app)
+    tools = EvalTools(server)
+    ctx = actor(grants=[*GRANTS, "teams:helpers:run"])
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    result = json.loads(tools.run_eval_suite(sid, 1, team_id="helpers", _agno_run_context=ctx))
+    assert result["ok"] and result["summary"]["passed"] == 1, result
+    runs = json.loads(tools.get_evals(team_id="helpers", _agno_run_context=ctx))
+    assert runs["total"] == 1 and runs["runs"][0]["run_id"] == result["run_id"]
+    filters = {"suite_id": sid, "run_id": result["run_id"], "_agno_run_context": ctx}
+    assert json.loads(tools.get_evals(team_id="helpers", **filters))["cases"]
+    mismatch = json.loads(tools.get_evals(team_id="other", **filters))
+    assert not mismatch["ok"] and "cases" not in mismatch
+    assert json.loads(tools.get_evals(team_id="other", _agno_run_context=ctx))["total"] == 0
+    assert json.loads(tools.get_evals(team_id="helpers", _agno_run_context=actor("bob")))["total"] == 0
+    assert not json.loads(tools.get_evals(team_id="helpers", agent_id="docs", _agno_run_context=ctx))["ok"]
 
 
 def test_chat_demo_reuses_event_loop_and_handles_run_errors(tmp_path, monkeypatch):
@@ -532,6 +851,7 @@ def test_delegated_edit_requires_maintainer_decision(tmp_path, approve):
     db = SqliteDb(db_file=str(tmp_path / "approval.db"))
     service = AgentOS(
         id="test",
+        agents=[Agent(id="docs", model=LocalModel(id="offline", provider="local"), tools=[lookup], telemetry=False)],
         db=db,
         user_isolation=True,
         goals=False,

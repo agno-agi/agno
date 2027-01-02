@@ -925,7 +925,8 @@ def test_reliability_kwargs_forwarded(monkeypatch):
     assert kwargs["allow_additional_tool_calls"] is False
 
 
-def test_team_output_routes_reliability_to_team_response_and_flattens_tools(monkeypatch):
+@pytest.mark.parametrize("nested", [False, True])
+def test_team_output_routes_reliability_to_team_response_and_flattens_tools(monkeypatch, nested):
     # A team's members' tool calls live in member_responses; ReliabilityEval merges them only
     # via team_response= (agent_response= sees just the leader's delegation). The runner routes
     # by the captured output type, and the evidence surfaces the member's real tool.
@@ -933,6 +934,8 @@ def test_team_output_routes_reliability_to_team_response_and_flattens_tools(monk
 
     _, reliability_instances = _install_fake_evals(monkeypatch)
     member = _output(content="42", tools=[ToolExecution(tool_name="multiply")])
+    if nested:
+        member = TeamRunOutput(tools=[ToolExecution(tool_name="delegate_task_to_member")], member_responses=[member])
     team_output = TeamRunOutput(
         content="42",
         status=RunStatus.completed,
@@ -947,7 +950,7 @@ def test_team_output_routes_reliability_to_team_response_and_flattens_tools(monk
     assert kwargs["team_response"] is team_output
     assert kwargs["agent_response"] is None
     # evidence surfaces the member's real tool, not only the leader's delegation
-    assert result.tools_called == ("delegate_task_to_member", "multiply")
+    assert result.tools_called == ("delegate_task_to_member",) * (2 if nested else 1) + ("multiply",)
     assert result.reliability_passed is True
 
 

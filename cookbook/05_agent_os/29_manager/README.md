@@ -145,6 +145,8 @@ delegates eval work to it. To give the same tools to another agent, use
   `compare_with` when running. Both runs must belong to the same suite.
   After an edit, the comparison reports changed checks separately and compares
   the cases that still match.
+- “Show recent evaluations for the support team.” Filter runs with
+  `get_evals(team_id="support")` or use `agent_id` for an individual agent.
 
 Give maintainers `evals:read`, `evals:write` and run permission for each target.
 Use synthetic cases and test-safe targets. Test sessions are fresh, but real
@@ -152,6 +154,21 @@ tools can still write to external services and model calls can incur charges.
 Each chat execution runs at most 20 cases by default. For a larger suite,
 pass `tag` or `case_name` to `run_eval_suite`. Earlier turns in a selected
 conversation run in order and count toward that limit.
+
+Use a sign-in that allows fresh sessions. AgentOS keeps the caller’s tenant
+settings for each case and refuses a run if the verified request and run
+identities disagree.
+
+When calling `EvalTools` from async code on the AgentOS event loop, use
+`await tools.aget_evals(...)`, `await tools.asave_eval_suite(...)` and
+`await tools.arun_eval_suite(...)`. Synchronous calls from other threads
+share that loop while AgentOS is running. If you already have a FastAPI
+app, use `AgentOS(base_app=app, ...)` so the AgentOS lifespan runs.
+
+For preflight checks, run evaluations inside the server lifespan if they
+use the same models or async database as REST. For separate runs before
+startup or after shutdown, create fresh model instances and async database
+pools. Cached connections can be tied to the event loop that opened them.
 
 Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
 models drive real manager chat requests and database operations. With private

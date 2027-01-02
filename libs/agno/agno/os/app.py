@@ -413,20 +413,12 @@ def _combine_app_lifespans(lifespans: list) -> Any:
     if len(lifespans) == 1:
         return lifespans[0]
 
-    from contextlib import asynccontextmanager
-
     @asynccontextmanager
     async def combined_lifespan(app):
-        async def _run_nested(index: int):
-            if index >= len(lifespans):
-                yield
-                return
-
-            async with lifespans[index](app):
-                async for _ in _run_nested(index + 1):
-                    yield
-
-        async for _ in _run_nested(0):
+        # Unwind every entered lifespan before returning, even on startup or shutdown failures.
+        async with contextlib.AsyncExitStack() as stack:
+            for lifespan in lifespans:
+                await stack.enter_async_context(lifespan(app))
             yield
 
     return combined_lifespan
@@ -1021,6 +1013,7 @@ class AgentOS:
         self._manager_app: Optional[Any] = None
         self._knowledge_workflow: Optional[Workflow] = None
         self._schedule_app: Optional[FastAPI] = None
+        self._serving_apps: Dict[object, Tuple[FastAPI, asyncio.AbstractEventLoop]] = {}
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
             if self.registry is None:
@@ -2435,6 +2428,24 @@ class AgentOS:
 
         setup_tracing_for_os(db=db)
 
+    @property
+    def _serving_loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        active = next(reversed(self._serving_apps.values()), None)
+        return active[1] if active else None
+
+    @asynccontextmanager
+    async def _serving_lifespan(self, app: FastAPI):
+        """Use the started app, restoring a still-running app when a nested client exits."""
+        token = object()
+        self._serving_apps[token] = (app, asyncio.get_running_loop())
+        self._schedule_app = app
+        try:
+            yield
+        finally:
+            del self._serving_apps[token]
+            if self._serving_apps:
+                self._schedule_app = next(reversed(self._serving_apps.values()))[0]
+
     def get_app(self) -> FastAPI:
         # Pick up caller changes before routers capture settings for authentication.
         overrides = {}
@@ -2455,6 +2466,7 @@ class AgentOS:
         # lifespan that connects them is assembled below
         collect_mcp_tools_from_registry(self.registry, self.mcp_tools)
 
+        lifespans: List[Any] = [self._serving_lifespan]
         if self.base_app:
             fastapi_app = self.base_app
 
@@ -2480,9 +2492,6 @@ class AgentOS:
                     ) from e
 
                 self._mcp_app = get_mcp_server(self)
-
-            # Collect all lifespans that need to be combined
-            lifespans = []
 
             # The user provided lifespan
             if self.lifespan:
@@ -2545,8 +2554,6 @@ class AgentOS:
                 fastapi_app.router.lifespan_context = _combine_app_lifespans(lifespans)
 
         else:
-            lifespans = []
-
             # User provided lifespan
             if self.lifespan:
                 lifespans.append(self._add_agent_os_to_lifespan_function(self.lifespan))
@@ -2953,7 +2960,9 @@ class AgentOS:
         if self.base_app is not None:
             self._base_app_prepared = True
 
-        if self._manager is not None:
+        # Direct Python calls need an app before startup. Building a second app
+        # must never displace the middleware of a running deployment.
+        if self._serving_loop is None:
             self._schedule_app = fastapi_app
         return fastapi_app
 
@@ -3413,8 +3422,7 @@ class AgentOS:
         Returns:
             List[Any]: List of routes included in the FastAPI app.
         """
-        app = self.get_app()
-
+        app = self._schedule_app or self.get_app()
         return flatten_routes(app.routes)
 
     def _add_router(self, fastapi_app: FastAPI, router: APIRouter) -> None:

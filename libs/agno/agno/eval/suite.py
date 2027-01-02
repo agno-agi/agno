@@ -665,12 +665,10 @@ def _append_error(result: CaseResult, message: str) -> None:
 
 
 def _tool_names(response: Union[RunOutput, TeamRunOutput]) -> Tuple[str, ...]:
-    """Tool names fired during the run, in order. A team's members keep their calls in
-    member_responses, so collect one level down - otherwise only the leader's
-    delegate_task_to_member shows, not the member's real tool."""
+    """Follow nested teams in the same order as the reliability scorer."""
     names = [tool.tool_name or "?" for tool in (response.tools or [])]
     for member in getattr(response, "member_responses", None) or []:
-        names.extend(tool.tool_name or "?" for tool in (member.tools or []))
+        names.extend(_tool_names(member))
     return tuple(names)
 
 

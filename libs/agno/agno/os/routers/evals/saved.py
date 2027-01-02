@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+from functools import partial
 from typing import Any, Awaitable, Callable, Dict, Optional, Union
 from uuid import uuid4
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from starlette.concurrency import run_in_threadpool
 
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.schemas.evals import EvalSuiteConflict
@@ -27,6 +29,7 @@ from agno.os.utils import get_db
 from agno.remote.base import RemoteDb
 
 _Db = Union[BaseDb, AsyncBaseDb]
+_db_limiter: RunVar[CapacityLimiter] = RunVar("saved_eval_db_limiter")
 
 
 def suite_run_input_snapshot(body: EvalSuiteInput) -> Dict[str, Any]:
@@ -114,7 +117,13 @@ async def _call(db: _Db, operation: Callable[..., Any], *args: Any, **kwargs: An
             return await operation(*args, **kwargs)
         if _is_thread_affine_db(db):
             return operation(*args, **kwargs)
-        return await run_in_threadpool(operation, *args, **kwargs)
+        # Sync FastAPI handlers can occupy every default worker slot while waiting
+        # for EvalTools on this loop. Give their DB calls an independent, bounded pool.
+        limiter = _db_limiter.get(None)
+        if limiter is None:
+            limiter = CapacityLimiter(to_thread.current_default_thread_limiter().total_tokens)
+            _db_limiter.set(limiter)
+        return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=limiter)
     except EvalSuiteConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except NotImplementedError as exc:
