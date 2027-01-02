@@ -155,7 +155,7 @@ def _paired_values(row: CaseEvidence, include_time: bool) -> dict[str, float]:
     values = {
         k: v
         for k, v in row.usage.items()
-        if k in ("reader_cost", "judge_cost", "total_cost", "tool_calls") and v is not None
+        if k in ("reader_cost", "followup_cost", "judge_cost", "total_cost", "tool_calls") and v is not None
     }
     if include_time and row.timing.get("complete"):
         for k in ("first_text_ms", "completion_ms", "retrieval_ms"):

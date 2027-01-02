@@ -34,8 +34,15 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+class _CostCoverage:
+    # Concrete metrics append coverage fields after positional arguments to preserve their order.
+    cost_source: Optional[str] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+
+
 @dataclass
-class BaseMetrics:
+class BaseMetrics(_CostCoverage):
     """Token consumption metrics shared across all metric types."""
 
     input_tokens: int = 0
@@ -47,7 +54,39 @@ class BaseMetrics:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
+    # Sum of known USD amounts. Check unpriced_calls before using it as a complete total.
     cost: Optional[float] = None
+
+    def _merge_cost(self, right: "BaseMetrics", *, base: Optional["BaseMetrics"] = None) -> None:
+        """Combine coverage before mutating tokens. An empty accumulator is neutral."""
+
+        def coverage(value: "BaseMetrics") -> Tuple[int, int]:
+            if value.priced_calls or value.unpriced_calls:
+                return value.priced_calls, value.unpriced_calls
+            # Older records have no request counts. Treat each non-empty record as one observation.
+            if value.cost is not None:
+                return 1, 0
+            return 0, int(
+                bool(
+                    value.total_tokens
+                    or value.input_tokens
+                    or value.output_tokens
+                    or value.audio_total_tokens
+                    or value.cache_read_tokens
+                    or value.cache_write_tokens
+                    or value.reasoning_tokens
+                )
+            )
+
+        left = base if base is not None else self
+        known_a, unknown_a = coverage(left)
+        known_b, unknown_b = coverage(right)
+        a, b = left.cost, right.cost
+        sources = {src for src in (left.cost_source, right.cost_source) if src}
+        self.cost_source = "mixed" if len(sources) > 1 else next(iter(sources), None)
+        self.priced_calls = known_a + known_b
+        self.unpriced_calls = unknown_a + unknown_b
+        self.cost = (a or 0.0) + (b or 0.0) if a is not None or b is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -59,16 +98,22 @@ class BaseMetrics:
 class ModelMetrics(BaseMetrics):
     """Metrics for a specific model, aggregated by (provider, id).
 
-    At run level: one entry per unique model in details[model_type].
-    At session level: same structure, tokens summed across runs.
+    Run details keep child calls separate until the database knows which children
+    have their own rows. Session details sum each model across runs.
     """
 
     id: str = ""
     provider: str = ""
     provider_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+
+    child_run_ids: Optional[List[str]] = None
 
     def accumulate(self, other: "ModelMetrics") -> None:
         """Add token counts and cost from another ModelMetrics into this one."""
+        self._merge_cost(other)
         self.input_tokens += other.input_tokens or 0
         self.output_tokens += other.output_tokens or 0
         self.total_tokens += other.total_tokens or 0
@@ -78,8 +123,7 @@ class ModelMetrics(BaseMetrics):
         self.cache_read_tokens += other.cache_read_tokens or 0
         self.cache_write_tokens += other.cache_write_tokens or 0
         self.reasoning_tokens += other.reasoning_tokens or 0
-        if other.cost is not None:
-            self.cost = (self.cost or 0) + other.cost
+
         # Merge provider_metrics (sum numeric values, keep latest for others)
         if other.provider_metrics is not None:
             if self.provider_metrics is None:
@@ -99,7 +143,9 @@ class ModelMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, dict) or len(v) > 0)
+            if v is not None
+            and (k == "cost" or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, dict) or len(v) > 0)
         }
 
     @classmethod
@@ -175,11 +221,16 @@ class ToolCallMetrics:
 class MessageMetrics(BaseMetrics):
     """Message-level metrics — token counts and timing. Used by Message.metrics."""
 
+    _from_local_cache = False
+
     timer: Optional[Timer] = None
     duration: Optional[float] = None
     time_to_first_token: Optional[float] = None
     # Transit field: set by providers, consumed by accumulate_model_metrics → ModelMetrics
     provider_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
@@ -187,7 +238,9 @@ class MessageMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, dict) or len(v) > 0)
+            if v is not None
+            and (k == "cost" or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, dict) or len(v) > 0)
         }
 
     @classmethod
@@ -207,15 +260,7 @@ class MessageMetrics(BaseMetrics):
             cache_write_tokens=self.cache_write_tokens + getattr(other, "cache_write_tokens", 0),
             reasoning_tokens=self.reasoning_tokens + getattr(other, "reasoning_tokens", 0),
         )
-        # Sum cost
-        self_cost = self.cost
-        other_cost = getattr(other, "cost", None)
-        if self_cost is not None and other_cost is not None:
-            result.cost = self_cost + other_cost
-        elif self_cost is not None:
-            result.cost = self_cost
-        elif other_cost is not None:
-            result.cost = other_cost
+        result._merge_cost(other, base=self)
         # Sum duration
         self_duration = self.duration
         other_duration = getattr(other, "duration", None)
@@ -250,6 +295,25 @@ class MessageMetrics(BaseMetrics):
                         merged_pm[k] = v
             result.provider_metrics = merged_pm
         return result
+
+    def _with_stream_delta(self, delta: "MessageMetrics") -> "MessageMetrics":
+        """Combine fragments of one request before selecting a context tier and counting it."""
+        combined = self + delta
+        if not (
+            self.priced_calls
+            or self.unpriced_calls
+            or self.total_tokens
+            or self.input_tokens
+            or self.output_tokens
+            or self.cost is not None
+        ) and (delta.priced_calls or delta.unpriced_calls):
+            return combined
+        # Provider cost fragments are additive. Discard any per-fragment estimates.
+        amounts = [u.cost for u in (self, delta) if u.cost_source != "estimated" and u.cost is not None]
+        combined.cost = sum(amounts) if amounts else None
+        combined.cost_source = None
+        combined.priced_calls = combined.unpriced_calls = 0
+        return combined
 
     def __radd__(self, other: Any) -> "MessageMetrics":
         if other == 0:
@@ -295,6 +359,24 @@ class RunMetrics(BaseMetrics):
 
     # Any additional metrics (e.g., eval_duration)
     additional_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+
+    # Member rows already included in a completed team run, including nested teams.
+    member_run_ids: Optional[List[str]] = None
+
+    def __post_init__(self) -> None:
+        # A function step can pass through a live run's metrics without its
+        # output. Aggregated and serialized metrics have no implicit owner.
+        self._run_id: Optional[str] = None
+
+    @classmethod
+    def _start(cls, run_id: Optional[str]) -> "RunMetrics":
+        metrics = cls()
+        metrics._run_id = run_id
+        metrics.start_timer()
+        return metrics
 
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
@@ -308,7 +390,9 @@ class RunMetrics(BaseMetrics):
                     {
                         k: v
                         for k, v in model_metric.items()
-                        if k in valid_model_metrics_fields and v is not None and (not isinstance(v, int) or v != 0)
+                        if k in valid_model_metrics_fields
+                        and v is not None
+                        and (k == "cost" or not isinstance(v, int) or v != 0)
                     }
                     for model_metric in model_metrics_list
                 ]
@@ -316,7 +400,9 @@ class RunMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, (dict, list)) or len(v) > 0)
+            if v is not None
+            and (k == "cost" or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, (dict, list)) or len(v) > 0)
         }
 
     @classmethod
@@ -347,6 +433,10 @@ class RunMetrics(BaseMetrics):
             cache_write_tokens=self.cache_write_tokens + getattr(other, "cache_write_tokens", 0),
             reasoning_tokens=self.reasoning_tokens + getattr(other, "reasoning_tokens", 0),
         )
+        if self.member_run_ids or getattr(other, "member_run_ids", None):
+            result.member_run_ids = list(
+                dict.fromkeys((self.member_run_ids or []) + (getattr(other, "member_run_ids", None) or []))
+            )
         # Preserve timer from self
         if self.timer is not None:
             result.timer = self.timer
@@ -355,7 +445,7 @@ class RunMetrics(BaseMetrics):
         self_details = self.details
         other_details = getattr(other, "details", None)
         if self_details or other_details:
-            lookup: Dict[str, Dict[Tuple[str, str], ModelMetrics]] = {}
+            lookup: Dict[str, Dict[Tuple[str, str, Tuple[str, ...]], ModelMetrics]] = {}
 
             for source_details in (self_details, other_details):
                 if source_details:
@@ -363,7 +453,7 @@ class RunMetrics(BaseMetrics):
                         if model_type not in lookup:
                             lookup[model_type] = {}
                         for mm in model_metrics_list:
-                            key = (mm.provider, mm.id)
+                            key = (mm.provider, mm.id, tuple(mm.child_run_ids or ()))
                             if key in lookup[model_type]:
                                 lookup[model_type][key].accumulate(mm)
                             else:
@@ -391,15 +481,7 @@ class RunMetrics(BaseMetrics):
         elif other_ttft is not None:
             result.time_to_first_token = other_ttft
 
-        # Sum cost
-        self_cost = self.cost
-        other_cost = getattr(other, "cost", None)
-        if self_cost is not None and other_cost is not None:
-            result.cost = self_cost + other_cost
-        elif self_cost is not None:
-            result.cost = self_cost
-        elif other_cost is not None:
-            result.cost = other_cost
+        result._merge_cost(other, base=self)
 
         # Merge additional_metrics (sum numeric values, keep latest for others)
         self_am = self.additional_metrics
@@ -476,6 +558,9 @@ class SessionMetrics(BaseMetrics):
 
     # Carried from runs
     additional_metrics: Optional[Dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         metrics_dict = asdict(self)
@@ -487,7 +572,9 @@ class SessionMetrics(BaseMetrics):
                     {
                         k: v
                         for k, v in model_metric.items()
-                        if k in valid_model_metrics_fields and v is not None and (not isinstance(v, int) or v != 0)
+                        if k in valid_model_metrics_fields
+                        and v is not None
+                        and (k == "cost" or not isinstance(v, int) or v != 0)
                     }
                     for model_metric in model_metrics_list
                 ]
@@ -495,7 +582,9 @@ class SessionMetrics(BaseMetrics):
         return {
             k: v
             for k, v in metrics_dict.items()
-            if v is not None and (not isinstance(v, int) or v != 0) and (not isinstance(v, (dict, list)) or len(v) > 0)
+            if v is not None
+            and (k == "cost" or not isinstance(v, int) or v != 0)
+            and (not isinstance(v, (dict, list)) or len(v) > 0)
         }
 
     @classmethod
@@ -523,6 +612,7 @@ class SessionMetrics(BaseMetrics):
     def accumulate_from_run(self, run_metrics: "RunMetrics") -> None:
         """Accumulate run-level RunMetrics into this SessionMetrics."""
         # Accumulate token metrics
+        self._merge_cost(run_metrics)
         self.input_tokens += run_metrics.input_tokens
         self.output_tokens += run_metrics.output_tokens
         self.total_tokens += run_metrics.total_tokens
@@ -532,10 +622,6 @@ class SessionMetrics(BaseMetrics):
         self.cache_read_tokens += run_metrics.cache_read_tokens
         self.cache_write_tokens += run_metrics.cache_write_tokens
         self.reasoning_tokens += run_metrics.reasoning_tokens
-
-        # Accumulate cost
-        if run_metrics.cost is not None:
-            self.cost = (self.cost or 0) + run_metrics.cost
 
         # Merge additional_metrics (sum numeric values, keep latest for others)
         if run_metrics.additional_metrics is not None:
@@ -571,7 +657,9 @@ class SessionMetrics(BaseMetrics):
                             break
                     if not found:
                         # Create a copy so we don't alias the run-level entry
-                        existing_list.append(ModelMetrics.from_dict(model_metrics.to_dict()))
+                        entry = ModelMetrics.from_dict(model_metrics.to_dict())
+                        entry.child_run_ids = None
+                        existing_list.append(entry)
 
     def __add__(self, other: "SessionMetrics") -> "SessionMetrics":
         """Sum two SessionMetrics objects."""
@@ -597,16 +685,6 @@ class SessionMetrics(BaseMetrics):
 
             merged_details = {mt: list(entries.values()) for mt, entries in lookup.items()}
 
-        # Sum cost
-        cost = None
-        other_cost = getattr(other, "cost", None)
-        if self.cost is not None and other_cost is not None:
-            cost = self.cost + other_cost
-        elif self.cost is not None:
-            cost = self.cost
-        elif other_cost is not None:
-            cost = other_cost
-
         # Merge additional_metrics (sum numeric values, keep latest for others)
         merged_am = None
         other_am = getattr(other, "additional_metrics", None)
@@ -621,7 +699,7 @@ class SessionMetrics(BaseMetrics):
                     else:
                         merged_am[k] = v
 
-        return SessionMetrics(
+        result = SessionMetrics(
             input_tokens=self.input_tokens + getattr(other, "input_tokens", 0),
             output_tokens=self.output_tokens + getattr(other, "output_tokens", 0),
             total_tokens=self.total_tokens + getattr(other, "total_tokens", 0),
@@ -631,10 +709,11 @@ class SessionMetrics(BaseMetrics):
             cache_read_tokens=self.cache_read_tokens + getattr(other, "cache_read_tokens", 0),
             cache_write_tokens=self.cache_write_tokens + getattr(other, "cache_write_tokens", 0),
             reasoning_tokens=self.reasoning_tokens + getattr(other, "reasoning_tokens", 0),
-            cost=cost,
             details=merged_details,
             additional_metrics=merged_am,
         )
+        result._merge_cost(other, base=self)
+        return result
 
     def __radd__(self, other: Any) -> "SessionMetrics":
         if other == 0:
@@ -659,13 +738,31 @@ def accumulate_model_metrics(
     Sums tokens into the existing entry if found, otherwise creates a new one.
     Also accumulates top-level token counts and cost.
     """
-    if run_metrics is None or model_response.response_usage is None:
+    if (
+        run_metrics is None
+        or model_response.response_usage is None
+        or getattr(model_response.response_usage, "_from_local_cache", False) is True
+    ):
         return
 
     usage = model_response.response_usage
 
-    metrics = run_metrics
+    from agno.models._tool_metrics import _active
+    from agno.pricing import _price_model_usage
 
+    # A helper such as follow-up generation already has a named owner.
+    collector = _active.get()
+    if collector is not None:
+        message = collector.message_requests.pop(id(usage), None)
+        collector.requests.pop(message[1] if message else id(usage), None)
+    _price_model_usage(model, usage)
+    _accumulate_usage(run_metrics, usage, model.get_provider(), model.id, model_type)
+
+
+def _accumulate_usage(
+    metrics: RunMetrics, usage: MessageMetrics, model_provider: str, model_id: str, model_type: Union[ModelType, str]
+) -> None:
+    """Merge a single priced request, including embedding requests without a Model."""
     if metrics.details is None:
         metrics.details = {}
 
@@ -680,9 +777,7 @@ def accumulate_model_metrics(
     cache_write_tokens = usage.cache_write_tokens or 0
     reasoning_tokens = usage.reasoning_tokens or 0
 
-    model_id = model.id
-    model_provider = model.get_provider()
-
+    metrics._merge_cost(usage)
     # Create ModelMetrics entry
     model_metrics = ModelMetrics(
         id=model_id,
@@ -697,6 +792,9 @@ def accumulate_model_metrics(
         cache_write_tokens=cache_write_tokens,
         reasoning_tokens=reasoning_tokens,
         cost=usage.cost,
+        cost_source=usage.cost_source,
+        priced_calls=usage.priced_calls,
+        unpriced_calls=usage.unpriced_calls,
         provider_metrics=usage.provider_metrics,
     )
 
@@ -707,7 +805,7 @@ def accumulate_model_metrics(
         metrics.details[_model_type_key] = [model_metrics]
     else:
         for entry in entries:
-            if entry.id == model_id and entry.provider == model_provider:
+            if entry.id == model_id and entry.provider == model_provider and not entry.child_run_ids:
                 entry.accumulate(model_metrics)
                 break
         else:
@@ -724,10 +822,6 @@ def accumulate_model_metrics(
     metrics.cache_write_tokens += cache_write_tokens
     metrics.reasoning_tokens += reasoning_tokens
 
-    # Accumulate cost
-    if usage.cost is not None:
-        metrics.cost = (metrics.cost or 0) + usage.cost
-
 
 def accumulate_tool_loop_metrics(
     messages: "List[Message]",
@@ -742,14 +836,28 @@ def accumulate_tool_loop_metrics(
     from agno.models.response import ModelResponse
 
     for message in messages:
-        if message.role == "assistant" and message.metrics.total_tokens:
+        if message.role == "assistant" and (
+            message.metrics.total_tokens or message.metrics.priced_calls or message.metrics.unpriced_calls
+        ):
             accumulate_model_metrics(ModelResponse(response_usage=message.metrics), model, model_type, run_metrics)
+
+
+def _accumulate_reasoning_metrics(response: Any, run_metrics: Optional[RunMetrics]) -> None:
+    """Both completed events and run outputs identify the reasoning agent's stored run."""
+    accumulate_eval_metrics(
+        getattr(response, "metrics", None),
+        run_metrics,
+        prefix="reasoning",
+        child_run_id=getattr(response, "run_id", None),
+    )
 
 
 def accumulate_eval_metrics(
     eval_metrics: Optional[RunMetrics] = None,
     run_metrics: Optional[RunMetrics] = None,
     prefix: str = "eval",
+    *,
+    child_run_id: Optional[str] = None,
 ) -> None:
     """Accumulate child agent/eval metrics into run_metrics.
 
@@ -757,6 +865,13 @@ def accumulate_eval_metrics(
     """
     if run_metrics is None or eval_metrics is None:
         return
+
+    from agno.models._tool_metrics import _active
+
+    # A reasoning or evaluation agent attributed here already belongs to its parent.
+    collector = _active.get()
+    if collector is not None:
+        collector.children.pop(id(eval_metrics), None)
 
     if run_metrics.details is None:
         run_metrics.details = {}
@@ -770,15 +885,19 @@ def accumulate_eval_metrics(
 
             # Find-and-add by (provider, id) into the prefixed list
             for mm in model_metrics_list:
+                owners = [child_run_id, *(mm.child_run_ids or [])] if child_run_id else mm.child_run_ids
                 found = False
                 for existing in run_metrics.details[prefixed_key]:
-                    if existing.provider == mm.provider and existing.id == mm.id:
+                    if existing.provider == mm.provider and existing.id == mm.id and existing.child_run_ids == owners:
                         existing.accumulate(mm)
                         found = True
                         break
                 if not found:
-                    run_metrics.details[prefixed_key].append(ModelMetrics.from_dict(mm.to_dict()))
+                    entry = ModelMetrics.from_dict(mm.to_dict())
+                    entry.child_run_ids = owners
+                    run_metrics.details[prefixed_key].append(entry)
 
+    run_metrics._merge_cost(eval_metrics)
     # Accumulate top-level token counts
     run_metrics.input_tokens += eval_metrics.input_tokens
     run_metrics.output_tokens += eval_metrics.output_tokens
@@ -789,10 +908,6 @@ def accumulate_eval_metrics(
     run_metrics.cache_read_tokens += eval_metrics.cache_read_tokens
     run_metrics.cache_write_tokens += eval_metrics.cache_write_tokens
     run_metrics.reasoning_tokens += eval_metrics.reasoning_tokens
-
-    # Accumulate cost
-    if eval_metrics.cost is not None:
-        run_metrics.cost = (run_metrics.cost if run_metrics.cost is not None else 0) + eval_metrics.cost
 
     # Track eval duration separately
     if prefix == "eval" and eval_metrics.duration is not None:
@@ -822,6 +937,7 @@ def merge_background_metrics(
 
         metrics = run_metrics
 
+        metrics._merge_cost(bg_metrics)
         # Accumulate top-level token counts
         metrics.input_tokens += bg_metrics.input_tokens
         metrics.output_tokens += bg_metrics.output_tokens
@@ -832,10 +948,6 @@ def merge_background_metrics(
         metrics.cache_read_tokens += bg_metrics.cache_read_tokens
         metrics.cache_write_tokens += bg_metrics.cache_write_tokens
         metrics.reasoning_tokens += bg_metrics.reasoning_tokens
-
-        # Accumulate cost
-        if bg_metrics.cost is not None:
-            metrics.cost = (metrics.cost or 0) + bg_metrics.cost
 
         # Merge per-model details
         if bg_metrics.details:

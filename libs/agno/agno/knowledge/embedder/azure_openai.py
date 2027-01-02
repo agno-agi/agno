@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from typing_extensions import Literal
 
+from agno.knowledge.embedder._usage import _openai_usage
 from agno.knowledge.embedder.base import (
     Embedder,
     first_embedding,
@@ -119,6 +120,7 @@ class AzureOpenAIEmbedder(Embedder):
     def get_embedding(self, text: str) -> List[float]:
         try:
             response: CreateEmbeddingResponse = self._response(text=text)
+            _openai_usage(response, self.id, "AzureOpenAI")
             entry = first_embedding(response.data, "AzureOpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -128,10 +130,10 @@ class AzureOpenAIEmbedder(Embedder):
         try:
             response: CreateEmbeddingResponse = self._response(text=text)
 
+            usage = _openai_usage(response, self.id, "AzureOpenAI")
             entry = first_embedding(response.data, "AzureOpenAI")
             embedding = entry.embedding if entry else []
-            usage = response.usage
-            return embedding, usage.model_dump() if usage else None
+            return embedding, usage
         except Exception as e:
             raise_embedding_error(e, model_id=self.id, provider="AzureOpenAI")
 
@@ -155,6 +157,7 @@ class AzureOpenAIEmbedder(Embedder):
         """Async version of get_embedding using the native Azure OpenAI async client."""
         try:
             response: CreateEmbeddingResponse = await self._aresponse(text=text)
+            _openai_usage(response, self.id, "AzureOpenAI")
             entry = first_embedding(response.data, "AzureOpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -165,10 +168,10 @@ class AzureOpenAIEmbedder(Embedder):
         try:
             response: CreateEmbeddingResponse = await self._aresponse(text=text)
 
+            usage = _openai_usage(response, self.id, "AzureOpenAI")
             entry = first_embedding(response.data, "AzureOpenAI")
             embedding = entry.embedding if entry else []
-            usage = response.usage
-            return embedding, usage.model_dump() if usage else None
+            return embedding, usage
         except Exception as e:
             raise_embedding_error(e, model_id=self.id, provider="AzureOpenAI")
 

@@ -1696,3 +1696,43 @@ def test_a_read_never_calculates_when_calculation_is_turned_off(monkeypatch):
             db.get_metrics()
 
     calculate.assert_not_called()
+
+
+def test_inclusive_workflow_and_team_totals_do_not_duplicate_child_usage():
+    leader = {"id": "gpt-5", "provider": "OpenAI", "input_tokens": 10, "cost": 0.01}
+    child = {"id": "gpt-5", "provider": "OpenAI", "input_tokens": 20, "cost": 0.02}
+    member = _model_call(tokens=child, run_id="child", details=False)
+    member["metrics"]["details"] = {"model": [child]}
+    team = _model_call(
+        run_id="team",
+        member_responses=[member],
+        tokens={"member_run_ids": ["child"], "input_tokens": 30, "cost": 0.03},
+        details=False,
+    )
+    team["metrics"]["details"] = {"model": [leader], "member_model": [child]}
+    workflow = _run(run_type="workflow", model=None, tokens={"steps": {}, "cost": 0.03}, step_executor_runs=[team])
+    row = _only_row(runs=[workflow])
+    assert row["input_tokens"] == 30
+    assert row["token_details"]["cost"] == pytest.approx(0.03)
+    assert row["model_metrics"]["OpenAI"]["gpt-5"] == {"count": 2, "cost": pytest.approx(0.03)}
+
+
+@pytest.mark.parametrize("parent_first", [False, True])
+def test_workflow_tool_step_cost_is_independent_of_storage_order(parent_first):
+    step = {"id": "gpt-5", "provider": "OpenAI", "input_tokens": 10, "cost": 0.05, "priced_calls": 1}
+    steps = {"lookup": {"step_run_id": "leaf", "metrics": {**step, "details": {"model": [step]}}}}
+    workflow = _run("workflow", run_type="workflow", component_id="lookup", model=None, tokens={"steps": steps})
+    leader = {**step, "cost": 0.04}
+    agent = _run(
+        "parent",
+        tokens={
+            "cost": 0.09,
+            "input_tokens": 20,
+            "priced_calls": 2,
+            "details": {"model": [leader], "tool_model": [{**step, "child_run_ids": ["leaf"]}]},
+        },
+        details=False,
+    )
+    rows = _rows(runs=[agent, workflow] if parent_first else [workflow, agent])
+    assert rows[("alice", "agent", "agent-1")]["token_details"]["cost"] == pytest.approx(0.04)
+    assert rows[("alice", "workflow", "lookup")]["token_details"]["cost"] == pytest.approx(0.05)

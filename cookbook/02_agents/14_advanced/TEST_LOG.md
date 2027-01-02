@@ -205,3 +205,13 @@
 **Result:** Reasoning events stream and the final answer prints.
 
 ---
+
+### cookbook/02_agents/14_advanced/model_costs.py
+
+**Status:** PASS
+
+**Description:** Used a local HTTP fixture to run the same agent with catalog pricing and a negotiated rate.
+
+**Result:** Each run reported one priced call. The estimates were $0.001170 and $0.000936. No network requests.
+
+---

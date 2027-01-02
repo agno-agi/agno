@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from os import getenv
 from typing import Any, Dict, List, Optional, Tuple
 
+from agno.knowledge.embedder._usage import _google_usage
 from agno.knowledge.embedder.base import (
     Embedder,
     aembed_texts_individually,
@@ -92,6 +93,7 @@ class GeminiEmbedder(Embedder):
     def get_embedding(self, text: str) -> List[float]:
         try:
             response = self._response(text=text)
+            _google_usage(response, self.id, self)
         except Exception as e:
             raise_embedding_error(e, model_id=self.id, provider="Google")
 
@@ -108,11 +110,9 @@ class GeminiEmbedder(Embedder):
     def get_embedding_and_usage(self, text: str) -> Tuple[List[float], Optional[Dict[str, Any]]]:
         try:
             response = self._response(text=text)
+            usage = _google_usage(response, self.id, self)
         except Exception as e:
             raise_embedding_error(e, model_id=self.id, provider="Google")
-        usage = None
-        if response.metadata and hasattr(response.metadata, "billable_character_count"):
-            usage = {"billable_character_count": response.metadata.billable_character_count}
 
         try:
             if response.embeddings and len(response.embeddings) > 0:
@@ -146,6 +146,7 @@ class GeminiEmbedder(Embedder):
 
         try:
             response = await self.aclient.aio.models.embed_content(**_request_params)
+            _google_usage(response, self.id, self)
             if response.embeddings and len(response.embeddings) > 0:
                 values = response.embeddings[0].values
                 if values is not None:
@@ -177,9 +178,7 @@ class GeminiEmbedder(Embedder):
 
         try:
             response = await self.aclient.aio.models.embed_content(**_request_params)
-            usage = None
-            if response.metadata and hasattr(response.metadata, "billable_character_count"):
-                usage = {"billable_character_count": response.metadata.billable_character_count}
+            usage = _google_usage(response, self.id, self)
 
             if response.embeddings and len(response.embeddings) > 0:
                 values = response.embeddings[0].values
@@ -243,14 +242,8 @@ class GeminiEmbedder(Embedder):
                     batch_embeddings.extend([[]] * (len(batch_texts) - len(batch_embeddings)))
                 all_embeddings.extend(batch_embeddings)
 
-                # Extract usage information
-                usage_dict = None
-                if response.metadata and hasattr(response.metadata, "billable_character_count"):
-                    usage_dict = {"billable_character_count": response.metadata.billable_character_count}
-
-                # Add same usage info for each embedding in the batch
-                all_usage.extend([usage_dict] * len(batch_texts))
-
+                usage_dict = _google_usage(response, self.id, self)
+                all_usage.extend([usage_dict] + [None] * (len(batch_texts) - 1))
             except Exception as e:
                 log_warning(f"Error in async batch embedding: {str(e)}")
                 # Fall back to individual calls: a whole-batch failure is often transient

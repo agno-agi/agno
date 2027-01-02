@@ -1506,8 +1506,7 @@ def run_dispatch(
     run_response.model_provider = agent.model.provider if agent.model is not None else None
 
     # Start the run metrics timer, to calculate the run duration
-    run_response.metrics = RunMetrics()
-    run_response.metrics.start_timer()
+    run_response.metrics = RunMetrics._start(run_response.run_id)
 
     if decision_agent:
         from agno.agent._decision import run_decision, run_decision_stream
@@ -2951,8 +2950,7 @@ def arun_dispatch(  # type: ignore
     run_response.model_provider = agent.model.provider if agent.model is not None else None
 
     # Start the run metrics timer, to calculate the run duration
-    run_response.metrics = RunMetrics()
-    run_response.metrics.start_timer()
+    run_response.metrics = RunMetrics._start(run_response.run_id)
 
     if decision_agent:
         if background:
@@ -3157,12 +3155,7 @@ def _fork_run(run_response: RunOutput, message_index: int) -> RunOutput:
     # not the parent's. Without this, token counts and durations double-count,
     # and (with store_events=True) the fork's events list would be the parent's
     # events with the new run's events appended onto it.
-    forked.metrics = RunMetrics()
-    # Start the fork's duration timer now (dispatch-level, same granularity as
-    # run_dispatch). The fresh RunMetrics has no timer, and the continue path
-    # never starts one, so without this the fork's RunCompleted event has no
-    # duration (stop_timer only sets duration when a timer was started).
-    forked.metrics.start_timer()
+    forked.metrics = RunMetrics._start(forked.run_id)
     forked.created_at = int(_time())
     forked.events = None
     _truncate_run_to_checkpoint(forked, message_index)
@@ -3197,8 +3190,7 @@ def _apply_continue_modifiers(
     if run_response.forked_from_session_id:
         run_response.forked_from_session_id = None
         run_response.forked_from_message_index = len(run_response.messages or [])
-        run_response.metrics = RunMetrics()
-        run_response.metrics.start_timer()
+        run_response.metrics = RunMetrics._start(run_response.run_id)
     return run_response
 
 

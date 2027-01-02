@@ -1151,6 +1151,26 @@ class TeamRunOutput:
             kwargs.setdefault("ensure_ascii", False)
             return json.dumps(self.content, **kwargs)
 
+    def _include_member_metrics(self) -> None:
+        """Fold completed members into the leader once, before storage may strip the children."""
+        from agno.metrics import accumulate_eval_metrics
+
+        if not self.member_responses or self.status == RunStatus.paused:
+            return
+        self.metrics = self.metrics or RunMetrics()
+        seen = set(self.metrics.member_run_ids or [])
+        for member in self.member_responses:
+            if member.run_id and member.run_id in seen:
+                continue
+            if isinstance(member, TeamRunOutput):
+                member._include_member_metrics()
+            if member.run_id:
+                seen.add(member.run_id)
+            if member.metrics:
+                seen.update(member.metrics.member_run_ids or [])
+            accumulate_eval_metrics(member.metrics or RunMetrics(unpriced_calls=1), self.metrics, prefix="member")
+        self.metrics.member_run_ids = sorted(seen)
+
     def add_member_run(self, run_response: Union["TeamRunOutput", RunOutput]) -> None:
         self.member_responses.append(run_response)
         if run_response.images is not None:

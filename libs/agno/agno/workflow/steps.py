@@ -19,6 +19,7 @@ from agno.session.workflow import WorkflowSession
 from agno.utils.log import log_debug, logger
 from agno.workflow.step import Step, UnresolvableCallableError
 from agno.workflow.types import HumanReview, OnReject, StepInput, StepOutput, StepRequirement, StepType
+from agno.workflow.utils.hitl import _paused_container_output
 
 WorkflowSteps = List[
     Union[
@@ -242,6 +243,18 @@ class Steps:
             files=current_files + step_files,
         )
 
+    def _failed_output(
+        self, run: Optional[WorkflowRunOutput], results: List[StepOutput], error: Exception
+    ) -> StepOutput:
+        if run is not None and run.metrics is not None:
+            run.metrics._add_step_outputs(results)
+        return StepOutput(
+            step_name=self.name or "Steps",
+            content=f"Steps execution failed: {error}",
+            success=False,
+            error=str(error),
+        )
+
     def execute(
         self,
         step_input: StepInput,
@@ -304,13 +317,8 @@ class Steps:
                     # Check for executor HITL pause in list results
                     if step_output and getattr(step_output[-1], "is_paused", False):
                         all_results.extend(step_output)
-                        return StepOutput(
-                            step_name=self.name,
-                            step_id=steps_id,
-                            step_type=StepType.STEPS,
-                            content=f"Steps {self.name} paused at inner step",
-                            steps=all_results,
-                            is_paused=True,
+                        return _paused_container_output(
+                            workflow_run_response, StepType.STEPS, self.name, steps_id, all_results
                         )
 
                     all_results.extend(step_output)
@@ -324,13 +332,8 @@ class Steps:
                     # Propagate executor HITL pause from inner step
                     if getattr(step_output, "is_paused", False):
                         all_results.append(step_output)
-                        return StepOutput(
-                            step_name=self.name,
-                            step_id=steps_id,
-                            step_type=StepType.STEPS,
-                            content=f"Steps {self.name} paused at inner step",
-                            steps=all_results,
-                            is_paused=True,
+                        return _paused_container_output(
+                            workflow_run_response, StepType.STEPS, self.name, steps_id, all_results
                         )
 
                     all_results.append(step_output)
@@ -366,12 +369,7 @@ class Steps:
             raise
         except Exception as e:
             logger.exception("Steps execution failed")
-            return StepOutput(
-                step_name=self.name or "Steps",
-                content=f"Steps execution failed: {str(e)}",
-                success=False,
-                error=str(e),
-            )
+            return self._failed_output(workflow_run_response, all_results, e)
 
     def execute_stream(
         self,
@@ -470,13 +468,8 @@ class Steps:
 
                 # Propagate executor HITL pause from inner step
                 if step_outputs_for_step and getattr(step_outputs_for_step[-1], "is_paused", False):
-                    yield StepOutput(
-                        step_name=self.name,
-                        step_id=steps_id,
-                        step_type=StepType.STEPS,
-                        content=f"Steps {self.name} paused at inner step",
-                        steps=all_results,
-                        is_paused=True,
+                    yield _paused_container_output(
+                        workflow_run_response, StepType.STEPS, self.name, steps_id, all_results
                     )
                     return
 
@@ -540,13 +533,7 @@ class Steps:
             raise
         except Exception as e:
             logger.exception("Steps streaming failed")
-            error_result = StepOutput(
-                step_name=self.name or "Steps",
-                content=f"Steps execution failed: {str(e)}",
-                success=False,
-                error=str(e),
-            )
-            yield error_result
+            yield self._failed_output(workflow_run_response, all_results, e)
 
     async def aexecute(
         self,
@@ -610,13 +597,8 @@ class Steps:
                     # Check for executor HITL pause in list results
                     if step_output and getattr(step_output[-1], "is_paused", False):
                         all_results.extend(step_output)
-                        return StepOutput(
-                            step_name=self.name,
-                            step_id=steps_id,
-                            step_type=StepType.STEPS,
-                            content=f"Steps {self.name} paused at inner step",
-                            steps=all_results,
-                            is_paused=True,
+                        return _paused_container_output(
+                            workflow_run_response, StepType.STEPS, self.name, steps_id, all_results
                         )
 
                     all_results.extend(step_output)
@@ -630,13 +612,8 @@ class Steps:
                     # Propagate executor HITL pause from inner step
                     if getattr(step_output, "is_paused", False):
                         all_results.append(step_output)
-                        return StepOutput(
-                            step_name=self.name,
-                            step_id=steps_id,
-                            step_type=StepType.STEPS,
-                            content=f"Steps {self.name} paused at inner step",
-                            steps=all_results,
-                            is_paused=True,
+                        return _paused_container_output(
+                            workflow_run_response, StepType.STEPS, self.name, steps_id, all_results
                         )
 
                     all_results.append(step_output)
@@ -671,12 +648,7 @@ class Steps:
             raise
         except Exception as e:
             logger.exception("Async steps execution failed")
-            return StepOutput(
-                step_name=self.name or "Steps",
-                content=f"Steps execution failed: {str(e)}",
-                success=False,
-                error=str(e),
-            )
+            return self._failed_output(workflow_run_response, all_results, e)
 
     async def aexecute_stream(
         self,
@@ -775,13 +747,8 @@ class Steps:
 
                 # Propagate executor HITL pause from inner step
                 if step_outputs_for_step and getattr(step_outputs_for_step[-1], "is_paused", False):
-                    yield StepOutput(
-                        step_name=self.name,
-                        step_id=steps_id,
-                        step_type=StepType.STEPS,
-                        content=f"Steps {self.name} paused at inner step",
-                        steps=all_results,
-                        is_paused=True,
+                    yield _paused_container_output(
+                        workflow_run_response, StepType.STEPS, self.name, steps_id, all_results
                     )
                     return
 
@@ -844,10 +811,4 @@ class Steps:
             raise
         except Exception as e:
             logger.exception("Async steps streaming failed")
-            error_result = StepOutput(
-                step_name=self.name or "Steps",
-                content=f"Steps execution failed: {str(e)}",
-                success=False,
-                error=str(e),
-            )
-            yield error_result
+            yield self._failed_output(workflow_run_response, all_results, e)

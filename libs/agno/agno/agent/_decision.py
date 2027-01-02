@@ -576,9 +576,14 @@ def _apply_result(
     # Answers and usage are recorded first, so a run that fails to build its output still reports them
     run_response.decisions = dict(result.answers)
     if result.metrics is not None:
+        from agno.models._tool_metrics import _active
+
         accumulate_model_metrics(
             ModelResponse(response_usage=result.metrics), model, ModelType.MODEL, run_response.metrics
         )
+        collector = _active.get()
+        if collector is not None:
+            collector.children[id(run_response.metrics)] = run_response
     content = build_output(schema, result)
     run_response.content = content
     run_response.content_type = schema.__name__

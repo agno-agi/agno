@@ -1433,13 +1433,16 @@ def _get_user_message(
                 try:
                     retrieval_timer = Timer()
                     retrieval_timer.start()
-                    docs_from_knowledge = team.get_relevant_docs_from_knowledge(
-                        query=user_msg_content,
-                        filters=run_context.knowledge_filters,
-                        run_context=run_context,
-                        run_response=run_response,
-                        **kwargs,
-                    )
+                    from agno.models._tool_metrics import _track_retrieval
+
+                    with _track_retrieval(run_response.metrics):
+                        docs_from_knowledge = team.get_relevant_docs_from_knowledge(
+                            query=user_msg_content,
+                            filters=run_context.knowledge_filters,
+                            run_context=run_context,
+                            run_response=run_response,
+                            **kwargs,
+                        )
                     if docs_from_knowledge is not None:
                         references = MessageReferences(
                             query=user_msg_content,
@@ -1592,13 +1595,16 @@ async def _aget_user_message(
                 try:
                     retrieval_timer = Timer()
                     retrieval_timer.start()
-                    docs_from_knowledge = await team.aget_relevant_docs_from_knowledge(
-                        query=user_msg_content,
-                        filters=run_context.knowledge_filters,
-                        run_context=run_context,
-                        run_response=run_response,
-                        **kwargs,
-                    )
+                    from agno.models._tool_metrics import _track_retrieval
+
+                    with _track_retrieval(run_response.metrics):
+                        docs_from_knowledge = await team.aget_relevant_docs_from_knowledge(
+                            query=user_msg_content,
+                            filters=run_context.knowledge_filters,
+                            run_context=run_context,
+                            run_response=run_response,
+                            **kwargs,
+                        )
                     if docs_from_knowledge is not None:
                         references = MessageReferences(
                             query=user_msg_content,

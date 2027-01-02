@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -698,6 +698,7 @@ class StepMetrics:
     executor_type: str  # "agent", "team", etc.
     executor_name: str
     metrics: Optional[RunMetrics] = None
+    step_run_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
@@ -706,6 +707,7 @@ class StepMetrics:
             "executor_type": self.executor_type,
             "executor_name": self.executor_name,
             "metrics": self.metrics.to_dict() if self.metrics else None,
+            **({"step_run_id": self.step_run_id} if self.step_run_id else {}),
         }
 
     @classmethod
@@ -726,6 +728,7 @@ class StepMetrics:
             executor_type=data["executor_type"],
             executor_name=data["executor_name"],
             metrics=metrics,
+            step_run_id=data.get("step_run_id"),
         )
 
 
@@ -739,12 +742,66 @@ class WorkflowMetrics:
     # Total workflow execution time
     duration: Optional[float] = None
 
+    # A pause can be saved twice. Only new steps contribute to the session.
+    _session_step_count = 0
+
+    def _add_step_outputs(self, outputs: Iterable[Union[StepOutput, List[StepOutput]]]) -> None:
+        """Collect leaf usage once, even when a container also reports its own totals."""
+
+        def leaves(items: Iterable[Union[StepOutput, List[StepOutput]]]) -> Iterable[StepMetrics]:
+            for output in items:
+                if isinstance(output, list):
+                    yield from leaves(output)
+                elif output.steps:
+                    yield from leaves(output.steps)
+                elif (
+                    output.step_name
+                    and output.metrics
+                    and output.executor_type in ("agent", "team", "workflow", "function")
+                ):
+                    yield StepMetrics(
+                        step_name=output.step_name,
+                        executor_type=output.executor_type or "unknown",
+                        executor_name=output.executor_name or "unknown",
+                        metrics=output.metrics,
+                        step_run_id=output.step_run_id,
+                    )
+
+        self._add_steps(leaves(outputs))
+
+    def _add_steps(self, steps: Iterable[StepMetrics]) -> None:
+        """Retain completed attempts even when their outputs are later discarded."""
+        seen = {s.step_run_id for s in self.steps.values() if s.step_run_id}
+        for step in steps:
+            if step.step_run_id:
+                if step.step_run_id in seen:
+                    continue
+                seen.add(step.step_run_id)
+            key = step.step_name
+            index = 1
+            while key in self.steps:
+                index += 1
+                key = f"{step.step_name} ({index})"
+            self.steps[key] = step
+
+    @property
+    def totals(self) -> RunMetrics:
+        return sum((s.metrics for s in self.steps.values() if s.metrics), RunMetrics())
+
+    @property
+    def cost(self) -> Optional[float]:
+        return self.totals.cost
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         result: Dict[str, Any] = {
             "steps": {name: step.to_dict() for name, step in self.steps.items()},
             "duration": self.duration,
         }
+        totals = self.totals.to_dict()
+        for field in ("cost", "cost_source", "priced_calls", "unpriced_calls"):
+            if field in totals:
+                result[field] = totals[field]
         return result
 
     @classmethod

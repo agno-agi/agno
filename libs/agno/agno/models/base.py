@@ -38,14 +38,17 @@ from agno.exceptions import (
     RunCancelledException,
 )
 from agno.media import Audio, File, Image, Video
-from agno.metrics import MessageMetrics, ModelType, ToolCallMetrics
+from agno.metrics import MessageMetrics, ModelType, ToolCallMetrics, accumulate_model_metrics
+from agno.models._tool_metrics import _active, _atrack_tool_calls, _track_tool_calls
 from agno.models.message import Citations, Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
+from agno.pricing import _price_model_usage
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
 from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
+from agno.tools.call_updates import reporting_tool_call_updates
 from agno.tools.function import (
     Function,
     FunctionCall,
@@ -54,7 +57,6 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
-from agno.tools.call_updates import reporting_tool_call_updates
 from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.model_retry import backoff_delay, next_retry_delay
@@ -81,6 +83,7 @@ class MessageData:
     response_file: Optional[File] = None
 
     response_metrics: Optional[MessageMetrics] = None
+    received_chunk: bool = False
 
     # Data from the provider that we might need on subsequent messages
     response_provider_data: Optional[Dict[str, Any]] = None
@@ -143,6 +146,9 @@ def _handle_agent_exception(a_exc: AgentRunException, additional_input: Optional
 
 @dataclass
 class Model(ABC):
+    # Some providers send snapshots of the entire request on every chunk.
+    _cumulative_stream_usage = False
+
     # ID of the model to use.
     id: str
     # Name for this Model. This is not sent to the Model API.
@@ -283,7 +289,18 @@ class Model(ABC):
 
         raise RuntimeError("Retry loop ended without a result")
 
-    def _invoke_stream_with_retry(self, **kwargs) -> Iterator[ModelResponse]:
+    def _restart_stream_metrics(
+        self, stream_data: MessageData, run_response: Optional[Union[RunOutput, TeamRunOutput]]
+    ) -> None:
+        """A retry starts a new billable request even when the previous stream omitted usage."""
+        self._record_request(stream_data.response_metrics, run_response)
+        stream_data.received_chunk = False
+        stream_data.response_metrics = MessageMetrics()
+        stream_data.response_metrics.start_timer()
+
+    def _invoke_stream_with_retry(
+        self, *, stream_data: Optional[MessageData] = None, **kwargs
+    ) -> Iterator[ModelResponse]:
         """
         Invoke the model stream with retry logic for ModelProviderError.
 
@@ -293,6 +310,8 @@ class Model(ABC):
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
+            if stream_data is not None and stream_data.received_chunk:
+                self._restart_stream_metrics(stream_data, kwargs.get("run_response"))
             try:
                 yield from self.invoke_stream(**kwargs)
                 return  # Success, exit the retry loop
@@ -313,10 +332,12 @@ class Model(ABC):
                 # Append the guidance message to help the model avoid the error in the next invoke.
                 kwargs["messages"].append(Message(role="user", content=e.retry_guidance_message, temporary=True))
 
-                yield from self._invoke_stream_with_retry(**kwargs, retry_with_guidance=True)
+                yield from self._invoke_stream_with_retry(stream_data=stream_data, **kwargs, retry_with_guidance=True)
                 return  # Success, exit after regeneration
 
-    async def _ainvoke_stream_with_retry(self, **kwargs) -> AsyncIterator[ModelResponse]:
+    async def _ainvoke_stream_with_retry(
+        self, *, stream_data: Optional[MessageData] = None, **kwargs
+    ) -> AsyncIterator[ModelResponse]:
         """
         Asynchronously invoke the model stream with retry logic for ModelProviderError.
 
@@ -326,6 +347,8 @@ class Model(ABC):
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
+            if stream_data is not None and stream_data.received_chunk:
+                self._restart_stream_metrics(stream_data, kwargs.get("run_response"))
             try:
                 async for response in self.ainvoke_stream(**kwargs):
                     yield response
@@ -347,7 +370,9 @@ class Model(ABC):
                 # Append the guidance message to help the model avoid the error in the next invoke.
                 kwargs["messages"].append(Message(role="user", content=e.retry_guidance_message, temporary=True))
 
-                async for response in self._ainvoke_stream_with_retry(**kwargs, retry_with_guidance=True):
+                async for response in self._ainvoke_stream_with_retry(
+                    stream_data=stream_data, **kwargs, retry_with_guidance=True
+                ):
                     yield response
                 return  # Success, exit after regeneration
 
@@ -467,12 +492,25 @@ class Model(ABC):
 
     def _model_response_from_cache(self, cached_data: Dict[str, Any]) -> ModelResponse:
         """Reconstruct a ModelResponse from cached data."""
-        return ModelResponse.from_dict(cached_data["result"])
+        return self._cached_response(cached_data["result"])
 
     def _streaming_responses_from_cache(self, cached_data: list) -> Iterator[ModelResponse]:
         """Reconstruct streaming responses from cached data."""
         for cached_response in cached_data:
-            yield ModelResponse.from_dict(cached_response)
+            yield self._cached_response(cached_response)
+
+    @staticmethod
+    def _cached_response(data: Dict[str, Any]) -> ModelResponse:
+        response = ModelResponse.from_dict(data)
+        # Keep token metadata for callers inspecting the cached generation. A local replay
+        # makes no new request and must never be priced again by a helper model.
+        usage = response.response_usage
+        if isinstance(usage, MessageMetrics):
+            usage._from_local_cache = True
+            usage.cost = None
+            usage.cost_source = None
+            usage.priced_calls = usage.unpriced_calls = 0
+        return response
 
     @abstractmethod
     def invoke(self, *args, **kwargs) -> ModelResponse:
@@ -662,10 +700,7 @@ class Model(ABC):
                 raise
 
             # Accumulate metrics for non-stream responses
-            if run_response is not None and model_response.response_usage is not None:
-                from agno.metrics import accumulate_model_metrics
-
-                accumulate_model_metrics(model_response, self, self.model_type, run_response.metrics)
+            self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
 
             # Add assistant message to messages
             messages.append(assistant_message)
@@ -685,12 +720,15 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
-                for function_call_response in self.run_function_calls(
-                    function_calls=function_calls_to_run,
-                    function_call_results=function_call_results,
-                    current_function_call_count=function_call_count,
-                    function_call_limit=tool_call_limit,
-                    result_store=result_store,
+                for function_call_response in _track_tool_calls(
+                    self.run_function_calls(
+                        function_calls=function_calls_to_run,
+                        function_call_results=function_call_results,
+                        current_function_call_count=function_call_count,
+                        function_call_limit=tool_call_limit,
+                        result_store=result_store,
+                    ),
+                    run_response.metrics if run_response else None,
                 ):
                     if isinstance(function_call_response, ModelResponse):
                         # The session state is updated by the function call
@@ -892,10 +930,7 @@ class Model(ABC):
                 raise
 
             # Accumulate metrics for non-stream responses
-            if run_response is not None and model_response.response_usage is not None:
-                from agno.metrics import accumulate_model_metrics
-
-                accumulate_model_metrics(model_response, self, self.model_type, run_response.metrics)
+            self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
 
             # Add assistant message to messages
             messages.append(assistant_message)
@@ -915,12 +950,15 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
-                async for function_call_response in self.arun_function_calls(
-                    function_calls=function_calls_to_run,
-                    function_call_results=function_call_results,
-                    current_function_call_count=function_call_count,
-                    function_call_limit=tool_call_limit,
-                    result_store=result_store,
+                async for function_call_response in _atrack_tool_calls(
+                    self.arun_function_calls(
+                        function_calls=function_calls_to_run,
+                        function_call_results=function_call_results,
+                        current_function_call_count=function_call_count,
+                        function_call_limit=tool_call_limit,
+                        result_store=result_store,
+                    ),
+                    run_response.metrics if run_response else None,
                 ):
                     if isinstance(function_call_response, ModelResponse):
                         # The session state is updated by the function call
@@ -1044,6 +1082,24 @@ class Model(ABC):
             self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
 
         return model_response
+
+    def _record_request(
+        self,
+        usage: Optional[MessageMetrics],
+        run_response: Optional[Union[RunOutput, TeamRunOutput]],
+        message_usage: Optional[MessageMetrics] = None,
+    ) -> None:
+        # A successful call with omitted usage still represents one unpriced request.
+        response = ModelResponse(response_usage=_price_model_usage(self, usage or MessageMetrics()))
+        collector = _active.get()
+        if run_response is not None:
+            accumulate_model_metrics(response, self, self.model_type, run_response.metrics)
+            if collector is not None:
+                collector.children[id(run_response.metrics)] = run_response
+        elif collector is not None:
+            collector.requests[id(response.response_usage)] = (response, self)
+            if message_usage is not None:
+                collector.message_requests[id(message_usage)] = (message_usage, id(response.response_usage))
 
     def _process_model_response(
         self,
@@ -1250,16 +1306,13 @@ class Model(ABC):
         if provider_response.citations is not None:
             assistant_message.citations = provider_response.citations
 
-        # Add usage metrics if provided
-        if provider_response.response_usage is not None:
-            self._ensure_message_metrics_initialized(assistant_message)
-            # Update Metrics with usage data from response
-            usage = provider_response.response_usage
-            # Use in-place addition to preserve timer automatically
-            assistant_message.metrics += usage
-            # Set time_to_first_token if we have content and it's not already set
-            if provider_response.content is not None and assistant_message.metrics.time_to_first_token is None:
-                assistant_message.metrics.set_time_to_first_token()
+        # Account for a completed request even when the provider omitted usage.
+        if provider_response.response_usage is None:
+            provider_response.response_usage = MessageMetrics(unpriced_calls=1)
+        self._ensure_message_metrics_initialized(assistant_message)
+        assistant_message.metrics += _price_model_usage(self, provider_response.response_usage)
+        if provider_response.content is not None and assistant_message.metrics.time_to_first_token is None:
+            assistant_message.metrics.set_time_to_first_token()
 
         return assistant_message
 
@@ -1279,6 +1332,7 @@ class Model(ABC):
         """
 
         for response_delta in self._invoke_stream_with_retry(
+            stream_data=stream_data,
             messages=messages,
             assistant_message=assistant_message,
             response_format=response_format,
@@ -1287,6 +1341,7 @@ class Model(ABC):
             run_response=run_response,
             compress_tool_results=compress_tool_results,
         ):
+            stream_data.received_chunk = True
             # Set TTFT when first chunk arrives (guard ensures first-call-wins)
             if run_response and run_response.metrics:
                 run_response.metrics.set_time_to_first_token()
@@ -1398,13 +1453,9 @@ class Model(ABC):
                             streaming_responses.append(response)
                         yield response
                 finally:
-                    # Accumulate metrics for this streamed iteration (also on cancel)
-                    if run_response is not None and assistant_message.metrics is not None:
-                        from agno.metrics import accumulate_model_metrics
-
-                        _stream_model_response = ModelResponse()
-                        _stream_model_response.response_usage = assistant_message.metrics
-                        accumulate_model_metrics(_stream_model_response, self, self.model_type, run_response.metrics)
+                    # Include interrupted streams, but not failed attempts before the first chunk.
+                    if stream_data.received_chunk:
+                        self._record_request(stream_data.response_metrics, run_response)
 
             else:
                 # Initialize message metrics and start timer before model call
@@ -1420,10 +1471,7 @@ class Model(ABC):
                     compress_tool_results=_compress_tool_results,
                 )
                 # Accumulate metrics for non-streamed response within stream
-                if run_response is not None and model_response.response_usage is not None:
-                    from agno.metrics import accumulate_model_metrics
-
-                    accumulate_model_metrics(model_response, self, self.model_type, run_response.metrics)
+                self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
                 if self.cache_response:
                     streaming_responses.append(model_response)
                 yield model_response
@@ -1454,12 +1502,15 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
-                for function_call_response in self.run_function_calls(
-                    function_calls=function_calls_to_run,
-                    function_call_results=function_call_results,
-                    current_function_call_count=function_call_count,
-                    function_call_limit=tool_call_limit,
-                    result_store=result_store,
+                for function_call_response in _track_tool_calls(
+                    self.run_function_calls(
+                        function_calls=function_calls_to_run,
+                        function_call_results=function_call_results,
+                        current_function_call_count=function_call_count,
+                        function_call_limit=tool_call_limit,
+                        result_store=result_store,
+                    ),
+                    run_response.metrics if run_response else None,
                 ):
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
@@ -1560,6 +1611,7 @@ class Model(ABC):
         Process a streaming response from the model with retry logic for ModelProviderError.
         """
         async for response_delta in self._ainvoke_stream_with_retry(
+            stream_data=stream_data,
             messages=messages,
             assistant_message=assistant_message,
             response_format=response_format,
@@ -1568,6 +1620,7 @@ class Model(ABC):
             run_response=run_response,
             compress_tool_results=compress_tool_results,
         ):
+            stream_data.received_chunk = True
             # Set TTFT when first chunk arrives (guard ensures first-call-wins)
             if run_response and run_response.metrics:
                 run_response.metrics.set_time_to_first_token()
@@ -1679,13 +1732,9 @@ class Model(ABC):
                             streaming_responses.append(model_response_delta)
                         yield model_response_delta
                 finally:
-                    # Accumulate metrics for this streamed iteration (also on cancel)
-                    if run_response is not None and assistant_message.metrics is not None:
-                        from agno.metrics import accumulate_model_metrics
-
-                        _stream_model_response = ModelResponse()
-                        _stream_model_response.response_usage = assistant_message.metrics
-                        accumulate_model_metrics(_stream_model_response, self, self.model_type, run_response.metrics)
+                    # Include interrupted streams, but not failed attempts before the first chunk.
+                    if stream_data.received_chunk:
+                        self._record_request(stream_data.response_metrics, run_response)
 
             else:
                 # Initialize message metrics and start timer before model call
@@ -1701,10 +1750,7 @@ class Model(ABC):
                     compress_tool_results=_compress_tool_results,
                 )
                 # Accumulate metrics for non-streamed response within stream
-                if run_response is not None and model_response.response_usage is not None:
-                    from agno.metrics import accumulate_model_metrics
-
-                    accumulate_model_metrics(model_response, self, self.model_type, run_response.metrics)
+                self._record_request(model_response.response_usage, run_response, assistant_message.metrics)
                 if self.cache_response:
                     streaming_responses.append(model_response)
                 yield model_response
@@ -1736,12 +1782,15 @@ class Model(ABC):
 
                 # Execute function calls
                 tool_call_paused = False
-                async for function_call_response in self.arun_function_calls(
-                    function_calls=function_calls_to_run,
-                    function_call_results=function_call_results,
-                    current_function_call_count=function_call_count,
-                    function_call_limit=tool_call_limit,
-                    result_store=result_store,
+                async for function_call_response in _atrack_tool_calls(
+                    self.arun_function_calls(
+                        function_calls=function_calls_to_run,
+                        function_call_results=function_call_results,
+                        current_function_call_count=function_call_count,
+                        function_call_limit=tool_call_limit,
+                        result_store=result_store,
+                    ),
+                    run_response.metrics if run_response else None,
                 ):
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
@@ -1888,10 +1937,14 @@ class Model(ABC):
                 # Initialize if not already initialized (shouldn't happen, but safety check)
                 stream_data.response_metrics = MessageMetrics()
                 stream_data.response_metrics.start_timer()
-            # Update Metrics with usage data from response
-            usage = model_response_delta.response_usage
-            # Use in-place addition to preserve timer automatically
-            stream_data.response_metrics += usage
+            if self._cumulative_stream_usage:
+                stream_data.response_metrics = MessageMetrics(
+                    timer=stream_data.response_metrics.timer,
+                    time_to_first_token=stream_data.response_metrics.time_to_first_token,
+                )
+            stream_data.response_metrics = stream_data.response_metrics._with_stream_delta(
+                model_response_delta.response_usage
+            )
 
         # Update stream_data content
         if model_response_delta.content is not None:

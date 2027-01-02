@@ -24,6 +24,7 @@ from agno.models.base import Model
 from agno.models.google.utils import media_to_content_item
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.tools._mocks import active_mocks
 from agno.utils.gemini import inject_agno_client_header
@@ -789,6 +790,30 @@ class GeminiInteractions(Model):
         else:
             pending_result["text_parts"].append(str(raw))
 
+    def _get_metrics(self, usage: Any) -> MessageMetrics:
+        def audio_tokens(field: str) -> int:
+            return sum((item.tokens or 0) for item in getattr(usage, field, None) or () if item.modality == "audio")
+
+        audio_input = audio_tokens("input_tokens_by_modality") + audio_tokens("tool_use_tokens_by_modality")
+        audio_output = audio_tokens("output_tokens_by_modality")
+        tool_tokens = getattr(usage, "total_tool_use_tokens", None)
+        return _price_model_usage(
+            self,
+            MessageMetrics(
+                input_tokens=(getattr(usage, "total_input_tokens", 0) or 0)
+                + (tool_tokens if isinstance(tool_tokens, int) else 0),
+                output_tokens=getattr(usage, "total_output_tokens", 0) or 0,
+                total_tokens=getattr(usage, "total_tokens", 0) or 0,
+                cache_read_tokens=getattr(usage, "total_cached_tokens", 0) or 0,
+                reasoning_tokens=getattr(usage, "total_thought_tokens", 0) or 0,
+                audio_input_tokens=audio_input,
+                audio_output_tokens=audio_output,
+                audio_total_tokens=audio_input + audio_output,
+                cost=getattr(usage, "cost", None),
+            ),
+            getattr(usage, "service_tier", None),
+        )
+
     def _parse_provider_response(self, response: Any, **kwargs: Any) -> ModelResponse:
         """Parse an Interaction response into a ModelResponse."""
         model_response = ModelResponse()
@@ -945,14 +970,7 @@ class GeminiInteractions(Model):
 
         # Parse usage metrics
         if hasattr(response, "usage") and response.usage:
-            usage = response.usage
-            model_response.response_usage = MessageMetrics(
-                input_tokens=getattr(usage, "total_input_tokens", 0) or 0,
-                output_tokens=getattr(usage, "total_output_tokens", 0) or 0,
-                total_tokens=getattr(usage, "total_tokens", 0) or 0,
-                cache_read_tokens=getattr(usage, "total_cached_tokens", 0) or 0,
-                reasoning_tokens=getattr(usage, "total_thought_tokens", 0) or 0,
-            )
+            model_response.response_usage = self._get_metrics(response.usage)
 
         if model_response.provider_data is None:
             model_response.provider_data = {}
@@ -1198,14 +1216,7 @@ class GeminiInteractions(Model):
             pending_agent_calls.clear()
             if stream_event.interaction:
                 if hasattr(stream_event.interaction, "usage") and stream_event.interaction.usage:
-                    usage = stream_event.interaction.usage
-                    model_response.response_usage = MessageMetrics(
-                        input_tokens=getattr(usage, "total_input_tokens", 0) or 0,
-                        output_tokens=getattr(usage, "total_output_tokens", 0) or 0,
-                        total_tokens=getattr(usage, "total_tokens", 0) or 0,
-                        cache_read_tokens=getattr(usage, "total_cached_tokens", 0) or 0,
-                        reasoning_tokens=getattr(usage, "total_thought_tokens", 0) or 0,
-                    )
+                    model_response.response_usage = self._get_metrics(stream_event.interaction.usage)
                 if hasattr(stream_event.interaction, "id") and stream_event.interaction.id:
                     if model_response.provider_data is None:
                         model_response.provider_data = {}

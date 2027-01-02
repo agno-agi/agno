@@ -80,7 +80,17 @@ def test_reliability_and_evidence():
     assert s["latency"]["completion_ms"]["count"] == 11
     assert s["tokens"] == {"input_tokens": 55, "output_tokens": 22, "total_tokens": 77}
     assert s["tool_calls"] == 11 and s["tools"] == {"lookup": 11}
-    assert s["spend"]["total_cost"] == {"count": 0, "total": 12, "subtotal": None, "average": None}
+    # The failed execution returned no usage. The other eleven reported tokens.
+    assert s["spend"]["total_cost"] == {
+        "count": 0,
+        "total": 12,
+        "subtotal": None,
+        "average": None,
+        "priced_calls": 0,
+        "unpriced_calls": 11,
+        "call_subtotal": None,
+        "cost_source": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -114,7 +124,39 @@ def test_cost_coverage_and_each_full_run_gates():
     assert report.measurements[0].value == pytest.approx(0.3) and report.measurements[0].passed is None
     assert report.status == "FAIL" and report.aggregate["metric_failures"][0]["run"] == 3
     mixed = suite(Reader(["yes"] * 3, [0.0, None, 0.4])).run(repeat=3)
-    assert mixed.aggregate["spend"]["total_cost"] == {"count": 2, "total": 3, "subtotal": 0.4, "average": 0.2}
+    assert mixed.aggregate["spend"]["total_cost"] == {
+        "count": 2,
+        "total": 3,
+        "subtotal": 0.4,
+        "average": 0.2,
+        "priced_calls": 2,
+        "unpriced_calls": 1,
+        "call_subtotal": 0.4,
+        "cost_source": None,
+    }
+
+
+def test_repeat_distinguishes_partially_priced_calls_from_complete_cases(capsys):
+    from rich.console import Console
+
+    from agno.eval._terminal import _report
+
+    partial = RunMetrics(cost=0.03, priced_calls=1, unpriced_calls=1, cost_source="provider")
+    reader = StubAgent(output=RunOutput(status=RunStatus.completed, content="yes", metrics=partial))
+    report = suite(reader, metrics=[Cost(max_cost=1)]).run(repeat=2)
+    assert report.status == "FAIL"
+    assert report.aggregate["spend"]["total_cost"] == {
+        "count": 0,
+        "total": 2,
+        "subtotal": None,
+        "average": None,
+        "priced_calls": 2,
+        "unpriced_calls": 2,
+        "call_subtotal": 0.06,
+        "cost_source": "provider",
+    }
+    _report(Console(width=160), report)
+    assert "0/2 priced · 2/4 calls priced · call subtotal $0.06000" in capsys.readouterr().out
 
 
 def test_cancelled_aborts_later_cases_suites_and_rounds():

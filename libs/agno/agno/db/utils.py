@@ -1097,9 +1097,11 @@ METRICS_TOKEN_FIELDS = (
 # audio_total_tokens, is not kept: a read adds it up from the audio counts.
 METRICS_TOKEN_DETAILS_FIELDS = ("cache_read_tokens", "cache_write_tokens", "audio_input_tokens", "audio_output_tokens")
 
-# The cost of a row's runs, also kept in token_details: the total cost of the runs, and of a session's manual
-# compactions, that reported one, and how many runs did. A row none of whose runs reported a cost keeps neither.
-METRICS_COST_FIELDS = ("cost", "cost_runs_count")
+# Older runs can aggregate multiple requests without recording call counts.
+# Keep coverage separate from the number of runs reporting any cost.
+METRICS_COVERAGE_FIELDS = ("priced_calls", "unpriced_calls")
+METRICS_COST_FIELDS = ("cost", "cost_runs_count", *METRICS_COVERAGE_FIELDS)
+METRICS_USAGE_FIELDS = (*METRICS_TOKEN_FIELDS, *METRICS_COVERAGE_FIELDS)
 
 # The upper bounds, in milliseconds, of the buckets each timing is counted into. They never change: buckets counted
 # under different bounds cannot be added up.
@@ -1467,33 +1469,61 @@ def _metrics_nested_runs(run_data: Dict[str, Any]) -> List[Dict[str, Any]]:
             nested_runs.append(value)
         elif value:
             nested_runs.extend(value)
+    # Function steps can return usage alongside saved agent or team runs.
+    # Walk executors first so the existing run-ID check prefers their full records.
+    steps = (run_data.get("metrics") or {}).get("steps")
+    if isinstance(steps, dict):
+        for step in steps.values():
+            if not isinstance(step, dict) or not isinstance(step.get("metrics"), dict):
+                continue
+            step_run_id = step.get("step_run_id")
+            # Older agent/team steps have no run ID. Their stored executors
+            # already carry the usage. Functions have no executor record.
+            if not step_run_id and run_data.get("step_executor_runs") and step.get("executor_type") != "function":
+                continue
+            nested_runs.append(
+                {
+                    "run_id": step_run_id,
+                    "metrics": {**step["metrics"], "member_run_ids": None},
+                }
+            )
     return nested_runs
 
 
 def _add_metrics_nested_run_ids(run_data: Dict[str, Any], nested_run_ids: Set[str]) -> None:
     """Add the ids of every run nested inside run_data, at any depth, to nested_run_ids."""
+    details = (run_data.get("metrics") or {}).get("details")
+    if isinstance(details, dict):
+        for entries in details.values():
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        nested_run_ids.update(entry.get("child_run_ids") or ())
     for nested_run in _metrics_nested_runs(run_data):
         if nested_run.get("run_id"):
             nested_run_ids.add(nested_run["run_id"])
         _add_metrics_nested_run_ids(nested_run, nested_run_ids)
 
 
-def _add_metrics_remote_member_runs(
+def _index_nested_runs(
     run_data: Dict[str, Any],
     session_id: Optional[str],
     remote_parent_run_ids: Dict[str, str],
     remote_session_ids: Set[str],
+    owned_run_ids: Optional[Set[str]] = None,
 ) -> None:
-    """Add the remote members' runs nested inside run_data, at any depth: each run's parent, and its session."""
+    """Index stored children and remote member sessions before aggregating any parent."""
     for nested_run in _metrics_nested_runs(run_data):
+        if owned_run_ids is not None and nested_run.get("run_id"):
+            owned_run_ids.add(nested_run["run_id"])
         nested_session_id = nested_run.get("session_id") or ""
         # A remote member runs in a session of its own, named after its team's session and the member
         if session_id and nested_session_id.startswith(f"{session_id}:"):
             if nested_run.get("run_id") and nested_run.get("parent_run_id"):
                 remote_parent_run_ids[nested_run["run_id"]] = nested_run["parent_run_id"]
             remote_session_ids.add(nested_session_id)
-        _add_metrics_remote_member_runs(
-            nested_run, nested_session_id or session_id, remote_parent_run_ids, remote_session_ids
+        _index_nested_runs(
+            nested_run, nested_session_id or session_id, remote_parent_run_ids, remote_session_ids, owned_run_ids
         )
 
 
@@ -1521,7 +1551,7 @@ def metrics_remote_member_team_session_ids(runs: Sequence[Dict[str, Any]]) -> Se
     """
     remote_parent_run_ids: Dict[str, str] = {}
     for run in runs:
-        _add_metrics_remote_member_runs(run.get("run_data") or {}, run.get("session_id"), remote_parent_run_ids, set())
+        _index_nested_runs(run.get("run_data") or {}, run.get("session_id"), remote_parent_run_ids, set())
     team_session_ids: Set[str] = set()
     for run in runs:
         session_id = run.get("session_id") or ""
@@ -1669,7 +1699,39 @@ def _add_metrics_tool_calls(totals: Dict[str, Any], run_data: Dict[str, Any]) ->
         tool["buckets"][bucket] = tool["buckets"].get(bucket, 0) + 1
 
 
-def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[str, Any]:
+def _component_usage(metrics: Dict[str, Any], owned_run_ids: Set[str]) -> Dict[str, Any]:
+    """Component rows count each child separately, unlike the inclusive user-facing run totals."""
+    if "steps" in metrics:
+        # The rollup walks the executor runs or their saved step metrics separately.
+        return {}
+    # A child may use a separate database or none. Only remove usage counted by this rollup.
+    original = metrics.get("details")
+    if not isinstance(original, dict):
+        return metrics
+    details = {}
+    for role, entries in original.items():
+        if not isinstance(entries, list):
+            # Older storage layouts key details directly by model name.
+            return metrics
+        if metrics.get("member_run_ids") and role.startswith("member_"):
+            continue
+        details[role] = [
+            entry
+            for entry in entries
+            if isinstance(entry, dict) and owned_run_ids.isdisjoint(entry.get("child_run_ids") or ())
+        ]
+    if details == original:
+        return metrics
+    from agno.metrics import ModelMetrics
+
+    leader = ModelMetrics()
+    for entries in details.values():
+        for entry in entries:
+            leader.accumulate(ModelMetrics.from_dict(entry))
+    return {**leader.to_dict(), "details": details, "additional_metrics": metrics.get("additional_metrics")}
+
+
+def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str], owned_run_ids: Set[str]) -> Dict[str, Any]:
     """The totals one stored run adds to its row."""
     totals = empty_metrics_totals()
     status = run.get("status")
@@ -1687,12 +1749,12 @@ def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[
 
     for nested_run in _metrics_runs(run_data, seen_run_ids):
         _add_metrics_tool_calls(totals, nested_run)
-        nested_run_metrics = nested_run.get("metrics") or {}
-        for field in METRICS_TOKEN_FIELDS:
+        nested_run_metrics = _component_usage(nested_run.get("metrics") or {}, owned_run_ids)
+        for field in METRICS_USAGE_FIELDS:
             tokens = int(nested_run_metrics.get(field) or 0)
             if field in METRICS_SUM_COLUMNS:
                 totals[field] += tokens
-            elif field in METRICS_TOKEN_DETAILS_FIELDS and tokens:
+            elif tokens and field in (*METRICS_TOKEN_DETAILS_FIELDS, *METRICS_COVERAGE_FIELDS):
                 totals["token_details"][field] = totals["token_details"].get(field, 0) + tokens
         if nested_run_metrics.get("cost") is not None:
             totals["token_details"]["cost"] = totals["token_details"].get("cost", 0) + nested_run_metrics["cost"]
@@ -1701,10 +1763,8 @@ def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[
         add_metrics_totals(totals, nested_run_metrics, ["additional_metrics"])
         for seconds in _metrics_request_durations(nested_run):
             _add_metrics_timing(totals, "model_call", seconds)
-        # A run that names no model, such as an external agent's, counts its usage but no model entry
-        if not nested_run.get("model"):
-            continue
-
+        # Step metrics may identify models only in their per-model details.
+        primary = nested_run.get("model")
         details = nested_run_metrics.get("details")
         model_type_metrics_lists = [
             model_type_metrics
@@ -1717,19 +1777,19 @@ def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[
             model_metrics.get("provider"): nested_run.get("model_provider") or ""
             for model_type_metrics in model_type_metrics_lists
             for model_metrics in model_type_metrics
-            if isinstance(model_metrics, dict) and model_metrics.get("id") == nested_run["model"]
+            if isinstance(model_metrics, dict) and primary and model_metrics.get("id") == primary
         }
         # The run's own model, as agno_metrics counted it whether or not it reported usage, and every other model it
         # used, such as its output model, once, each with the cost its details report for it
-        nested_run_model = (nested_run["model"], nested_run.get("model_provider") or "")
-        model_costs: Dict[Tuple[str, str], Optional[float]] = {nested_run_model: None}
+        nested_run_model = (primary or "", nested_run.get("model_provider") or "")
+        model_costs: Dict[Tuple[str, str], Optional[float]] = {nested_run_model: None} if primary else {}
         for model_type_metrics in model_type_metrics_lists:
             for model_metrics in model_type_metrics:
                 if not isinstance(model_metrics, dict) or model_metrics.get("id") in (None, ""):
                     continue
                 model = (
                     nested_run_model
-                    if model_metrics["id"] == nested_run["model"]
+                    if model_metrics["id"] == primary
                     else (
                         model_metrics["id"],
                         provider_labels.get(model_metrics.get("provider"))
@@ -1760,11 +1820,11 @@ def _calculate_session_compaction_metrics(session: Dict[str, Any]) -> Dict[str, 
             compaction_metrics = {}
     if not isinstance(compaction_metrics, dict):
         compaction_metrics = {}
-    for field in METRICS_TOKEN_FIELDS:
+    for field in METRICS_USAGE_FIELDS:
         tokens = int(compaction_metrics.get(field) or 0)
         if field in METRICS_SUM_COLUMNS:
             totals[field] += tokens
-        elif field in METRICS_TOKEN_DETAILS_FIELDS and tokens:
+        elif tokens and field in (*METRICS_TOKEN_DETAILS_FIELDS, *METRICS_COVERAGE_FIELDS):
             totals["token_details"][field] = totals["token_details"].get(field, 0) + tokens
     if compaction_metrics.get("cost") is not None:
         totals["token_details"]["cost"] = totals["token_details"].get("cost", 0) + compaction_metrics["cost"]
@@ -1806,9 +1866,12 @@ def calculate_date_component_metrics(
     # The AgentOS of a remote member stores its run with no parent; on a shared database its team's run names it
     remote_parent_run_ids: Dict[str, str] = {}
     remote_session_ids: Set[str] = set()
+    # Ownership is independent of iteration order. The visited set below still
+    # needs to walk each embedded executor once to include its usage.
+    owned_run_ids = set(stored_run_ids)
     for run in list(runs) + list(parent_runs):
-        _add_metrics_remote_member_runs(
-            run.get("run_data") or {}, run.get("session_id"), remote_parent_run_ids, remote_session_ids
+        _index_nested_runs(
+            run.get("run_data") or {}, run.get("session_id"), remote_parent_run_ids, remote_session_ids, owned_run_ids
         )
 
     for session in sessions:
@@ -1839,6 +1902,7 @@ def calculate_date_component_metrics(
 
     day_run_ids = {run["run_id"] for run in runs if run.get("run_id")}
     seen_run_ids = day_run_ids | stored_run_ids
+    owned_run_ids.update(day_run_ids)
     components = {
         run["run_id"]: component
         for run in list(runs) + list(parent_runs)
@@ -1865,7 +1929,7 @@ def calculate_date_component_metrics(
         if component is None:
             continue
         try:
-            run_totals = _calculate_run_metrics(run, seen_run_ids)
+            run_totals = _calculate_run_metrics(run, seen_run_ids, owned_run_ids)
         except (TypeError, ValueError, KeyError) as e:
             log_warning(f"Skipping metrics record {run.get('run_id')}: {e}")
             continue
@@ -2544,6 +2608,10 @@ def build_metrics_by_owner(rows: Sequence[Any], model_rows: Sequence[Any]) -> Li
         metric[f"{row.component_type}_runs_count"] += int(row.runs_count or 0)
         for field in METRICS_TOKEN_FIELDS:
             metric["token_metrics"][field] += int(getattr(row, field) or 0)
+        for field in METRICS_COVERAGE_FIELDS:
+            count = getattr(row, field, None)
+            if count:
+                metric["token_metrics"][field] = metric["token_metrics"].get(field, 0) + int(count)
         if row.cost is not None:
             metric["token_metrics"]["cost"] = (metric["token_metrics"]["cost"] or 0) + float(row.cost)
         metric["created_at"] = _merge_timestamp(metric["created_at"], row.created_at, latest=False)
@@ -2595,8 +2663,8 @@ def build_metrics_by_owner_from_rows(rows: Sequence[Dict[str, Any]]) -> List[Dic
         )
         total["sessions_count"] += row.get("sessions_count") or 0
         total["runs_count"] += row.get("runs_count") or 0
-        for field in METRICS_TOKEN_FIELDS:
-            total[field] += _metrics_token_count(row, field) or 0
+        for field in METRICS_USAGE_FIELDS:
+            total[field] = total.get(field, 0) + (_metrics_token_count(row, field) or 0)
         cost = _metrics_token_count(row, "cost")
         if cost is not None:
             total["cost"] = (total["cost"] or 0) + cost
@@ -2672,8 +2740,8 @@ def build_component_metrics_totals(
 def _metrics_token_count(row: Dict[str, Any], field: str) -> Any:
     """A token count of a stored row: its column, its key of token_details, or the total of the audio counts, or the
     cost kept in token_details, None when no run reported one."""
-    if field == "cost":
-        return (row["token_details"] or {}).get(field)
+    if field in METRICS_COST_FIELDS:
+        return (row.get("token_details") or {}).get(field)
     if field == "audio_total_tokens":
         return sum(
             _metrics_token_count(row, audio_field) for audio_field in ["audio_input_tokens", "audio_output_tokens"]
@@ -2686,11 +2754,8 @@ def _metrics_token_count(row: Dict[str, Any], field: str) -> Any:
 def _metrics_row_field(row: Dict[str, Any], field: str) -> Any:
     """A field of a stored metrics row to total: its column, its key of token_details for a token count or the cost
     kept there, the total of the audio counts, the sessions of every type, or the runs no other run started."""
-    if field in METRICS_TOKEN_DETAILS_FIELDS or field in ("audio_total_tokens", "cost"):
+    if field in METRICS_TOKEN_DETAILS_FIELDS or field == "audio_total_tokens" or field in METRICS_COST_FIELDS:
         return _metrics_token_count(row, field)
-    # No costed runs when no run reported a cost
-    if field == "cost_runs_count":
-        return (row.get("token_details") or {}).get(field)
     # The aggregate metrics table keeps the sessions of each type only
     if field == "sessions_count" and field not in row:
         return sum(row.get(f"{component_type}_sessions_count") or 0 for component_type in METRICS_COMPONENT_TYPES)
@@ -2770,7 +2835,12 @@ def build_metrics_from_aggregate_metrics(rows: Sequence[Any]) -> List[Dict[str, 
                 "aggregation_period": "daily",
                 "user_id": user_id,
                 **{column: row[column] for column in AGGREGATE_METRICS_COUNT_COLUMNS},
-                "token_metrics": {field: _metrics_token_count(row, field) for field in [*METRICS_TOKEN_FIELDS, "cost"]},
+                "token_metrics": {
+                    **{field: _metrics_token_count(row, field) for field in [*METRICS_TOKEN_FIELDS, "cost"]},
+                    **{
+                        field: count for field in METRICS_COVERAGE_FIELDS if (count := _metrics_token_count(row, field))
+                    },
+                },
                 "model_metrics": list_metrics_models(row["model_metrics"]),
                 "completed": metrics_day_completed(row["date"]),
                 "created_at": row["created_at"],

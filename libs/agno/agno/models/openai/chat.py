@@ -14,6 +14,7 @@ from agno.models.base import Model
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.openai.types import ReasoningEffort, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
 from agno.tools.function import Function
@@ -813,10 +814,8 @@ class OpenAIChat(Model):
         if not self.collect_metrics_on_completion:
             return True
 
-        if not response.choices:
-            return False
-
-        return response.choices[0].finish_reason is not None
+        # include_usage can send a final usage-only chunk with an empty choices list.
+        return not response.choices or response.choices[0].finish_reason is not None
 
     def _parse_provider_response(
         self,
@@ -905,7 +904,9 @@ class OpenAIChat(Model):
             model_response.reasoning_content = response_message.reasoning  # type: ignore
 
         if response.usage is not None:
-            model_response.response_usage = self._get_metrics(response.usage)
+            model_response.response_usage = _price_model_usage(
+                self, self._get_metrics(response.usage), getattr(response, "service_tier", None)
+            )
 
         if model_response.provider_data is None:
             model_response.provider_data = {}
@@ -1018,7 +1019,9 @@ class OpenAIChat(Model):
 
         # Add usage metrics if present
         if self._should_collect_metrics(response_delta) and response_delta.usage is not None:
-            model_response.response_usage = self._get_metrics(response_delta.usage)
+            model_response.response_usage = _price_model_usage(
+                self, self._get_metrics(response_delta.usage), getattr(response_delta, "service_tier", None)
+            )
 
         return model_response
 
@@ -1044,6 +1047,8 @@ class OpenAIChat(Model):
             metrics.audio_input_tokens = prompt_token_details.audio_tokens or 0
             metrics.cache_read_tokens = prompt_token_details.cached_tokens or 0
             metrics.cache_write_tokens = getattr(prompt_token_details, "cache_write_tokens", 0) or 0
+            if details := getattr(prompt_token_details, "cache_write_tokens_details", None):
+                metrics.provider_metrics = {"long_cache_write_tokens": getattr(details, "ttl_12h_tokens", 0) or 0}
 
         # Add the completion_tokens_details field
         if completion_tokens_details := response_usage.completion_tokens_details:

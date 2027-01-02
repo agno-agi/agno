@@ -134,12 +134,17 @@ from agno.workflow.condition import Condition
 from agno.workflow.loop import Loop
 from agno.workflow.parallel import Parallel
 from agno.workflow.router import Router
-from agno.workflow.step import Step, UnresolvableCallableError, _aclose_stream, running_as_workflow_step
+from agno.workflow.step import (
+    Step,
+    UnresolvableCallableError,
+    _aclose_stream,
+    _metrics_for_workflow_run,
+    running_as_workflow_step,
+)
 from agno.workflow.steps import Steps
 from agno.workflow.types import (
     OnError,
     StepInput,
-    StepMetrics,
     StepOutput,
     StepRequirement,
     StepType,
@@ -2925,40 +2930,11 @@ class Workflow:
         current_workflow_metrics: Optional[WorkflowMetrics] = None,
     ) -> WorkflowMetrics:
         """Aggregate metrics from all step responses into structured workflow metrics"""
-        steps_dict = {}
-
-        def process_step_output(step_output: StepOutput):
-            """Process a single step output for metrics"""
-
-            # If this step has nested steps, process them recursively
-            if hasattr(step_output, "steps") and step_output.steps:
-                for nested_step in step_output.steps:
-                    process_step_output(nested_step)
-
-            # Only collect metrics from steps that actually have metrics (actual agents/teams)
-            if (
-                step_output.step_name and step_output.metrics and step_output.executor_type in ["agent", "team"]
-            ):  # Only include actual executors
-                step_metrics = StepMetrics(
-                    step_name=step_output.step_name,
-                    executor_type=step_output.executor_type or "unknown",
-                    executor_name=step_output.executor_name or "unknown",
-                    metrics=step_output.metrics,
-                )
-                steps_dict[step_output.step_name] = step_metrics
-
-        # Process all step results
-        for step_result in step_results:
-            process_step_output(cast(StepOutput, step_result))
-
-        duration = None
-        if current_workflow_metrics and current_workflow_metrics.duration is not None:
-            duration = current_workflow_metrics.duration
-
-        return WorkflowMetrics(
-            steps=steps_dict,
-            duration=duration,
-        )
+        metrics = current_workflow_metrics or WorkflowMetrics(steps={})
+        metrics._add_step_outputs(step_results)
+        if metrics.duration is not None:
+            metrics.timer = None
+        return metrics
 
     def _call_custom_function(self, func: Callable, execution_input: WorkflowExecutionInput, **kwargs: Any) -> Any:
         """Call custom function with only the parameters it expects"""
@@ -3306,9 +3282,7 @@ class Workflow:
                 # Preserve any completed step outputs before cancellation
                 if collected_step_outputs:
                     workflow_run_response.step_results = collected_step_outputs
-                    # Stop the timer here so duration is captured before _aggregate_workflow_metrics
-                    # creates a fresh WorkflowMetrics; the finally below is a no-op once the new
-                    # metrics has timer=None (so this is not a double-call).
+                    # Capture the duration before aggregation clears the stopped timer.
                     if workflow_run_response.metrics:
                         workflow_run_response.metrics.stop_timer()
 
@@ -6742,6 +6716,10 @@ class Workflow:
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
 
+        # A reloaded pause already contributed its completed steps to the session.
+        if run_response.metrics:
+            run_response.metrics._session_step_count = len(run_response.metrics.steps)
+
         # A workflow given only a name gets its id on its first run, so a new instance has none yet.
         # It takes the paused run's: the agents and teams it continues are marked with it.
         if self.id is None:
@@ -6827,11 +6805,11 @@ class Workflow:
                         f"Max retries ({rejected_step.max_retries}) reached for step '{rejected_step.step_name}'"
                     )
                     session_id = run_response.session_id or self.session_id
-                    if session_id:
-                        _session = self.get_session(session_id=session_id)
-                        if _session:
-                            _session.upsert_run(run=run_response)
-                            self._persist_session_and_run(session=_session, run=run_response)
+                    _session = self.get_session(session_id=session_id) if session_id else None
+                    self._update_session_metrics(session=_session, workflow_run_response=run_response)
+                    if _session:
+                        _session.upsert_run(run=run_response)
+                        self._persist_session_and_run(session=_session, run=run_response)
                     if stream:
 
                         def max_retry_generator() -> Iterator[WorkflowRunOutputEvent]:
@@ -6881,11 +6859,11 @@ class Workflow:
 
                 # Save and return
                 session_id = run_response.session_id or self.session_id
-                if session_id:
-                    session = self.get_session(session_id=session_id)
-                    if session:
-                        session.upsert_run(run=run_response)
-                        self._persist_session_and_run(session=session, run=run_response)
+                session = self.get_session(session_id=session_id) if session_id else None
+                self._update_session_metrics(session=session, workflow_run_response=run_response)
+                if session:
+                    session.upsert_run(run=run_response)
+                    self._persist_session_and_run(session=session, run=run_response)
 
                 if stream:
 
@@ -8811,6 +8789,10 @@ class Workflow:
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
 
+        # A reloaded pause already contributed its completed steps to the session.
+        if run_response.metrics:
+            run_response.metrics._session_step_count = len(run_response.metrics.steps)
+
         # A workflow given only a name gets its id on its first run, so a new instance has none yet.
         # It takes the paused run's: the agents and teams it continues are marked with it.
         if self.id is None:
@@ -8887,11 +8869,11 @@ class Workflow:
                         f"Max retries ({rejected_step.max_retries}) reached for step '{rejected_step.step_name}'"
                     )
                     session_id = run_response.session_id or self.session_id
-                    if session_id:
-                        _session = await self.aget_session(session_id=session_id)
-                        if _session:
-                            _session.upsert_run(run=run_response)
-                            await self._apersist_session_and_run(session=_session, run=run_response)
+                    _session = await self.aget_session(session_id=session_id) if session_id else None
+                    self._update_session_metrics(session=_session, workflow_run_response=run_response)
+                    if _session:
+                        _session.upsert_run(run=run_response)
+                        await self._apersist_session_and_run(session=_session, run=run_response)
                     if stream:
 
                         async def max_retry_generator() -> AsyncIterator[WorkflowRunOutputEvent]:
@@ -8939,11 +8921,11 @@ class Workflow:
 
                 # Save and return
                 session_id = run_response.session_id or self.session_id
-                if session_id:
-                    session = await self.aget_session(session_id=session_id)
-                    if session:
-                        session.upsert_run(run=run_response)
-                        await self._apersist_session_and_run(session=session, run=run_response)
+                session = await self.aget_session(session_id=session_id) if session_id else None
+                self._update_session_metrics(session=session, workflow_run_response=run_response)
+                if session:
+                    session.upsert_run(run=run_response)
+                    await self._apersist_session_and_run(session=session, run=run_response)
 
                 if stream:
 
@@ -10865,7 +10847,7 @@ class Workflow:
         )
 
         # Start the run metrics timer
-        workflow_run_response.metrics = WorkflowMetrics(steps={})
+        workflow_run_response.metrics = _metrics_for_workflow_run(run_id)
         workflow_run_response.metrics.start_timer()
 
         if stream:
@@ -11144,7 +11126,7 @@ class Workflow:
         )
 
         # Start the run metrics timer
-        workflow_run_response.metrics = WorkflowMetrics(steps={})
+        workflow_run_response.metrics = _metrics_for_workflow_run(run_id)
         workflow_run_response.metrics.start_timer()
 
         if stream:
@@ -11478,19 +11460,6 @@ class Workflow:
             "session_id": self.session_id,
         }
 
-    def _calculate_session_metrics_from_workflow_metrics(self, workflow_metrics: WorkflowMetrics) -> RunMetrics:
-        """Calculate session metrics by aggregating all step metrics from workflow metrics"""
-        session_metrics = RunMetrics()
-
-        # Aggregate metrics from all steps
-        for step_name, step_metrics in workflow_metrics.steps.items():
-            if step_metrics.metrics:
-                session_metrics += step_metrics.metrics
-
-        session_metrics.time_to_first_token = None
-
-        return session_metrics
-
     def _get_session_metrics(self, session: WorkflowSession) -> SessionMetrics:
         """Get existing session metrics from the database"""
         if session.session_data and "session_metrics" in session.session_data:
@@ -11502,17 +11471,7 @@ class Workflow:
                     return session_metrics_from_db
                 elif isinstance(session_metrics_from_db, RunMetrics):
                     # Convert legacy RunMetrics to SessionMetrics
-                    return SessionMetrics(
-                        input_tokens=session_metrics_from_db.input_tokens,
-                        output_tokens=session_metrics_from_db.output_tokens,
-                        total_tokens=session_metrics_from_db.total_tokens,
-                        audio_input_tokens=session_metrics_from_db.audio_input_tokens,
-                        audio_output_tokens=session_metrics_from_db.audio_output_tokens,
-                        audio_total_tokens=session_metrics_from_db.audio_total_tokens,
-                        cache_read_tokens=session_metrics_from_db.cache_read_tokens,
-                        cache_write_tokens=session_metrics_from_db.cache_write_tokens,
-                        reasoning_tokens=session_metrics_from_db.reasoning_tokens,
-                    )
+                    return SessionMetrics.from_dict(session_metrics_from_db.to_dict())
         return SessionMetrics()
 
     def _log_run_outcome(self, run: WorkflowRunOutput) -> None:
@@ -11527,8 +11486,19 @@ class Workflow:
             message = f"Workflow {outcome}: {self.id or self.name} run={run.run_id}{elapsed}"
             log_debug(message)
 
-    def _update_session_metrics(self, session: WorkflowSession, workflow_run_response: WorkflowRunOutput):
-        """Calculate and update session metrics - convert run Metrics to SessionMetrics."""
+    def _update_session_metrics(self, session: Optional[WorkflowSession], workflow_run_response: WorkflowRunOutput):
+        """Finalize run metrics and add them to the session when available."""
+        # Capture usage before review can discard an output or retry the step.
+        if workflow_run_response.step_results and (
+            workflow_run_response.status in (RunStatus.error, RunStatus.paused)
+            or workflow_run_response.cancellation_stage == CancellationStage.paused
+        ):
+            workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                workflow_run_response.step_results, workflow_run_response.metrics
+            )
+        if session is None:
+            return
+
         # Pauses are reported by save_paused_session; the enclosing non-stream
         # finalizer may aggregate the same paused run again.
         if workflow_run_response.status != RunStatus.paused:
@@ -11538,8 +11508,12 @@ class Workflow:
 
         # If workflow has metrics, convert and add them to session metrics
         if workflow_run_response.metrics:
-            run_metrics = self._calculate_session_metrics_from_workflow_metrics(workflow_run_response.metrics)  # type: ignore[arg-type]
-            session_metrics.accumulate_from_run(run_metrics)
+            metrics = workflow_run_response.metrics
+            new_steps = list(metrics.steps.values())[metrics._session_step_count :]
+            for step in new_steps:
+                if step.metrics:
+                    session_metrics.accumulate_from_run(step.metrics)
+            metrics._session_step_count = len(metrics.steps)
 
         # Store updated session metrics
         if not session.session_data:

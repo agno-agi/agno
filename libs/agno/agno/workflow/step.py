@@ -94,6 +94,7 @@ from agno.workflow.types import (
     StepRequirement,
     StepType,
     UserInputField,
+    WorkflowMetrics,
 )
 
 if TYPE_CHECKING:
@@ -231,6 +232,16 @@ _MAX_NESTED_WORKFLOW_DEPTH = 10
 # Use ContextVar instead of threading.local so depth is isolated per coroutine/task,
 # not per thread. This prevents concurrent async workflows from interfering with each other.
 _nested_workflow_depth: contextvars.ContextVar[int] = contextvars.ContextVar("_nested_workflow_depth", default=0)
+_nested_workflow_metrics: contextvars.ContextVar[Optional[Tuple[str, WorkflowMetrics]]] = contextvars.ContextVar(
+    "_nested_workflow_metrics", default=None
+)
+
+
+def _metrics_for_workflow_run(run_id: str) -> WorkflowMetrics:
+    # Only the specific nested call shares its attempt metrics with the parent.
+    attempt = _nested_workflow_metrics.get()
+    return attempt[1] if attempt is not None and attempt[0] == run_id else WorkflowMetrics(steps={})
+
 
 StepExecutor = Callable[
     [StepInput],
@@ -2934,6 +2945,10 @@ class Step:
                 response.step_type = StepType.STEP
             response.executor_type = self._executor_type
             response.executor_name = self.executor_name
+            # The inner and outer workflows both save this usage. Give each
+            # function invocation one identity, preserving any supplied run ID.
+            if self._executor_type == "function" and response.metrics and not response.step_run_id:
+                response.step_run_id = getattr(response.metrics, "_run_id", None) or str(uuid4())
             return response
 
         # Extract media from response
@@ -3065,6 +3080,30 @@ class Step:
             return aggregated
         return None
 
+    @contextmanager
+    def _nested_attempt(self, parent: Optional[WorkflowRunOutput]) -> Iterator[str]:
+        """Keep the attempt's usage even if the nested workflow raises before returning a result."""
+        # Guard against circular or excessively deep nesting
+        current_depth = _nested_workflow_depth.get()
+        if current_depth >= _MAX_NESTED_WORKFLOW_DEPTH:
+            raise ValueError(
+                f"Step '{self.name}': Maximum nested workflow depth ({_MAX_NESTED_WORKFLOW_DEPTH}) exceeded. "
+                "This may indicate circular workflow nesting."
+            )
+        _nested_workflow_depth.set(current_depth + 1)
+
+        nested_run_id = str(uuid4())
+        metrics = WorkflowMetrics(steps={})
+        previous = _nested_workflow_metrics.get()
+        _nested_workflow_metrics.set((nested_run_id, metrics))
+        try:
+            yield nested_run_id
+        finally:
+            _nested_workflow_metrics.set(previous)
+            _nested_workflow_depth.set(current_depth)
+            if parent is not None and parent.metrics is not None:
+                parent.metrics._add_steps(metrics.steps.values())
+
     def _execute_nested_workflow(
         self,
         step_input: StepInput,
@@ -3082,17 +3121,9 @@ class Step:
         if not isinstance(self.workflow, Workflow):
             raise ValueError("Workflow executor is not a Workflow instance")
 
-        # Guard against circular or excessively deep nesting
-        current_depth = _nested_workflow_depth.get()
-        if current_depth >= _MAX_NESTED_WORKFLOW_DEPTH:
-            raise ValueError(
-                f"Step '{self.name}': Maximum nested workflow depth ({_MAX_NESTED_WORKFLOW_DEPTH}) exceeded. "
-                "This may indicate circular workflow nesting."
-            )
-        _nested_workflow_depth.set(current_depth + 1)
-
-        try:
+        with self._nested_attempt(workflow_run_response) as nested_run_id:
             return self._execute_nested_workflow_inner(
+                nested_run_id=nested_run_id,
                 step_input=step_input,
                 session_id=session_id,
                 user_id=user_id,
@@ -3102,11 +3133,10 @@ class Step:
                 workflow_media_storage=workflow_media_storage,
                 background_tasks=background_tasks,
             )
-        finally:
-            _nested_workflow_depth.set(current_depth)
 
     def _execute_nested_workflow_inner(
         self,
+        nested_run_id: str,
         step_input: StepInput,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -3128,7 +3158,6 @@ class Step:
         log_debug(f"Executing nested workflow: {self.workflow.name}")
         self._rehydrate_step_input_media(step_input, workflow_media_storage)
 
-        nested_run_id = str(uuid4())
         if workflow_run_response is not None and workflow_run_response.run_id:
             register_member_run(workflow_run_response.run_id, nested_run_id)
 
@@ -3203,17 +3232,9 @@ class Step:
         if not isinstance(self.workflow, Workflow):
             raise ValueError("Workflow executor is not a Workflow instance")
 
-        # Guard against circular or excessively deep nesting
-        current_depth = _nested_workflow_depth.get()
-        if current_depth >= _MAX_NESTED_WORKFLOW_DEPTH:
-            raise ValueError(
-                f"Step '{self.name}': Maximum nested workflow depth ({_MAX_NESTED_WORKFLOW_DEPTH}) exceeded. "
-                "This may indicate circular workflow nesting."
-            )
-        _nested_workflow_depth.set(current_depth + 1)
-
-        try:
+        with self._nested_attempt(workflow_run_response) as nested_run_id:
             yield from self._execute_nested_workflow_stream_inner(
+                nested_run_id=nested_run_id,
                 step_input=step_input,
                 session_id=session_id,
                 user_id=user_id,
@@ -3224,11 +3245,10 @@ class Step:
                 stream_events=stream_events,
                 background_tasks=background_tasks,
             )
-        finally:
-            _nested_workflow_depth.set(current_depth)
 
     def _execute_nested_workflow_stream_inner(
         self,
+        nested_run_id: str,
         step_input: StepInput,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -3252,7 +3272,6 @@ class Step:
         log_debug(f"Executing nested workflow (streaming): {self.workflow.name}")
         self._rehydrate_step_input_media(step_input, workflow_media_storage)
 
-        nested_run_id = str(uuid4())
         if workflow_run_response is not None and workflow_run_response.run_id:
             register_member_run(workflow_run_response.run_id, nested_run_id)
 
@@ -3359,17 +3378,9 @@ class Step:
         if not isinstance(self.workflow, Workflow):
             raise ValueError("Workflow executor is not a Workflow instance")
 
-        # Guard against circular or excessively deep nesting
-        current_depth = _nested_workflow_depth.get()
-        if current_depth >= _MAX_NESTED_WORKFLOW_DEPTH:
-            raise ValueError(
-                f"Step '{self.name}': Maximum nested workflow depth ({_MAX_NESTED_WORKFLOW_DEPTH}) exceeded. "
-                "This may indicate circular workflow nesting."
-            )
-        _nested_workflow_depth.set(current_depth + 1)
-
-        try:
+        with self._nested_attempt(workflow_run_response) as nested_run_id:
             return await self._aexecute_nested_workflow_inner(
+                nested_run_id=nested_run_id,
                 step_input=step_input,
                 session_id=session_id,
                 user_id=user_id,
@@ -3379,11 +3390,10 @@ class Step:
                 workflow_media_storage=workflow_media_storage,
                 background_tasks=background_tasks,
             )
-        finally:
-            _nested_workflow_depth.set(current_depth)
 
     async def _aexecute_nested_workflow_inner(
         self,
+        nested_run_id: str,
         step_input: StepInput,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -3405,7 +3415,6 @@ class Step:
         log_debug(f"Executing nested workflow (async): {self.workflow.name}")
         await self._arehydrate_step_input_media(step_input, workflow_media_storage)
 
-        nested_run_id = str(uuid4())
         if workflow_run_response is not None and workflow_run_response.run_id:
             await aregister_member_run(workflow_run_response.run_id, nested_run_id)
 
@@ -3480,17 +3489,9 @@ class Step:
         if not isinstance(self.workflow, Workflow):
             raise ValueError("Workflow executor is not a Workflow instance")
 
-        # Guard against circular or excessively deep nesting
-        current_depth = _nested_workflow_depth.get()
-        if current_depth >= _MAX_NESTED_WORKFLOW_DEPTH:
-            raise ValueError(
-                f"Step '{self.name}': Maximum nested workflow depth ({_MAX_NESTED_WORKFLOW_DEPTH}) exceeded. "
-                "This may indicate circular workflow nesting."
-            )
-        _nested_workflow_depth.set(current_depth + 1)
-
-        try:
+        with self._nested_attempt(workflow_run_response) as nested_run_id:
             async for event in self._aexecute_nested_workflow_stream_inner(
+                nested_run_id=nested_run_id,
                 step_input=step_input,
                 session_id=session_id,
                 user_id=user_id,
@@ -3502,11 +3503,10 @@ class Step:
                 background_tasks=background_tasks,
             ):
                 yield event
-        finally:
-            _nested_workflow_depth.set(current_depth)
 
     async def _aexecute_nested_workflow_stream_inner(
         self,
+        nested_run_id: str,
         step_input: StepInput,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -3530,7 +3530,6 @@ class Step:
         log_debug(f"Executing nested workflow (async streaming): {self.workflow.name}")
         await self._arehydrate_step_input_media(step_input, workflow_media_storage)
 
-        nested_run_id = str(uuid4())
         if workflow_run_response is not None and workflow_run_response.run_id:
             await aregister_member_run(workflow_run_response.run_id, nested_run_id)
 

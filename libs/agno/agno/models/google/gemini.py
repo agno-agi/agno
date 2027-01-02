@@ -20,6 +20,7 @@ from agno.models.base import Model, RetryableModelProviderError
 from agno.models.google.utils import MALFORMED_FUNCTION_CALL_GUIDANCE, GeminiFinishReason, get_mime_type
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse
+from agno.pricing import _price_model_usage
 from agno.run.agent import RunOutput
 from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
@@ -148,6 +149,7 @@ class Gemini(Model):
 
     # Gemini returns cumulative token counts in each streaming chunk, so only collect on final chunk
     collect_metrics_on_completion: bool = True
+    _cumulative_stream_usage = True
 
     # Client parameters
     credentials: Optional[Credentials] = None
@@ -1570,9 +1572,11 @@ class Gemini(Model):
             if citations.raw or citations.urls:
                 model_response.citations = citations
 
-            # Extract usage metadata if present
-            if self._should_collect_metrics(response_delta, candidate) and response_delta.usage_metadata is not None:
-                model_response.response_usage = self._get_metrics(response_delta.usage_metadata)
+        # A final usage-only chunk may arrive after the last candidate.
+        if getattr(response_delta, "usage_metadata", None) is not None and (
+            not response_delta.candidates or self._should_collect_metrics(response_delta, response_delta.candidates[0])
+        ):
+            model_response.response_usage = self._get_metrics(response_delta.usage_metadata)
 
         return model_response
 
@@ -1639,17 +1643,26 @@ class Gemini(Model):
         metrics = MessageMetrics()
 
         metrics.input_tokens = response_usage.prompt_token_count or 0
+        tool_tokens = getattr(response_usage, "tool_use_prompt_token_count", None)
+        if isinstance(tool_tokens, int):
+            metrics.input_tokens += tool_tokens
+        for field in ("prompt_tokens_details", "tool_use_prompt_tokens_details"):
+            for detail in getattr(response_usage, field, None) or ():
+                if detail.modality == "AUDIO":
+                    metrics.audio_input_tokens += detail.token_count or 0
+        metrics.audio_total_tokens = metrics.audio_input_tokens
         metrics.output_tokens = response_usage.candidates_token_count or 0
         if response_usage.thoughts_token_count is not None:
             metrics.reasoning_tokens = response_usage.thoughts_token_count or 0
-        metrics.total_tokens = metrics.input_tokens + metrics.output_tokens
+        metrics.total_tokens = metrics.input_tokens + metrics.output_tokens + metrics.reasoning_tokens
 
         metrics.cache_read_tokens = response_usage.cached_content_token_count or 0
 
         if response_usage.traffic_type is not None:
             metrics.provider_metrics = {"traffic_type": response_usage.traffic_type}
 
-        return metrics
+        metrics.cost = getattr(response_usage, "cost", None)
+        return _price_model_usage(self, metrics, getattr(response_usage, "service_tier", None))
 
     def create_file_search_store(
         self, display_name: Optional[str] = None, embedding_model: Optional[str] = None

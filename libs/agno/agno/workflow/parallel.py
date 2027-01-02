@@ -290,6 +290,8 @@ class Parallel:
             and total_metrics.output_tokens == 0
             and total_metrics.total_tokens == 0
             and total_metrics.duration is None
+            and not total_metrics.priced_calls
+            and not total_metrics.unpriced_calls
         ):
             return None
 

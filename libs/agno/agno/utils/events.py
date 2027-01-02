@@ -115,6 +115,7 @@ def create_run_started_event(from_run_response: RunOutput) -> RunStartedEvent:
 
 
 def create_team_run_completed_event(from_run_response: TeamRunOutput) -> TeamRunCompletedEvent:
+    from_run_response._include_member_metrics()
     return TeamRunCompletedEvent(
         session_id=from_run_response.session_id,
         team_id=from_run_response.team_id,  # type: ignore

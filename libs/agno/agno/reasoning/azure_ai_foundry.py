@@ -29,9 +29,9 @@ def get_ai_foundry_reasoning(
 
     # Accumulate reasoning agent metrics into the parent run_metrics
     if run_metrics is not None:
-        from agno.metrics import accumulate_eval_metrics
+        from agno.metrics import _accumulate_reasoning_metrics
 
-        accumulate_eval_metrics(reasoning_agent_response.metrics, run_metrics, prefix="reasoning")
+        _accumulate_reasoning_metrics(reasoning_agent_response, run_metrics)
 
     reasoning_content: str = ""
     # We use the normal content as no reasoning content is returned
@@ -63,9 +63,9 @@ async def aget_ai_foundry_reasoning(
 
     # Accumulate reasoning agent metrics into the parent run_metrics
     if run_metrics is not None:
-        from agno.metrics import accumulate_eval_metrics
+        from agno.metrics import _accumulate_reasoning_metrics
 
-        accumulate_eval_metrics(reasoning_agent_response.metrics, run_metrics, prefix="reasoning")
+        _accumulate_reasoning_metrics(reasoning_agent_response, run_metrics)
 
     reasoning_content: str = ""
     if reasoning_agent_response.content is not None:
@@ -86,6 +86,7 @@ async def aget_ai_foundry_reasoning(
 def get_ai_foundry_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    run_metrics: Optional["RunMetrics"] = None,
 ) -> Iterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Azure AI Foundry model.
@@ -97,6 +98,7 @@ def get_ai_foundry_reasoning_stream(
         - During streaming: (reasoning_content_delta, None)
         - At the end: (None, final_message)
     """
+    from agno.metrics import _accumulate_reasoning_metrics
     from agno.run.agent import RunEvent
 
     reasoning_content: str = ""
@@ -114,7 +116,7 @@ def get_ai_foundry_reasoning_stream(
                         reasoning_content += event.content
                         yield (event.content, None)
                 elif event.event == RunEvent.run_completed:
-                    pass
+                    _accumulate_reasoning_metrics(event, run_metrics)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return
@@ -132,6 +134,7 @@ def get_ai_foundry_reasoning_stream(
 async def aget_ai_foundry_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    run_metrics: Optional["RunMetrics"] = None,
 ) -> AsyncIterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Azure AI Foundry model asynchronously.
@@ -143,6 +146,7 @@ async def aget_ai_foundry_reasoning_stream(
         - During streaming: (reasoning_content_delta, None)
         - At the end: (None, final_message)
     """
+    from agno.metrics import _accumulate_reasoning_metrics
     from agno.run.agent import RunEvent
 
     reasoning_content: str = ""
@@ -160,7 +164,7 @@ async def aget_ai_foundry_reasoning_stream(
                         reasoning_content += event.content
                         yield (event.content, None)
                 elif event.event == RunEvent.run_completed:
-                    pass
+                    _accumulate_reasoning_metrics(event, run_metrics)
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return

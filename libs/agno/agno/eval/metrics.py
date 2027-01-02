@@ -55,7 +55,11 @@ class Metric:
             passed = (
                 value is not None
                 and (not require_all or len(observed) == len(values))
-                and (value >= self.threshold if self.direction == "min" else value <= self.threshold)
+                and (
+                    (value >= self.threshold if self.direction == "min" else value <= self.threshold)
+                    # Summed USD charges can exceed an inclusive limit by a rounding error.
+                    or (self.unit == "USD" and math.isclose(value, self.threshold, rel_tol=1e-12))
+                )
             )
         params: dict[str, Any] = asdict(self) if is_dataclass(self) else {}
         return MetricResult(

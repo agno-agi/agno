@@ -978,7 +978,7 @@ def _run_tasks_stream(
                     store_events=team.store_events,
                 )
             try:
-                team.session_summary_manager.create_session_summary(session=session)
+                team.session_summary_manager.create_session_summary(session=session, run_metrics=run_response.metrics)
             except Exception as e:
                 log_warning(f"Error in session summary creation: {str(e)}")
             if stream_events:
@@ -2122,8 +2122,7 @@ def run_dispatch(
         run_response.model_provider = team.model.provider if team.model is not None else None
 
         # Start the run metrics timer, to calculate the run duration
-        run_response.metrics = RunMetrics()
-        run_response.metrics.start_timer()
+        run_response.metrics = RunMetrics._start(run_response.run_id)
     except Exception:
         cleanup_run(run_id)
         raise
@@ -2952,7 +2951,9 @@ async def _arun_tasks_stream(
                     store_events=team.store_events,
                 )
             try:
-                await team.session_summary_manager.acreate_session_summary(session=team_session)
+                await team.session_summary_manager.acreate_session_summary(
+                    session=team_session, run_metrics=run_response.metrics
+                )
             except Exception as e:
                 log_warning(f"Error in session summary creation: {str(e)}")
             if stream_events:
@@ -4359,8 +4360,7 @@ def arun_dispatch(  # type: ignore
     run_response.model_provider = team.model.provider if team.model is not None else None
 
     # Start the run metrics timer, to calculate the run duration
-    run_response.metrics = RunMetrics()
-    run_response.metrics.start_timer()
+    run_response.metrics = RunMetrics._start(run_response.run_id)
 
     # Background execution: return immediately with PENDING status
     if background:
@@ -4743,6 +4743,7 @@ def _cleanup_and_store(
     from agno.run.approval import update_approval_run_status
     from agno.team._session import update_session_metrics
 
+    run_response._include_member_metrics()
     # Stop the timer for the Run duration, before the storage copy is taken.
     if run_response.metrics:
         run_response.metrics.stop_timer()
@@ -4824,6 +4825,7 @@ async def _acleanup_and_store(
     from agno.run.approval import aupdate_approval_run_status
     from agno.team._session import update_session_metrics
 
+    run_response._include_member_metrics()
     # Stop the timer for the Run duration, before the storage copy is taken.
     if run_response.metrics:
         run_response.metrics.stop_timer()
@@ -7337,12 +7339,7 @@ def _fork_team_run(run_response: "TeamRunOutput", message_index: int) -> "TeamRu
     forked.forked_from_message_index = message_index
     # A new run of this session, counted here: only runs copied from the session it was forked from are counted there
     forked.forked_from_session_id = None
-    forked.metrics = RunMetrics()
-    # Start the fork's duration timer now (dispatch-level, same granularity as
-    # the run path). The fresh RunMetrics has no timer and the continue path
-    # never starts one, so without this the fork's RunCompleted event has no
-    # duration (stop_timer only sets duration when a timer was started).
-    forked.metrics.start_timer()
+    forked.metrics = RunMetrics._start(forked.run_id)
     forked.created_at = int(_time())
     # Fork is a new run — don't inherit the parent's events. With
     # store_events=True the new run's events would otherwise be the parent's
@@ -7379,8 +7376,7 @@ def _apply_continue_modifiers_team(
     if run_response.forked_from_session_id:
         run_response.forked_from_session_id = None
         run_response.forked_from_message_index = len(run_response.messages or [])
-        run_response.metrics = RunMetrics()
-        run_response.metrics.start_timer()
+        run_response.metrics = RunMetrics._start(run_response.run_id)
     return run_response
 
 

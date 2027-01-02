@@ -11,7 +11,7 @@ from agno.db.utils import (
     COMPONENT_METRICS_KEY_COLUMNS,
     METRICS_COST_FIELDS,
     METRICS_TOKEN_DETAILS_FIELDS,
-    METRICS_TOKEN_FIELDS,
+    METRICS_USAGE_FIELDS,
     build_aggregate_metrics_row,
     metrics_day_ranges,
 )
@@ -679,7 +679,7 @@ def build_metrics_by_owner_queries(
         table.c.component_type,
         func.sum(table.c.sessions_count).label("sessions_count"),
         func.sum(table.c.runs_count).label("runs_count"),
-        *[func.sum(_metrics_column(table, field)).label(field) for field in [*METRICS_TOKEN_FIELDS, "cost"]],
+        *[func.sum(_metrics_column(table, field)).label(field) for field in [*METRICS_USAGE_FIELDS, "cost"]],
         func.min(table.c.created_at).label("created_at"),
         func.max(table.c.updated_at).label("updated_at"),
     ).where(*filters)

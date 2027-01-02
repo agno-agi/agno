@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from agno.metrics import RunMetrics
 from agno.os.utils import format_duration_ms
 
 
@@ -91,8 +92,11 @@ class TraceNode(BaseModel):
             if run_id := span.attributes.get("agno.run.id"):
                 metadata["run_id"] = run_id
 
-        elif span_kind == "LLM":
-            if model_name := span.attributes.get("llm.model_name"):
+        elif span_kind in ("LLM", "EMBEDDING"):
+            if span.attributes.get("llm.cost.total") is not None:
+                metadata["cost"] = span.attributes["llm.cost.total"]
+                metadata["cost_source"] = span.attributes.get("agno.cost.source", "provider")
+            if model_name := span.attributes.get("llm.model_name") or span.attributes.get("embedding.model_name"):
                 metadata["model"] = model_name
             if input_tokens := span.attributes.get("llm.token_count.prompt"):
                 metadata["input_tokens"] = input_tokens
@@ -327,6 +331,24 @@ class TraceDetail(BaseModel):
                 spans_map[parent_id] = []
             spans_map[parent_id].append(span)
 
+        def request_cost(span: Any) -> RunMetrics:
+            # A gateway can wrap the instrumented client through intermediate chain spans.
+            # Count the leaf requests, even when intermediates have no usage attributes.
+            totals = RunMetrics()
+            for child in spans_map.get(span.span_id, []):
+                totals._merge_cost(request_cost(child))
+            if span.attributes.get("openinference.span.kind") not in ("LLM", "EMBEDDING"):
+                return totals
+            amount = span.attributes.get("llm.cost.total")
+            if totals.priced_calls or (totals.unpriced_calls and amount is None):
+                return totals
+            return RunMetrics(
+                cost=amount,
+                cost_source=span.attributes.get("agno.cost.source"),
+                priced_calls=int(amount is not None),
+                unpriced_calls=int(amount is None),
+            )
+
         # Extract step_types list from workflow root span for index-based matching
         step_types_list: List[str] = []
         root_spans = spans_map.get(None, [])
@@ -361,7 +383,11 @@ class TraceDetail(BaseModel):
             # For root span, create custom metadata with token totals
             if is_root:
                 # Build simplified metadata for root with token totals
-                root_metadata: Dict[str, Any] = {}
+                root_metadata: Dict[str, Any] = request_cost(span).to_dict()
+                if "cost" in root_metadata:
+                    root_metadata["cost_subtotal" if root_metadata.get("unpriced_calls") else "total_cost"] = (
+                        root_metadata.pop("cost")
+                    )
                 if total_input_tokens > 0:
                     root_metadata["total_input_tokens"] = total_input_tokens
                 if total_output_tokens > 0:
