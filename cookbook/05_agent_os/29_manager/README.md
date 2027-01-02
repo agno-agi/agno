@@ -117,6 +117,76 @@ To try the notebook and memory tools:
 Each serving example uses its own SQLite file under `tmp/`, so conversations,
 notes and published components persist between runs. Use PostgreSQL in production.
 
+## Manage saved evals in chat
+
+Enable `OSManager(manage_evals=True)` on an AgentOS with a local SQLite or
+PostgreSQL database. This adds three tools to Platform Builder. Super Agent
+delegates eval work to it. To give the same tools to another agent, use
+`from agno.tools.eval import EvalTools` and pass `EvalTools(agent_os)`.
+
+- “Save an eval for preferences across sessions. Include a same-session control.”
+  The builder can find an existing suite with `get_evals` and create or replace
+  its cases with `save_eval_suite`. An edit requires the revision it read.
+  Add independent checks or a new conversation directly. Changing, removing or
+  reordering existing cases, or adding to an existing conversation, pauses the
+  run once for the whole edit. Render the `eval_suite_edit` field description
+  as plain text and set `approve_eval_edit` to a boolean in the paused tool's
+  input schema before continuing the run. Only an explicit yes applies that
+  proposal at that revision. Synchronous calls refuse protected edits.
+- “Run that suite against Docs Agent.” `run_eval_suite` runs the selected
+  revision in the foreground and returns a summary and run ID. A conversation
+  label links turns inside one execution. Give each reader turn its own case.
+  Every turn is scored. For a routing test, start with a question that needs
+  a specific guide. A statement of preference alone may need no lookup.
+  For tool routing, use `expected_tool_calls` alone. Set `allow_additional_tool_calls=False`
+  to reject calls to other tools. The default allows extra tools. Both live and saved
+  results show the rule used for each case. Adding `criteria` runs a model judge.
+- “Compare it with the previous run.” Use `get_evals` with two run IDs, or pass
+  `compare_with` when running. Both runs must belong to the same suite.
+  After an edit, the comparison reports changed checks separately and compares
+  the cases that still match.
+
+Give maintainers `evals:read`, `evals:write` and run permission for each target.
+Use synthetic cases and test-safe targets. Test sessions are fresh, but real
+tools can still write to external services and model calls can incur charges.
+Each chat execution runs at most 20 cases by default. For a larger suite,
+pass `tag` or `case_name` to `run_eval_suite`. Earlier turns in a selected
+conversation run in order and count toward that limit.
+
+Run `python cookbook/05_agent_os/29_manager/manager_evals.py` offline. Scripted
+models drive real manager chat requests and database operations. With private
+history, Studio copy and pinned eval targets available it also reviews a
+synthetic reader conversation and compares two unpublished drafts.
+
+For live testing, set `OPENAI_API_KEY` and add `--chat`. This mode makes paid
+OpenAI Responses calls with `gpt-6.1-terra` for the synthetic reader, Super Agent,
+Platform Builder and evaluated agents. Use only synthetic data. The demo uses
+a temporary database and short-lived local tokens. The reader can run Docs Agent.
+The editor can run Super Agent and the test targets, read the registry, manage
+evals and components, and propose Backlog Tasks.
+
+With history review installed, this isolated demo opts into `review_history=True`
+to review the signed-in synthetic reader with `agents:docs-agent:read-history`.
+The trusted reviewer model receives private evidence. A streaming review pauses
+once to show a private batch. Select numbers, type `all` or press Enter to discard.
+The client sends the decision separately and continues the same chat.
+If history review is unavailable, start with an explicit request for a suite.
+
+1. “Review last week's Docs Agent conversations. What went wrong for readers and what eval would you recommend?”
+2. “Propose one Backlog Task for that issue. Save a regression eval with two related turns and an independent control. Check tool selection only. Show me the cases.”
+3. Type `/restart` and ask “Run the saved suite against the original Docs Agent and show the actual and expected tools.”
+4. “Copy Docs Agent into Studio as docs-agent-studio. Test the unchanged draft v1 on the same suite. Keep it unpublished.”
+5. “If v1 reproduced the failure, improve its instructions in a new draft v2 and test it. Keep both versions unpublished.”
+6. “Compare the saved results for v1 and v2. What improved or regressed?”
+
+Steps 4–6 require Studio copy and pinned eval targets. Saved suite revisions
+are ready to run with appropriate access. Publishing a Studio agent is a
+separate decision.
+
+Type `/quit` to discard the temporary SQLite database. The example deliberately
+routes all preference questions to the history guide at first. The checks measure
+which guide was called. They do not evaluate the accuracy of the answer.
+
 ## Check regular-user access without a model call
 
 Set `JWT_VERIFICATION_KEY` to a local development signing key of at least 32

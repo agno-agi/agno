@@ -340,10 +340,19 @@ def _new_queued_run_id() -> str:
 
 def _stamp_job_context(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Record the submitting caller and schedule for this turn of a durable run."""
+    from copy import deepcopy
+
+    from agno.os.authz.run_context import _OVERRIDES_KEY, _request_overrides
     from agno.run.authorization import stamp_authorization
     from agno.run.schedule import SCHEDULE_ID_KEY, current_schedule_id
 
     stamped = stamp_authorization(payload, include_trusted=True)
+    # Authentication-only JWTs have no authorization snapshot. Carry verified
+    # session and tenant constraints separately from caller-supplied run kwargs.
+    stamped.pop(_OVERRIDES_KEY, None)
+    resolve = _request_overrides.get()
+    if resolve and (overrides := resolve()):
+        stamped[_OVERRIDES_KEY] = deepcopy(overrides)
     stamped.pop(SCHEDULE_ID_KEY, None)
     schedule_id = current_schedule_id()
     if schedule_id is not None:
@@ -2904,7 +2913,7 @@ class QueueWorker:
                 (job.get("payload") or {}).get("serialize_session") is True and store_serializes_sessions(self.store)
             ),
         ) as ownership:
-            from agno.os.authz.run_context import restore_authorization
+            from agno.os.authz.run_context import _job_overrides, restore_authorization
             from agno.run.authorization import AUTHORIZATION_KEY, _confirmation_scope, authorization_scope
             from agno.run.schedule import SCHEDULE_ID_KEY, schedule_dispatch
 
@@ -2924,6 +2933,7 @@ class QueueWorker:
                 )
             try:
                 with (
+                    _job_overrides(authority_payload),
                     schedule_dispatch(lambda: authority_payload.get(SCHEDULE_ID_KEY)),
                     _confirmation_scope((payload.get("continue") or {}).get("_agno_confirmation")),
                     authorization_scope(lambda: authority),
@@ -3853,11 +3863,12 @@ async def acontinue_via_queue(
 
     continue_payload = _stamp_job_context(continue_payload)
     if as_submitted:
+        from agno.os.authz.run_context import _OVERRIDES_KEY
         from agno.run.authorization import AUTHORIZATION_KEY
         from agno.run.schedule import SCHEDULE_ID_KEY
 
         submitted = job.get("payload") or {}
-        for key in (AUTHORIZATION_KEY, SCHEDULE_ID_KEY):
+        for key in (AUTHORIZATION_KEY, SCHEDULE_ID_KEY, _OVERRIDES_KEY):
             # An absent key stays absent: the worker reads its own default for it.
             continue_payload.pop(key, None)
             if key in submitted:

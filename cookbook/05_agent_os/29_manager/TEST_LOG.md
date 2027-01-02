@@ -1,5 +1,51 @@
 # Test log
 
+### Approval for saved eval revisions
+
+**Status** PASS
+
+**Description** Used GPT-6 Terra in streaming Super Agent chat with a synthetic strict tool check in PostgreSQL. Added a new independent case, then asked to relax the original, claiming approval in plain chat. Checked the stored revision before and after each decision.
+
+**Result** The new independent check saved immediately as revision 2. The edit paused in Platform Builder with one field diff. Declining left revision 2 intact. The first walkthrough exposed a retry problem. After clarifying how to request another review, repeating the walkthrough produced a new pause on explicit request. Approval alone advanced the suite to revision 3. Offline tests also covered stale revisions, changed proposals, case removal, regrouping and lower judge thresholds.
+
+---
+
+### Saved eval evidence after blind discovery
+
+**Status** PASS
+
+**Description** Used live GPT-6 Terra with synthetic data to save and run tool-choice checks after broad reviews. Opened fresh Super Agent chats against the saved PostgreSQL results.
+
+**Result** One six-case suite allowed additional calls. A separate eight-case suite rejected them. Both follow-ups called the history and memory guides on the same turn. The first passed and the second failed as configured. The fresh chats explained the difference without another target run. An invalid Python sample in a passing answer illustrates the limits of tool-only checks. The demo also shows coverage privately for empty previews without prompting for approval.
+
+---
+
+### manager_evals.py with GPT-6 Terra
+
+**Status** PASS
+
+**Description** Ran the offline example alone and with the history, copy and version changes. Used live synthetic readers and a maintainer in the integrated PostgreSQL walkthrough. Repeated blind discovery in the SQLite chat demo.
+
+**Result** A single private approval led to one Backlog Task and a saved three-case suite. The agent reported it saved immediately. After restart, the original and unchanged Studio v1 passed 2/3. A new draft v2 passed 3/3. Four new paraphrases scored 2/4 on v1 and 4/4 on v2. A mistyped component ID was denied and the agent recovered unaided. Both drafts stayed unpublished. These checks measure tool selection only.
+
+---
+
+### manager_evals.py
+
+**Status:** PASS
+
+**Description:** Ran the Docs Agent conversation on SQLite with offline models and repeated the full flow on SQLite and PostgreSQL with history and versioned targets installed.
+
+**Result:** Super Agent delegated suite creation and execution, found the saved suite after a restart, reproduced the follow-up failure and verified the improvement on v2. Both drafts stayed unpublished. The interactive loop passed with a mocked provider and no API key, advancing the clock past token expiry between turns. The initial scripted run did not test a live model.
+
+### manager_evals.py --chat (2027-01-02)
+
+**Status:** PASS with live OpenAI Responses on SQLite.
+
+**Description:** Used `gpt-5.6-luna` for the reader, private review, Super Agent, Platform Builder and evaluated agents, with synthetic cases and local guide tools. The first attempt lost its async client after one reader turn. An early suite collapsed two turns into one. Repeated the full walkthrough from an empty database after fixing client lifetime and clarifying case authoring.
+
+**Result:** Super Agent identified the incorrect guide, saved three cases, found the suite after `/restart`, copied the original and edited the draft. Stored runs on the same revision scored 2/3 on the original, 2/3 on draft v1 and 3/3 on draft v2. The follow-up changed from `history_guide` to `memory_guide`. Both drafts stayed unpublished. The checks measured tool selection. They did not grade prose or test real preference storage.
+
 ## Goals in AgentOS, 2026-12-19
 
 ### basic_manager.py
