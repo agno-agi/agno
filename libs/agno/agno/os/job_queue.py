@@ -4419,6 +4419,13 @@ async def aaccept_queued_run(
     """
     from agno.db.schemas.jobs import QueuedJob
 
+    # An application workflow may take over the built-in ID between acceptance
+    # and execution. Record which workflow actually validated the request.
+    if component_type == "workflow" and component_id == "manage-knowledge":
+        from agno.os.manager.knowledge import _KnowledgeWorkflow
+
+        payload.setdefault("scope", {})["knowledge_management"] = isinstance(component, _KnowledgeWorkflow)
+
     job = QueuedJob(
         id=run_id,
         component_type=component_type,
@@ -4673,6 +4680,15 @@ async def queue_lifespan(app: Any, agent_os: Any):
         # only through a factory, and vice versa below
         from_db = scope.get("source") == "db"
         from_factory = scope.get("source") == "factory"
+        if component_type == "workflow" and "knowledge_management" in scope:
+            operation = getattr(agent_os, "_knowledge_workflow", None)
+            active = operation is not None and any(candidate is operation for candidate in registry or [])
+            if scope["knowledge_management"] and not active:
+                # After a restart the built-in may never have been registered.
+                handle = operation or Workflow(id=component_id, db=agent_os.db)
+                return UnbuildableComponent("Knowledge management is disabled", handle, permanent=True)
+            if not scope["knowledge_management"] and active and not from_db:
+                return None  # Only a replica with the application workflow can reach its run row.
         for candidate in [] if from_db else registry or []:
             if getattr(candidate, "id", None) != component_id:
                 continue
@@ -4699,9 +4715,15 @@ async def queue_lifespan(app: Any, agent_os: Any):
             else:
                 resolved = candidate
             break
-        # Resync can withdraw knowledge management between submission and claim.
-        # Keep the run's database reachable so the worker can fail it without retrying.
-        if resolved is None and component_type == "workflow" and not from_db and not from_factory:
+        # Older tickets did not distinguish the built-in workflow. Keep its run rows
+        # reachable after opt-out when no other workflow has taken over the ID.
+        if (
+            resolved is None
+            and component_type == "workflow"
+            and not from_db
+            and not from_factory
+            and "knowledge_management" not in scope
+        ):
             operation = getattr(agent_os, "_knowledge_workflow", None)
             if isinstance(operation, Workflow) and operation.id == component_id:
                 return UnbuildableComponent("Knowledge management is disabled", operation, permanent=True)

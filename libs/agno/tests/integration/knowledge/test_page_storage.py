@@ -4739,9 +4739,7 @@ async def test_manager_queued_refresh_rejects_replaced_source(docs_site):
         db=docs.db,
         knowledge=[docs],
         telemetry=False,
-        manager=OSManager(
-            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
-        ),
+        manager=OSManager(model="openai:gpt-5.6-luna", access_docs=False, report_finished_work=False),
     )
     app = server.get_app()
     tools = next(t for t in server.manager.tools if isinstance(t, KnowledgeManagementTools))
@@ -4780,9 +4778,7 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
     os = AgentOS(
         db=docs.db,
         knowledge=[docs, website],
-        manager=OSManager(
-            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
-        ),
+        manager=OSManager(model="openai:gpt-5.6-luna", access_docs=False, report_finished_work=False),
         telemetry=False,
     )
     tools = next(t for t in os.manager.tools if isinstance(t, KnowledgeManagementTools))

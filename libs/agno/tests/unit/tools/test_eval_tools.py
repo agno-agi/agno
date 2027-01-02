@@ -89,7 +89,7 @@ def server(request, tmp_path):
         telemetry=False,
         goals=False,
         user_isolation=True,
-        manager=OSManager(model=model, manage_evals=True, access_docs=False),
+        manager=OSManager(model=model, access_docs=False),
     )
     with TestClient(service.get_app()):
         yield service
@@ -116,10 +116,13 @@ def test_tool_surface_and_parity(server):
             assert {"tag", "case_name"} <= fn.parameters["properties"].keys()
 
 
-def test_opt_in_only(tmp_path):
+def test_opt_out(tmp_path):
     model = LocalModel(id="offline", provider="local")
     app = AgentOS(
-        db=SqliteDb(db_file=str(tmp_path / "opt.db")), goals=False, manager=OSManager(model=model, access_docs=False)
+        db=SqliteDb(db_file=str(tmp_path / "opt.db")),
+        agents=[Agent(id="docs", model=model)],
+        goals=False,
+        manager=OSManager(model=model, access_docs=False, manage_evals=False),
     )
     builder = next(m for m in app.manager.members if m.id == "platform-builder")
     assert not any(isinstance(t, EvalTools) for t in builder.tools)
@@ -233,7 +236,7 @@ def test_run_filters_and_routing_policy_come_from_the_run_snapshot(server):
 
 
 def test_permissions_and_limit_precede_execution(server):
-    tools = EvalTools(server)
+    tools = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
     ctx = actor()
     sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
     for grant in GRANTS:
@@ -400,7 +403,7 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
         db=db,
         agents=[Agent(id="docs", db=db, model=model, tools=[lookup])],
         authorization=False,
-        manager=OSManager(manage_evals=True, access_docs=False, model=Chat(id="chat", provider="local")),
+        manager=OSManager(access_docs=False, model=Chat(id="chat", provider="local")),
         queue=QueueConfig(durable=True, db=InMemoryQueueStore()),
         goals=False,
         telemetry=False,
@@ -536,7 +539,8 @@ def test_delegated_edit_requires_maintainer_decision(tmp_path, approve):
         user_isolation=True,
         goals=False,
         telemetry=False,
-        manager=OSManager(manage_evals=True, access_docs=False, model=Editor(id="editor", provider="local")),
+        agents=[Agent(id="docs", model=LocalModel(id="offline", provider="local"), telemetry=False)],
+        manager=OSManager(access_docs=False, model=Editor(id="editor", provider="local")),
         authorization=Authorization(verification_keys=[secret], algorithm="HS256", audience="test"),
     )
     builder = next(m for m in service.manager.members if m.id == "platform-builder")
@@ -663,3 +667,54 @@ def test_chat_runs_in_the_store_that_saved_the_suite(tmp_path, provision):
         assert run["ok"], run
         assert os_db.get_eval_run(run["run_id"]).eval_input["suite_id"] == sid
         assert agent_db.get_eval_run(run["run_id"]) is None
+
+
+def test_default_evals_honor_target_pre_hooks(server):
+    from agno.exceptions import InputCheckError
+
+    calls = []
+
+    def reject():
+        calls.append("rejected")
+        raise InputCheckError("Test traffic forbidden")
+
+    server.agents[0].pre_hooks = [reject]
+    tools = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
+    ctx = actor()
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    result = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+    assert calls == ["rejected"]
+    assert result["summary"]["passed"] == 0
+    assert not result["cases"][0].get("tools_called")
+
+
+def test_opt_out_revokes_run_copies_but_preserves_standalone_tools(server):
+    managed = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
+    copied = next(t for t in server._manager.builder.deep_copy().tools if isinstance(t, EvalTools))
+    ctx = actor()
+    sid = json.loads(copied.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    server._manager.config.manage_evals = False
+    server.resync(server._manager_app)
+    with pytest.raises(PermissionError, match="disabled"):
+        managed.get_evals(_agno_run_context=ctx)
+    with pytest.raises(PermissionError, match="disabled"):
+        copied.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx)
+    standalone = EvalTools(server)
+    assert json.loads(standalone.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0
+
+
+@pytest.mark.parametrize("target", ["agents", "teams"])
+def test_target_requires_callers_route_permission_as_well_as_api_resource_access(server, target):
+    class ReadOnlyTargets(ScopeAuthorizationProvider):
+        def authorize_route(self, ctx, required_scopes):
+            if ctx.resource_type in ("agents", "teams") and ctx.action == "run":
+                return False
+            return super().authorize_route(ctx, required_scopes)
+
+    tools = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
+    ctx = actor()
+    ctx.authorization = RunAuthorization(ReadOnlyTargets(), ctx.authorization.context)
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    with pytest.raises(PermissionError, match=f"{target}:docs:run"):
+        tools.run_eval_suite(sid, 1, _agno_run_context=ctx, **{"agent_id" if target == "agents" else "team_id": "docs"})
+    assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=ctx))["total"] == 0

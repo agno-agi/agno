@@ -150,6 +150,12 @@ class PublicSurface:
             )
         if min(self.max_body_bytes, self.max_run_seconds, self.max_output_bytes, self.max_active_runs) <= 0:
             raise ValueError("PublicSurface request bounds must be positive")
+
+        def private(component: Any) -> bool:
+            return getattr(component, "_private_management", False) is True or (
+                agent_os._manager is not None and agent_os._manager.owns(component)
+            )
+
         for field_name, kind in (("agents", Agent), ("workflows", Workflow), ("teams", Team)):
             registered = getattr(agent_os, field_name)
             selected: List[Any] = []
@@ -163,6 +169,8 @@ class PublicSurface:
             for component in getattr(self, field_name):
                 if not isinstance(component, kind) or not any(component is entry for entry in registered or []):
                     raise ValueError("PublicSurface must select registered objects of the matching component kind")
+                if private(component):
+                    raise ValueError("PublicSurface cannot expose Super Agent or its management workflow")
                 if not component.id or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", component.id):
                     raise ValueError("PublicSurface requires stable component IDs")
                 if not any(component is entry for entry in selected):
@@ -174,7 +182,14 @@ class PublicSurface:
                 raise ValueError("Public MCP requires MCPConfig(tools=[...], default_tools=False, stateless=True)")
             from agno.os.mcp import _enabled_builtin_tags, _split_tool_entries
 
-            _, exposures = _split_tool_entries(config, agent_os)
+            custom, exposures = _split_tool_entries(config, agent_os)
+            if any(private(component) for _, component, _ in exposures):
+                raise ValueError("Public MCP cannot expose Super Agent or its management workflow")
+            for tool in custom:
+                entrypoint = getattr(tool, "entrypoint", tool)
+                owner = getattr(entrypoint, "__self__", tool)
+                if getattr(owner, "_private_management", False) is True:
+                    raise ValueError("Public MCP cannot expose Super Agent management tools")
             enabled_tags = _enabled_builtin_tags(config, has_exposures=bool(exposures))
             if enabled_tags & {"core", "lifecycle"}:
                 raise ValueError(

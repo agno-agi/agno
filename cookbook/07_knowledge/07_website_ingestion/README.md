@@ -52,15 +52,17 @@ Run `uvicorn 08_multiple_knowledge_bases:app --port 7777` in place of the single
 
 Each conversation can have one knowledge job running at a time across all collections. Wait for it to finish or stop it before starting another in the same conversation.
 
-`OSManager(manage_knowledge=True)` enables management for all eligible local collections discovered by AgentOS. It defaults to False. The tools operate on shared content. Deletion requires confirmation. File and text uploads are disabled. With authorization enabled, grant operators `knowledge:read`, `knowledge:write` and `workflows:manage-knowledge:run` as needed, plus `knowledge:delete` only for operators allowed to delete. The workflow uses AgentOS background execution. Configure a durable queue for deployments that need persisted jobs.
+Super Agent manages eligible local collections by default. A collection with only a catalog supports inspection. AgentOS adds the background workflow when a collection supports ingestion or refresh and the website reader is installed (`uv pip install "agno[website]"`). The tools operate on shared content. Deletion requires confirmation. File and text uploads are disabled. With authorization enabled, grant operators `knowledge:read`, `knowledge:write` and `workflows:manage-knowledge:run` as needed, plus `knowledge:delete` only for operators allowed to delete. The workflow uses AgentOS background execution. Configure a durable queue for deployments that need persisted jobs.
 
 Keep the same collection names and catalog configuration on the server and workers. If a deployment changes a managed site's URL or namespace before a Super Agent refresh starts, the worker refuses the old request. List the collections again before retrying.
 
 Turning off `manage_knowledge` and calling `resync(app)` withdraws the tools and blocks new submissions. A worker that picks up a queued job while management is disabled marks it failed. You can still check or stop a job that was already running.
 
+If your application already uses the workflow ID `manage-knowledge`, AgentOS leaves it in place. Before reassigning that ID during an upgrade, let older queued runs finish. Older jobs record the ID alone. New jobs distinguish the built-in workflow from an application workflow with the same ID.
+
 ## Give Super Agent search only
 
-If you used `OSManager(knowledge=...)` for read-only search, give Super Agent just the search tool. The shared collection needs a catalog and vector database. Leave `manage_knowledge` off.
+If you used `OSManager(knowledge=...)` for read-only search, give Super Agent just the search tool. The shared collection needs a catalog and vector database. Set `manage_knowledge=False` to disable the built-in tools.
 
 ```python
 from agno.os import OSManager
@@ -68,10 +70,10 @@ from agno.tools.knowledge import KnowledgeManagementTools
 from knowledge import knowledge
 
 search = KnowledgeManagementTools(knowledge=knowledge, include_tools=["search_knowledge_content"])
-manager = OSManager(model="openai:gpt-5.6-luna", tools=[search])
+manager = OSManager(model="openai:gpt-5.6-luna", tools=[search], manage_knowledge=False)
 ```
 
-To let Super Agent manage shared collections, register them on `AgentOS` and use `OSManager(manage_knowledge=True)` as in [server.py](server.py). Management includes search, so omit the separate search tool.
+To let Super Agent manage shared collections, register them on `AgentOS` as in [server.py](server.py). Management includes search, so omit the separate search tool.
 
 ## Try one example at a time
 

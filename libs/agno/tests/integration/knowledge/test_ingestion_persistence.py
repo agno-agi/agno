@@ -497,7 +497,7 @@ def test_super_agent_ingests_in_the_background_and_product_agent_searches(tmp_pa
         db=db,
         agents=[agent],
         knowledge=[knowledge],
-        manager=OSManager(model=model, manage_knowledge=True, access_docs=False, report_finished_work=False),
+        manager=OSManager(model=model, access_docs=False, report_finished_work=False),
         telemetry=False,
     )
 

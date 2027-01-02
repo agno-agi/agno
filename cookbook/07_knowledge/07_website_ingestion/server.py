@@ -12,7 +12,7 @@ agent_os = AgentOS(
     name="My Agent Platform",
     agents=[knowledge_agent],
     knowledge=[knowledge],
-    manager=OSManager(model=model, manage_knowledge=True),
+    manager=OSManager(model=model),
 )
 
 app = agent_os.get_app()

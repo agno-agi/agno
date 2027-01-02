@@ -435,7 +435,9 @@ def test_application_component_cannot_take_a_reserved_id(db):
 @pytest.mark.parametrize("access_docs", [False, True])
 def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_enabled, with_root, access_docs):
     from agno.os import CompanyConfig
+    from agno.os.routers.evals.schemas import EvalSuiteInput
     from agno.tools.company import CompanyTools
+    from agno.tools.eval import EvalTools
     from agno.tools.mcp import MCPTools
 
     def attached() -> str:
@@ -455,7 +457,9 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
     )
     assert [member.id for member in os.manager.members] == [BUILDER_ID]
     builder = manager_member(os, BUILDER_ID)
-    assert [type(t) for t in builder.tools] == [StudioTools]
+    # With versioned targets, the builder can run Studio drafts even without code-defined agents.
+    expected = [StudioTools, EvalTools] if "version" in EvalSuiteInput.model_fields else [StudioTools]
+    assert [type(t) for t in builder.tools] == expected
     studio = builder.tools[0]
     assert studio.registry is os.registry and studio.db is db
     assert set(studio.requires_confirmation_tools) >= {"archive_component", "delete_version", "delete_schedule"}
@@ -799,7 +803,7 @@ def test_manager_knowledge_requires_an_independent_build_declaration(db, declara
         registry=registry,
         agents=[app_agent],
         knowledge=[knowledge] if declaration == "os" else None,
-        manager=OSManager(manage_knowledge=True, learning=learning),
+        manager=OSManager(learning=learning),
         telemetry=False,
     )
     os.resync(os.get_app())
