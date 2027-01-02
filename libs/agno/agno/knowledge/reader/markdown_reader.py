@@ -71,7 +71,7 @@ class MarkdownReader(Reader):
                     raise FileNotFoundError(f"Could not find file: {file}")
                 log_debug(f"Reading: {file}")
                 file_name = name or file.stem
-                file_contents = file.read_text(encoding=self.encoding or "utf-8")
+                file_contents = file.read_text(encoding=self.encoding or "utf-8-sig")
             else:
                 log_debug(f"Reading uploaded file: {getattr(file, 'name', 'BytesIO')}")
                 # Streams opened from file descriptors can have an integer name.
@@ -80,7 +80,7 @@ class MarkdownReader(Reader):
                 file.seek(0)
                 file_contents = file.read()
                 if isinstance(file_contents, bytes):
-                    file_contents = file_contents.decode(self.encoding or "utf-8")
+                    file_contents = file_contents.decode(self.encoding or "utf-8-sig")
 
             documents = [Document(name=file_name, id=str(uuid.uuid4()), content=file_contents)]
             if self.chunk:
@@ -105,11 +105,11 @@ class MarkdownReader(Reader):
                 try:
                     import aiofiles
 
-                    async with aiofiles.open(file, "r", encoding=self.encoding or "utf-8") as f:
+                    async with aiofiles.open(file, "r", encoding=self.encoding or "utf-8-sig") as f:
                         file_contents = await f.read()
                 except ImportError as e:
                     log_warning(f"aiofiles not installed, using synchronous file I/O: {str(e)}")
-                    file_contents = file.read_text(encoding=self.encoding or "utf-8")
+                    file_contents = file.read_text(encoding=self.encoding or "utf-8-sig")
             else:
                 log_debug(f"Reading uploaded file asynchronously: {getattr(file, 'name', 'BytesIO')}")
                 stream_name = getattr(file, "name", None)
@@ -117,7 +117,7 @@ class MarkdownReader(Reader):
                 file.seek(0)
                 file_contents = file.read()
                 if isinstance(file_contents, bytes):
-                    file_contents = file_contents.decode(self.encoding or "utf-8")
+                    file_contents = file_contents.decode(self.encoding or "utf-8-sig")
 
             document = Document(
                 name=file_name,

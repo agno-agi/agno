@@ -58,7 +58,7 @@ class JSONReader(Reader):
                     raise FileNotFoundError(f"Could not find file: {path}")
                 log_debug(f"Reading: {path}")
                 json_name = name or path.stem
-                json_contents = json.loads(path.read_text(encoding=self.encoding or "utf-8"))
+                json_contents = json.loads(path.read_text(encoding=self.encoding or "utf-8-sig"))
             elif hasattr(path, "seek") and hasattr(path, "read"):
                 log_debug(f"Reading uploaded file: {getattr(path, 'name', 'BytesIO')}")
                 stream_name = getattr(path, "name", None)

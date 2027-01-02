@@ -106,7 +106,7 @@ class FieldLabeledCSVReader(Reader):
                 log_debug(f"Reading: {file}")
                 csv_name = name or file.stem
                 file_content: Union[io.TextIOWrapper, io.StringIO] = file.open(
-                    newline="", mode="r", encoding=self.encoding or "utf-8"
+                    newline="", mode="r", encoding=self.encoding or "utf-8-sig"
                 )
             else:
                 log_debug(f"Reading retrieved file: {getattr(file, 'name', 'BytesIO')}")
@@ -114,7 +114,7 @@ class FieldLabeledCSVReader(Reader):
                 file.seek(0)
                 content = file.read()
                 if isinstance(content, bytes):
-                    content = content.decode(self.encoding or "utf-8")
+                    content = content.decode(self.encoding or "utf-8-sig")
                 file_content = io.StringIO(content, newline="")
 
             documents = []
@@ -194,7 +194,9 @@ class FieldLabeledCSVReader(Reader):
                 if not file.exists():
                     raise FileNotFoundError(f"Could not find file: {file}")
                 log_debug(f"Reading async: {file}")
-                async with aiofiles.open(file, mode="r", encoding=self.encoding or "utf-8", newline="") as file_content:
+                async with aiofiles.open(
+                    file, mode="r", encoding=self.encoding or "utf-8-sig", newline=""
+                ) as file_content:
                     content = await file_content.read()
                     file_content_io = io.StringIO(content, newline="")
                 csv_name = name or file.stem
@@ -204,7 +206,7 @@ class FieldLabeledCSVReader(Reader):
                 file.seek(0)
                 content = file.read()
                 if isinstance(content, bytes):
-                    content = content.decode(self.encoding or "utf-8")
+                    content = content.decode(self.encoding or "utf-8-sig")
                 file_content_io = io.StringIO(content, newline="")
 
             file_content_io.seek(0)
