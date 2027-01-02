@@ -68,6 +68,54 @@ class _Manager:
     team: Team
     builder: Agent
 
+    def _bind_management(self, os: "AgentOS") -> None:
+        """Refresh private tools and their instructions after component discovery."""
+        from agno.db.base import BaseDb
+        from agno.os.routers.evals.schemas import EvalSuiteInput
+
+        instructions = cast(_ManagerInstructions, self.team.instructions)
+        if (self.config.manage_knowledge and os.knowledge_instances) or instructions.knowledge:
+            from agno.os.manager.knowledge import bind_knowledge
+
+            bind_knowledge(os)
+
+        # Saved suites need a local catalog, not a predeclared suite. A version-aware
+        # server can also run Studio targets that are absent from the code roster.
+        versioned = "version" in EvalSuiteInput.model_fields
+        db = os.db
+        enabled = (
+            self.config.manage_evals
+            and isinstance(db, BaseDb)
+            and all(
+                callable(getattr(db, method, None)) and getattr(type(db), method, None) is not getattr(BaseDb, method)
+                for method in ("create_eval_suite", "get_eval_suite", "get_eval_suites", "update_eval_suite")
+            )
+            and (
+                versioned
+                or any(agent.id not in RESERVED_MANAGER_IDS for agent in os._agents)
+                or any(team.id not in RESERVED_MANAGER_IDS for team in os._teams)
+            )
+            and not _tool_names(self.config.tools).intersection({"get_evals", "save_eval_suite", "run_eval_suite"})
+        )
+        if enabled == instructions.evals:
+            return
+        from agno.tools.eval import EvalTools
+
+        assert isinstance(self.builder.tools, list)
+        tools = [tool for tool in self.builder.tools if not isinstance(tool, EvalTools)]
+        prompts = [BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS]
+        if enabled:
+            tools.append(EvalTools(os))
+            prompts.append(BUILDER_EVAL_INSTRUCTIONS)
+            prompts.append(
+                "Omit version for code-defined targets. Pin the exact Studio version for drafts."
+                if versioned
+                else "Only registered targets support evals here. Omit version. Decline requests for Studio versions."
+            )
+        self.builder.tools = tools
+        self.builder.instructions = prompts
+        instructions.evals = enabled
+
     @property
     def components(self) -> List[Any]:
         return [self.team, self.builder]
@@ -148,12 +196,15 @@ class _ManagerInstructions:
 
         self.base = base
         self.runner = runner
+        # Recomputed from registered capabilities on discovery and resync.
+        self.knowledge = False
+        self.knowledge_jobs = False
+        self.evals = False
         # The instructions given as OSManager(instructions=...). They are the one part that is a
         # template: {user_id} and the run's other variables are filled in. Every other part reaches
         # the model as written, because the team itself substitutes nothing. The company's rules,
         # its name and description and the components' descriptions are text people stored, and a
         # brace or a dollar sign in them is not a variable.
-        self.config = config
         self.template = config.instructions or None
         self.company: Any = _company_instructions(company_db, base) if company_db is not None else None
         # The text of wiki/rules.md, read for each run. It is in the instructions, so a run that is
@@ -191,7 +242,7 @@ class _ManagerInstructions:
             if any(part is other for other in left_out):
                 continue
             # The operator can enable or disable management and resync the same team.
-            if self.config.manage_knowledge and part.startswith(MEMORY_INSTRUCTIONS):
+            if self.knowledge_jobs and part.startswith(MEMORY_INSTRUCTIONS):
                 part = part.replace(REMEMBER_KNOWLEDGE, MANAGE_KNOWLEDGE)
             listed = any(part is other for other in _BEFORE_EACH_MESSAGE)
             if listed and in_list:
@@ -199,7 +250,7 @@ class _ManagerInstructions:
             else:
                 said.append(part)
             in_list = listed
-        if self.config.manage_evals:
+        if self.evals:
             said.append(EVAL_INSTRUCTIONS)
         return said
 
@@ -383,13 +434,23 @@ def _raise_if_reserved_ids(components: List[Any], owned: Sequence[Any] = ()) -> 
 _SOURCE_TOOL_NAMES = frozenset({"list_files", "read_file", "search_content"})
 
 
+def _tool_names(tools: Sequence[Any]) -> set:
+    names: set = set()
+    for tool in tools:
+        if isinstance(tool, dict):
+            function = tool.get("function", tool)
+            if isinstance(function, dict):
+                names.add(function.get("name"))
+            continue
+        names.update(getattr(tool, "functions", ()) or ())
+        names.update(getattr(tool, "async_functions", ()) or ())
+        names.add(getattr(tool, "name", None) or getattr(tool, "__name__", None))
+    return names
+
+
 def _raise_if_source_tool_names_taken(tools: Sequence[Any]) -> None:
     """Refuse application tools that would replace the source file tools on Super Agent."""
-    taken: set = set()
-    for tool in tools:
-        names = getattr(tool, "functions", None)
-        taken |= set(names) if names else {getattr(tool, "name", None) or getattr(tool, "__name__", None)}
-    clash = sorted(str(name) for name in taken & _SOURCE_TOOL_NAMES)
+    clash = sorted(str(name) for name in _tool_names(tools) & _SOURCE_TOOL_NAMES)
     if clash:
         raise ValueError(
             f"OSManager.tools defines {', '.join(clash)}, which OSManager.root also adds to Super Agent. "
@@ -618,23 +679,6 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         app = (os._manager_app or os._schedule_app or os.base_app) if os is not None else None
         return configured_isolation or (app is not None and resolve_ws_deployment_scope_config(app)[1])
 
-    builder_instructions = [BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS]
-    eval_tools = []
-    if config.manage_evals:
-        from agno.os.routers.evals.schemas import EvalSuiteInput
-        from agno.tools.eval import EvalTools
-
-        eval_tools.append(EvalTools(agent_os))
-        builder_instructions.append(BUILDER_EVAL_INSTRUCTIONS)
-        if "version" in EvalSuiteInput.model_fields:
-            builder_instructions.append(
-                "Omit version for code-defined targets. Pin the exact Studio version for drafts."
-            )
-        else:
-            builder_instructions.append(
-                "Only registered targets support evals here. Omit version. Decline requests for Studio versions."
-            )
-
     builder = Agent(
         id=BUILDER_ID,
         metadata={"_agno": {"internal": True, "id": BUILDER_ID}},
@@ -657,9 +701,8 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
                 # operations remove access or data, so they require confirmation.
                 requires_confirmation_tools=["archive_component", "delete_version", "delete_schedule"],
             ),
-            *eval_tools,
         ],
-        instructions=builder_instructions,
+        instructions=[BUILDER_INSTRUCTIONS, FOCUSED_EXECUTION_INSTRUCTIONS],
         tool_call_limit=config.member_tool_call_limit,
         add_datetime_to_context=True,
         add_history_to_context=True,

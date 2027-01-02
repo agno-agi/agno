@@ -78,7 +78,7 @@ def server(request, tmp_path):
         telemetry=False,
         goals=False,
         user_isolation=True,
-        manager=OSManager(model=model, manage_evals=True, access_docs=False),
+        manager=OSManager(model=model, access_docs=False),
     )
     with TestClient(service.get_app()):
         yield service
@@ -102,10 +102,13 @@ def test_tool_surface_and_parity(server):
         assert "_agno_run_context" not in str(fn.parameters)
 
 
-def test_opt_in_only(tmp_path):
+def test_opt_out(tmp_path):
     model = LocalModel(id="offline", provider="local")
     app = AgentOS(
-        db=SqliteDb(db_file=str(tmp_path / "opt.db")), goals=False, manager=OSManager(model=model, access_docs=False)
+        db=SqliteDb(db_file=str(tmp_path / "opt.db")),
+        agents=[Agent(id="docs", model=model)],
+        goals=False,
+        manager=OSManager(model=model, access_docs=False, manage_evals=False),
     )
     builder = next(m for m in app.manager.members if m.id == "platform-builder")
     assert not any(isinstance(t, EvalTools) for t in builder.tools)
@@ -158,7 +161,7 @@ async def test_run_inspect_compare_and_refuse_invalid_baseline(server):
 
 
 def test_permissions_and_limit_precede_execution(server):
-    tools = EvalTools(server)
+    tools = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
     ctx = actor()
     sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
     for grant in GRANTS:
@@ -325,7 +328,7 @@ def test_authenticated_chat_without_rbac_preserves_middleware_overrides(tmp_path
         db=db,
         agents=[Agent(id="docs", db=db, model=model, tools=[lookup])],
         authorization=False,
-        manager=OSManager(manage_evals=True, access_docs=False, model=Chat(id="chat", provider="local")),
+        manager=OSManager(access_docs=False, model=Chat(id="chat", provider="local")),
         queue=QueueConfig(durable=True, db=InMemoryQueueStore()),
         goals=False,
         telemetry=False,
@@ -403,3 +406,22 @@ def test_chat_demo_reuses_event_loop_and_handles_run_errors(tmp_path, monkeypatc
     assert len(loops) == 2 and loops[0] is loops[1]
     with pytest.raises(RuntimeError, match="Event loop is closed"):
         demo["checked"](Response(200, json={"status": "ERROR", "content": "Event loop is closed"}))
+
+
+def test_default_evals_honor_target_pre_hooks(server):
+    from agno.exceptions import InputCheckError
+
+    calls = []
+
+    def reject():
+        calls.append("rejected")
+        raise InputCheckError("Test traffic forbidden")
+
+    server.agents[0].pre_hooks = [reject]
+    tools = next(t for t in server._manager.builder.tools if isinstance(t, EvalTools))
+    ctx = actor()
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    result = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+    assert calls == ["rejected"]
+    assert result["summary"]["passed"] == 0
+    assert not result["cases"][0].get("tools_called")

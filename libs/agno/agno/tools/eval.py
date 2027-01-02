@@ -145,6 +145,8 @@ class EvalTools(Toolkit):
     The case limit bounds work per run. A fresh session does not prevent a target's tools from making writes.
     """
 
+    _private_management = True
+
     def __init__(self, agent_os: "AgentOS", *, max_cases: int = 20, **kwargs: Any):
         self._os = ref(agent_os)
         self.max_cases = max_cases

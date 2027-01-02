@@ -601,7 +601,9 @@ class AgentOS:
             workflows: List of workflows to include in the OS
             knowledge: List of knowledge bases to include in the OS
             interfaces: List of interfaces to include in the OS
-            manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
+            manager: Pass True to use OSManager() with the first registry model, or supply a custom
+                OSManager. Both manage eligible Knowledge and saved evals by default. Omit or pass False
+                to leave Super Agent off. Requires a synchronous db. Enables Goals by default
                 on supported databases, including the Company routes and tools. Scheduling remains opt-in.
             goals: A list of Goal declarations or a GoalsConfig instance. Pass False to disable Goals.
             company: Earlier name for the Goals configuration. Use either company or goals.
@@ -1207,13 +1209,13 @@ class AgentOS:
         self._warn_on_foreign_studio_registries()
         self._populate_registry_managers()
 
+        self._auto_discover_knowledge_instances()
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
         self._drop_invalid_eval_suites()
         app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
-        self._auto_discover_knowledge_instances()
         self._populate_registry_knowledge()
 
         # Collect models, tools, dbs and vector dbs from the agent/team/workflow tree
@@ -1925,37 +1927,6 @@ class AgentOS:
 
     def _initialize_workflows(self) -> None:
         """Initialize and configure all workflows for AgentOS usage."""
-        # Applications can replace the entire workflow list before resync.
-        if self._manager is not None and self._manager.config.manage_knowledge:
-            from agno.db.base import ComponentType
-            from agno.os.manager.knowledge import knowledge_workflow
-
-            operation = self._knowledge_workflow or knowledge_workflow(self)
-            assert self.registry is not None
-            if any(w.id == operation.id for w in self.registry.workflows):
-                raise ValueError("manage-knowledge workflow ID already in use")
-            workflows = self.workflows or []
-            if any(w.id == operation.id and w is not operation for w in workflows):
-                raise ValueError("manage-knowledge workflow ID already in use")
-            if not any(w is operation for w in workflows):
-                # Code workflows take precedence over Studio workflows with the same ID.
-                assert isinstance(self.db, BaseDb) and operation.id is not None
-                try:
-                    stored = self.db.get_component(
-                        operation.id, component_type=ComponentType.WORKFLOW, include_deleted=True
-                    )
-                except NotImplementedError:
-                    stored = None
-                if stored is not None:
-                    raise ValueError(
-                        "manage-knowledge workflow ID already in use by a stored workflow. "
-                        "Migrate it to a different ID before enabling knowledge management."
-                    )
-                self._knowledge_workflow = operation
-                self.workflows = [*workflows, operation]
-            self.registry.exclude_components([operation])
-        elif self._knowledge_workflow is not None:
-            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
         if not self._workflows:
             return
 
@@ -3742,9 +3713,10 @@ class AgentOS:
         # Duplicate names cause content isolation issues since linked_to uses the name
         self._validate_knowledge_instance_names()
         if self._knowledge_workflow is not None:
-            from agno.os.manager.knowledge import bind_knowledge
-
-            bind_knowledge(self)
+            # Rebind only if the new inventory still needs it and the application hasn't claimed its ID.
+            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
+        if self._manager is not None:
+            self._manager._bind_management(self)
 
     def _validate_knowledge_instance_names(self) -> None:
         """Validate that all knowledge instances have unique names.

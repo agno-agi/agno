@@ -136,3 +136,13 @@ Two further 15-page selections for multi-agent teams and workflows versus embedd
 **Result:** The first server exposed Product Docs. The second exposed Product Docs and Website. Neither added management tools to the product agent. The SDK integration test used a scripted model to submit background ingestion through the chat route and verified retrieval by the product agent.
 
 ---
+
+### server.py and 08_multiple_knowledge_bases.py
+
+**Status:** PASS
+
+**Description:** Loaded both servers offline with temporary SQLite and LanceDB storage and the default management settings.
+
+**Result:** AgentOS discovered one and two collections respectively. Each had one management toolkit, one background workflow and evaluation tools on Platform Builder. No live ingestion or model calls.
+
+---

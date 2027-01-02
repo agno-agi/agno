@@ -74,10 +74,22 @@ def _inventory(os: Any) -> List[Knowledge]:
 
 
 class _ManagerKnowledgeTools(KnowledgeManagementTools):
+    _private_management = True
+
     def __init__(self, os: Any, runner: BackgroundRunTools):
+        from importlib.util import find_spec
+
         self._server = ref(os)
         self._runner = ref(runner)
-        super().__init__(knowledge=LiveSequence(lambda: _inventory(os)))
+        # Site discovery and refresh use the optional website reader. Catalog access,
+        # search and confirmed removal do not require its HTML parser.
+        website = find_spec("bs4") is not None
+        super().__init__(
+            knowledge=LiveSequence(lambda: _inventory(os)),
+            ingest_url=website,
+            refresh=website,
+            instructions=None if website else "",
+        )
 
     def _sync(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
         if operation.startswith(("ingest_", "refresh_")):
@@ -86,12 +98,18 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         return super()._sync(operation, ctx, knowledge_id, **args)
 
     async def _call(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
+        from agno.os._public_context import _public_request
         from agno.os.auth import _authorization_enforced
+
+        if _public_request.get() is not None:
+            raise PermissionError("Public runs cannot manage knowledge.")
 
         server = self._server()
         runner = self._runner()
         if server is None or runner is None:
             return _error("AgentOS is no longer running")
+        if not any(isinstance(t, _ManagerKnowledgeTools) for t in server.manager.tools):
+            return _error("Knowledge management is disabled")
         if current_authorization() is None and (server.authorization or _authorization_enforced(server._manager_app)):
             raise PermissionError("Knowledge management requires an authorized caller")
         if operation == "remove_content":
@@ -134,21 +152,58 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         return receipt
 
 
+def _bind_workflow(os: Any) -> bool:
+    """Never dispatch a built-in operation to an application or Studio workflow."""
+    from agno.db.base import ComponentType
+
+    operation = os._knowledge_workflow
+    workflows = os.workflows or []
+    if any(w.id == _WORKFLOW_ID for w in [*workflows, *os.registry.workflows]):
+        return False
+    try:
+        if os.db.get_component(_WORKFLOW_ID, component_type=ComponentType.WORKFLOW, include_deleted=True) is not None:
+            return False
+    except NotImplementedError:
+        pass
+
+    if operation is None:
+        operation = knowledge_workflow(os)
+        operation.store_events = True
+        operation.propagate_run_hooks_in_background(os.run_hooks_in_background)
+        os.registry.exclude_components([operation])
+        os._knowledge_workflow = operation
+    os.workflows = [*workflows, operation]
+    return True
+
+
 def bind_knowledge(os: Any) -> None:
-    """Refresh the tool surface after initial discovery and whenever AgentOS resyncs."""
+    """Bind only the operations supported by the live inventory. Custom tools take precedence."""
+    from agno.os.manager.manager import _tool_names
+    from agno.utils.log import log_warning
+
     team = os.manager
     tools = [tool for tool in team.tools or [] if not isinstance(tool, _ManagerKnowledgeTools)]
+    managed = None
+    jobs = False
     if _inventory(os):
         runner = next(tool for tool in tools if isinstance(tool, BackgroundRunTools))
-        managed = _ManagerKnowledgeTools(os, runner)
-        for tool in os._manager.config.tools:
-            names = set(getattr(tool, "functions", ()) or ()) | set(getattr(tool, "async_functions", ()) or ())
-            names.add(getattr(tool, "name", None) or getattr(tool, "__name__", None))
-            conflicts = names.intersection(managed.functions)
-            if conflicts:
-                raise ValueError(f"OSManager.tools conflicts with manage_knowledge: {', '.join(sorted(conflicts))}")
+        try:
+            managed = _ManagerKnowledgeTools(os, runner)
+        except ValueError as exc:
+            # A previously valid application may have ambiguous storage. Never guess a write target.
+            log_warning(f"Skipping Super Agent knowledge management: {exc}")
+        if managed is not None:
+            if _tool_names(tools).intersection(managed.functions):
+                managed = None
+            elif any(name.startswith(("ingest_", "refresh_")) for name in managed.functions):
+                jobs = _bind_workflow(os)
+                if not jobs:
+                    managed = None
+    if managed is not None:
         tools.append(managed)
     team.tools = tools
+    team.instructions.knowledge = managed is not None
+    team.instructions.knowledge_jobs = jobs
 
 
 def _validate_discovery(discovered: int, published: int) -> None:
@@ -282,7 +337,11 @@ def knowledge_workflow(os: Any) -> Workflow:
         step_input: StepInput, run_context: Optional[RunContext] = None
     ) -> AsyncIterator[Union[StepProgress, StepOutput]]:
         # Workflows can also be run directly. Check the live caller even outside a manager turn.
+        from agno.os._public_context import _public_request
         from agno.os.auth import _authorization_enforced
+
+        if _public_request.get() is not None:
+            raise PermissionError("Public runs cannot manage knowledge.")
 
         if not os._manager.config.manage_knowledge:
             raise PermissionError("Knowledge management is disabled")

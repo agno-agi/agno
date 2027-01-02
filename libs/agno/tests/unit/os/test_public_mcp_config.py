@@ -87,3 +87,54 @@ def test_public_mcp_still_requires_explicit_tools_and_stateless_transport(public
     public_os.mcp = MCPConfig(**config)
     with pytest.raises(ValueError, match=r"MCPConfig\(tools=\[\.\.\.\], default_tools=False, stateless=True\)"):
         public_os.get_app()
+
+
+@pytest.mark.asyncio
+async def test_management_is_private_on_public_http_and_mcp(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from fastapi.testclient import TestClient
+
+    from agno.knowledge import Knowledge
+    from agno.os import OSManager
+    from agno.tools.eval import EvalTools
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    db = PostgresDb(db_engine=create_engine("postgresql+psycopg://unused:unused@127.0.0.1:1/unused"))
+    monkeypatch.setattr(db, "get_component", lambda *args, **kwargs: None)
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    agent = Agent(id="docs", model="openai:gpt-5.6-luna", knowledge=kb)
+    surface = PublicSurface(agents=[agent], mcp=True)
+    os = AgentOS(
+        db=db,
+        agents=[agent],
+        public=surface,
+        mcp=MCPConfig(tools=[echo], default_tools=False, stateless=True),
+        manager=OSManager(model=agent.model, access_docs=False),
+        goals=False,
+        auto_provision_dbs=False,
+        telemetry=False,
+    )
+    client = TestClient(os.get_app())
+    knowledge = next(t for t in os.manager.tools if isinstance(t, KnowledgeManagementTools))
+    evals = next(t for t in os._manager.builder.tools if isinstance(t, EvalTools))
+    assert client.get("/teams").json() == []
+    for route in ("/workflows/manage-knowledge/runs", "/teams/superagent/runs", "/saved-eval-suites"):
+        assert client.post(route).status_code in (401, 403, 404)
+    async with Client(build_mcp_server(os)) as mcp:
+        assert {tool.name for tool in await mcp.list_tools()} == {"echo"}
+
+    for tool in (
+        os.manager,
+        os._knowledge_workflow.as_tool(name="refresh"),
+        knowledge,
+        evals,
+        evals.get_evals,
+        knowledge.list_content,
+    ):
+        os.mcp = MCPConfig(tools=[tool], default_tools=False, stateless=True)
+        with pytest.raises(ValueError, match="Public MCP cannot expose Super Agent"):
+            os.get_app()
+    surface.workflows = [os._knowledge_workflow]
+    with pytest.raises(ValueError, match="PublicSurface cannot expose Super Agent"):
+        os.get_app()

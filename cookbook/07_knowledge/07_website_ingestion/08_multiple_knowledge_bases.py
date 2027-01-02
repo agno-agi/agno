@@ -17,6 +17,6 @@ agent_os = AgentOS(
     db=db,
     agents=[knowledge_agent],
     knowledge=[knowledge, website],
-    manager=OSManager(model="openai:gpt-5.6-luna", manage_knowledge=True),
+    manager=OSManager(model="openai:gpt-5.6-luna"),
 )
 app = agent_os.get_app()

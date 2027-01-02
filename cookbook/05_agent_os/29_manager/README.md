@@ -117,11 +117,37 @@ To try the notebook and memory tools:
 Each serving example uses its own SQLite file under `tmp/`, so conversations,
 notes and published components persist between runs. Use PostgreSQL in production.
 
+## Knowledge and evaluations
+
+Super Agent manages shared Knowledge and saved evaluations by default.
+Use `manager=OSManager()` or `manager=True` to use the first model in the
+registry. If you omit `manager` or set it to `False`, AgentOS leaves Super Agent off.
+
+- Register [Knowledge collections](../../07_knowledge/07_website_ingestion/README.md)
+  on AgentOS, a local agent or team, or the registry. Super Agent can inspect
+  collections with a catalog. Ingestion and refresh use a background workflow
+  when supported. Deletion requires confirmation.
+- Platform Builder can save a first suite without any preconfigured evals.
+  Use a synchronous SQLite or PostgreSQL database and a local agent or team.
+  Super Agent delegates evaluation requests to Platform Builder.
+
+Disable either capability independently or both together.
+
+```python
+manager = OSManager(manage_knowledge=False, manage_evals=False)
+```
+
+An application tool with a matching name takes precedence over the corresponding
+built-in toolset. AgentOS also leaves an existing `manage-knowledge` workflow
+in place. Call `agent_os.resync(app)` after changing the registered components.
+
+These defaults grant no permissions. With authorization off, anyone who can
+reach Super Agent can request real changes and runs. Keep local development
+servers private and configure authorization before deployment.
+
 ## Manage saved evals in chat
 
-Enable `OSManager(manage_evals=True)` on an AgentOS with a local SQLite or
-PostgreSQL database. This adds three tools to Platform Builder. Super Agent
-delegates eval work to it. To give the same tools to another agent, use
+Platform Builder has three evaluation tools. To give the same tools to another agent, use
 `from agno.tools.eval import EvalTools` and pass `EvalTools(agent_os)`.
 
 - “Save an eval for preferences across sessions. Include a same-session control.”
