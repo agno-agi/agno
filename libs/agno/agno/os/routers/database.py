@@ -30,6 +30,11 @@ if TYPE_CHECKING:
 _MigrationTarget = tuple[Union[BaseDb, AsyncBaseDb, RemoteDb], Optional[str]]
 
 
+def _catalog_key(db: Union[BaseDb, AsyncBaseDb]) -> tuple[str, Optional[str], str]:
+    """An explicit database ID can be shared by catalogs in different schemas."""
+    return db.id, getattr(db, "db_schema", None), db.knowledge_table_name
+
+
 def get_database_router(
     os: "AgentOS",
     settings: AgnoAPISettings = AgnoAPISettings(),
@@ -59,7 +64,7 @@ def get_database_router(
             targets[name] = (company_db, None)
 
         # A full migration already covers the database's configured knowledge table.
-        catalogs = {(db.id, db.knowledge_table_name) for db, _ in targets.values() if not isinstance(db, RemoteDb)}
+        catalogs = {_catalog_key(db) for db, _ in targets.values() if not isinstance(db, RemoteDb)}
         for knowledge in os.knowledge_instances:
             catalog_db = knowledge.contents_db
             if catalog_db is None:
@@ -67,15 +72,13 @@ def get_database_router(
             if isinstance(catalog_db, RemoteDb):
                 targets.setdefault(catalog_db.id, (catalog_db, None))
                 continue
-            key = (catalog_db.id, catalog_db.knowledge_table_name)
+            key = _catalog_key(catalog_db)
             if key in catalogs:
                 continue
             catalogs.add(key)
-            name = (
-                catalog_db.id
-                if catalog_db.id not in targets
-                else f"{catalog_db.id} ({catalog_db.knowledge_table_name})"
-            )
+            name, schema, table = key
+            if name in targets:
+                name = f"{name} ({schema}.{table})" if schema else f"{name} ({table})"
             targets[name] = (catalog_db, "knowledge")
         if db_id is not None:
             return {name: target for name, target in targets.items() if target[0].id == db_id}

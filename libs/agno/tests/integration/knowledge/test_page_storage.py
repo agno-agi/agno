@@ -3490,6 +3490,35 @@ def test_agentos_page_setup_loses_create_to_service_without_pages(docs_site, tar
         )
 
 
+def _create_pre_v3_catalog(db):
+    db._create_all_tables()
+    with db.db_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {db.db_schema}.{db.knowledge_table_name} DROP COLUMN user_id"))
+    db.upsert_schema_version(db.knowledge_table_name, "2.5.6")
+
+
+@pytest.mark.parametrize("target", ["all", "postgres"])
+def test_agentos_migrates_each_catalog_when_schemas_share_a_database_id(engine, target):
+    from fastapi.testclient import TestClient
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS
+
+    suffix = uuid4().hex[:10]
+    app_db = PostgresDb(id="postgres", db_engine=engine, db_schema=f"app_{suffix}")
+    docs_db = PostgresDb(id="postgres", db_engine=engine, db_schema=f"docs_{suffix}")
+    api_db = PostgresDb(id="postgres", db_engine=engine, db_schema=f"api_{suffix}")
+    _create_pre_v3_catalog(docs_db)
+    _create_pre_v3_catalog(api_db)
+    docs = DocsKnowledge(name="Docs", db=docs_db, url="https://docs.example.org", embedder=RecordingEmbedder())
+    api = DocsKnowledge(name="API", db=api_db, url="https://api.example.org", embedder=RecordingEmbedder())
+
+    with TestClient(AgentOS(db=app_db, knowledge=[docs, api], telemetry=False).get_app()) as client:
+        assert client.post(f"/databases/{target}/migrate").status_code == 200
+        assert not docs.list_pages().pages
+        assert not api.list_pages().pages
+
+
 @pytest.mark.parametrize("registration", ["shared", "agent", "explicit", "separate", "registry"])
 def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site, registration):
     from fastapi.testclient import TestClient
@@ -3501,10 +3530,7 @@ def test_agentos_can_migrate_an_old_knowledge_catalog(docs_site, registration):
 
     docs, _ = docs_site
     db = docs.db
-    db._create_all_tables()
-    with db.db_engine.begin() as conn:
-        conn.execute(text(f"ALTER TABLE {db.db_schema}.{db.knowledge_table_name} DROP COLUMN user_id"))
-    db.upsert_schema_version(db.knowledge_table_name, "2.5.6")
+    _create_pre_v3_catalog(db)
 
     if registration == "shared":
         server = AgentOS(db=db, agents=[Agent(knowledge=docs)], telemetry=False)
