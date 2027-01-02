@@ -1021,6 +1021,7 @@ class AgentOS:
         self._manager_app: Optional[Any] = None
         self._knowledge_workflow: Optional[Workflow] = None
         self._schedule_app: Optional[FastAPI] = None
+        self._serving_loop: Optional[asyncio.AbstractEventLoop] = None
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
             if self.registry is None:
@@ -2435,6 +2436,16 @@ class AgentOS:
 
         setup_tracing_for_os(db=db)
 
+    @asynccontextmanager
+    async def _serving_lifespan(self, app: FastAPI):
+        """Use the app that actually started, including middleware added after get_app()."""
+        self._schedule_app = app
+        self._serving_loop = asyncio.get_running_loop()
+        try:
+            yield
+        finally:
+            self._serving_loop = None
+
     def get_app(self) -> FastAPI:
         # Pick up caller changes before routers capture settings for authentication.
         overrides = {}
@@ -2455,6 +2466,7 @@ class AgentOS:
         # lifespan that connects them is assembled below
         collect_mcp_tools_from_registry(self.registry, self.mcp_tools)
 
+        lifespans: List[Any] = [self._serving_lifespan]
         if self.base_app:
             fastapi_app = self.base_app
 
@@ -2480,9 +2492,6 @@ class AgentOS:
                     ) from e
 
                 self._mcp_app = get_mcp_server(self)
-
-            # Collect all lifespans that need to be combined
-            lifespans = []
 
             # The user provided lifespan
             if self.lifespan:
@@ -2545,8 +2554,6 @@ class AgentOS:
                 fastapi_app.router.lifespan_context = _combine_app_lifespans(lifespans)
 
         else:
-            lifespans = []
-
             # User provided lifespan
             if self.lifespan:
                 lifespans.append(self._add_agent_os_to_lifespan_function(self.lifespan))
@@ -2953,9 +2960,10 @@ class AgentOS:
         if self.base_app is not None:
             self._base_app_prepared = True
 
-        # Standalone EvalTools also use this app. Keep middleware installed by
-        # the application after get_app(), including its user isolation policy.
-        self._schedule_app = fastapi_app
+        # Direct Python calls need an app before startup. Building a second app
+        # must never displace the middleware of a running deployment.
+        if self._serving_loop is None:
+            self._schedule_app = fastapi_app
         return fastapi_app
 
     async def _should_provision_credentials(self) -> bool:
@@ -3414,8 +3422,7 @@ class AgentOS:
         Returns:
             List[Any]: List of routes included in the FastAPI app.
         """
-        app = self.get_app()
-
+        app = self._schedule_app or self.get_app()
         return flatten_routes(app.routes)
 
     def _add_router(self, fastapi_app: FastAPI, router: APIRouter) -> None:

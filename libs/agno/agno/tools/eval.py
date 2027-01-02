@@ -1,5 +1,6 @@
 """Save, run and compare reusable AgentOS eval suites in conversation."""
 
+import asyncio
 import atexit
 import json
 from contextlib import ExitStack
@@ -381,9 +382,19 @@ class EvalTools(Toolkit):
         _agno_run_context: Optional[RunContext] = None,
     ) -> str:
         """Run the exact saved revision on one agent_id or team_id. Omit version for code-defined targets. Pin an exact version for Studio targets when supported. compare_with is an optional baseline run ID from this revision. Returns expected and actual tools per case. The target's tools really execute."""
-        return _sync_portal().call(
-            self.arun_eval_suite, suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context
-        )
+        # REST and chat share the target model and its loop-bound HTTP connections.
+        args = (suite_id, revision, agent_id, version, compare_with, team_id, _agno_run_context)
+        server = self._os()
+        loop = server._serving_loop if server is not None else None
+        if loop is None:
+            return _sync_portal().call(self.arun_eval_suite, *args)
+        try:
+            caller_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            caller_loop = None
+        if caller_loop is loop:
+            raise RuntimeError("Use await arun_eval_suite() on the AgentOS serving loop.")
+        return asyncio.run_coroutine_threadsafe(self.arun_eval_suite(*args), loop).result()
 
     @requires_permission()
     async def arun_eval_suite(

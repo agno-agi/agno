@@ -397,10 +397,20 @@ def test_eval_refuses_to_drop_verified_tenant_overrides(tmp_path, user):
             tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx)
 
 
-def test_standalone_tools_use_the_app_with_manual_isolation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("base_app", [False, True])
+def test_standalone_tools_use_the_app_with_manual_isolation(tmp_path, monkeypatch, base_app):
+    import asyncio
+
+    from fastapi import FastAPI
+
     from agno.os.middleware.jwt import JWTMiddleware
 
-    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "standalone.db")), manager=False, telemetry=False)
+    server = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "standalone.db")),
+        manager=False,
+        telemetry=False,
+        base_app=FastAPI() if base_app else None,
+    )
     tools = EvalTools(server)
     app = server.get_app()
     app.add_middleware(
@@ -410,14 +420,60 @@ def test_standalone_tools_use_the_app_with_manual_isolation(tmp_path, monkeypatc
         authorization=False,
         user_isolation=True,
     )
-    monkeypatch.setattr(server, "get_app", lambda: pytest.fail("Rebuilt the served app"))
+    # Building another app before startup must not select its middleware when we serve the first.
+    server.get_app()
     alice = RunContext(run_id="a", session_id="a", user_id="alice")
     bob = RunContext(run_id="b", session_id="b", user_id="bob")
     with TestClient(app):
+        server.get_app()
+        monkeypatch.setattr(server, "get_app", lambda: pytest.fail("Rebuilt the served app"))
+        assert server.get_routes()
         sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=alice))["suite_id"]
         assert json.loads(tools.get_evals(suite_id=sid, _agno_run_context=alice))["ok"]
         assert not json.loads(tools.get_evals(suite_id=sid, _agno_run_context=bob))["ok"]
         assert json.loads(tools.get_evals(_agno_run_context=bob))["total"] == 0
+        assert json.loads(asyncio.run(tools.aget_evals(_agno_run_context=bob)))["total"] == 0
+
+
+def test_sync_and_rest_evaluations_share_the_serving_loop(tmp_path, monkeypatch):
+    import asyncio
+
+    loops = []
+
+    async def stream(self, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        yield self.invoke(**kwargs)
+
+    monkeypatch.setattr(LocalModel, "ainvoke_stream", stream)
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "mixed.db")),
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+    with TestClient(server.get_app()) as client:
+        sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+        first = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        response = client.post(f"/saved-eval-suites/{sid}/runs", json={"agent_id": "docs", "revision": 1})
+        assert response.status_code == 200, response.text
+        assert response.json()["eval_data"]["summary"]["passed"] == 1
+        second = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        assert first["summary"]["passed"] == second["summary"]["passed"] == 1
+        assert len(loops) >= 3 and len(set(loops)) == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_eval_does_not_block_its_own_serving_loop(tmp_path):
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "local.db")), manager=False, telemetry=False)
+    app = server.get_app()
+    tools = EvalTools(server)
+    async with app.router.lifespan_context(app):
+        with pytest.raises(RuntimeError, match="await arun_eval_suite"):
+            tools.run_eval_suite("suite", 1, "docs")
+    assert server._serving_loop is None
 
 
 def test_sync_runs_reuse_target_http_client_loop(server, monkeypatch):
