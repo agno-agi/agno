@@ -311,10 +311,13 @@ def get_entrypoint_for_tool(
             else:
                 result = await active_session.call_tool(tool_name, kwargs)
 
+            content_items = getattr(result, "content", None) or []
+
             # Return an error if the tool call failed
             if result.is_error:
+                error_detail: Any = content_items or _serialize_structured_content(result) or []
                 return ToolResult(
-                    content=f"Error from MCP tool '{tool_name}': {result.content}",
+                    content=f"Error from MCP tool '{tool_name}': {error_detail}",
                     is_error=True,
                     metadata=_build_mcp_metadata(result),
                 )
@@ -324,7 +327,7 @@ def get_entrypoint_for_tool(
             images = []
             audios = []
 
-            for content_item in result.content:
+            for content_item in content_items:
                 if isinstance(content_item, TextContent):
                     text_content = content_item.text
 
@@ -491,9 +494,10 @@ def _build_mcp_metadata(result: "CallToolResult") -> Optional[Dict[str, Any]]:
     structured_content = getattr(result, "structured_content", None)
     if structured_content is not None:
         metadata["structured_content"] = structured_content
+    content_items = getattr(result, "content", None) or []
     resource_links = [
         item.model_dump(mode="json", by_alias=True, exclude_none=True)
-        for item in result.content
+        for item in content_items
         if isinstance(item, ResourceLink)
     ]
     if resource_links:
