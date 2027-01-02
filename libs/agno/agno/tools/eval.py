@@ -8,17 +8,19 @@ from collections.abc import Coroutine
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
-from threading import Lock
+from threading import Lock, local
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 from uuid import uuid4
-from weakref import ref
+from weakref import finalize, ref
 
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 
+from agno.db.base import BaseDb
 from agno.db.schemas.evals import EvalType
 from agno.eval.comparison import _evidence, compare_runs
+from agno.eval.utils import _is_thread_affine_db
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.evals.saved import _call, _suite
 from agno.os.routers.evals.schemas import (
@@ -38,6 +40,19 @@ if TYPE_CHECKING:
     from agno.os import AgentOS
 
 
+class _EvalInputError(ValueError):
+    """An actionable message intended for the caller."""
+
+
+class _ThreadLoop:
+    """Reuse clients on the thread that owns an in-memory SQLite database."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        finalize(self, self.loop.close)
+
+
+_sqlite = local()
 _portal: Optional[BlockingPortal] = None
 _portal_lock = Lock()
 
@@ -68,7 +83,7 @@ class _Access:
     async def run(self, run_id: str) -> Dict[str, Any]:
         row = await self.call(self.db.get_eval_run, eval_run_id=run_id, deserialize=False)
         if not row or row["eval_type"] != EvalType.SUITE:
-            raise ValueError("Suite run not found.")
+            raise _EvalInputError("Suite run not found.")
         return row
 
 
@@ -136,14 +151,16 @@ def _case_checks(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 def _check_baseline(row: Dict[str, Any], suite_id: str, revision: int) -> None:
     info = _summary(row)
     if not revision or not info["revision"] or info["suite_id"] != suite_id:
-        raise ValueError("Compare runs of the same saved suite.")
+        raise _EvalInputError("Compare runs of the same saved suite.")
     if info["summary"]["status"] not in ("PASS", "FAIL"):
-        raise ValueError("Choose a completed baseline.")
+        raise _EvalInputError("Choose a completed baseline.")
 
 
 def _compare(row: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
     info = _summary(row)
     _check_baseline(baseline, info["suite_id"], info["revision"])
+    if row["run_id"] == baseline["run_id"]:
+        raise _EvalInputError("Select two distinct suite runs.")
     diff = compare_runs(
         row["run_id"], row["eval_data"], baseline["run_id"], baseline["eval_data"], suite_id=info["suite_id"]
     )
@@ -197,7 +214,7 @@ def _require_edit_approval(
     if not changes and resume is None:
         return
     if ctx is None:
-        raise ValueError("Changing existing checks requires an interactive approval.")
+        raise _EvalInputError("Changing existing checks requires an interactive approval.")
     # Resume state comes from the stored requirement, never a model argument.
     binding = {
         "suite_id": current.id,
@@ -209,7 +226,7 @@ def _require_edit_approval(
     }
     if resume is not None:
         if resume.declined or resume.answers.get("approve_eval_edit") is not True or resume.state != binding:
-            raise ValueError(
+            raise _EvalInputError(
                 "Eval update not approved. The suite was not changed. Stop here. "
                 "If the user later requests a new review, read the current suite and call save_eval_suite again "
                 "to open a new approval."
@@ -242,7 +259,7 @@ async def _answer(action: Awaitable[Dict[str, Any]]) -> str:
         message = str(exc.detail) if exc.status_code < 500 else "Evaluation service unavailable."
     except ValidationError as exc:
         message = str(exc.errors(include_input=False, include_url=False, include_context=False))
-    except ValueError as exc:
+    except _EvalInputError as exc:
         message = str(exc)
     except Exception as exc:
         log_error(f"Eval operation failed: {type(exc).__name__}. Set AGNO_LOG_TRACEBACKS=true for details.")
@@ -274,15 +291,21 @@ class EvalTools(Toolkit):
         """Keep database connections and model clients on the same event loop as REST."""
         server = self._os()
         loop = server._serving_loop if server is not None else None
-        if loop is None:
-            return _sync_portal().call(partial(method, *args, **kwargs))
         try:
             caller_loop = asyncio.get_running_loop()
         except RuntimeError:
             caller_loop = None
-        if caller_loop is loop:
-            raise RuntimeError(f"Use await {method.__name__}() on the AgentOS serving loop.")
-        return asyncio.run_coroutine_threadsafe(method(*args, **kwargs), loop).result()
+        if loop is not None:
+            if caller_loop is loop:
+                raise RuntimeError(f"Use await {method.__name__}() on the AgentOS serving loop.")
+            return asyncio.run_coroutine_threadsafe(method(*args, **kwargs), loop).result()
+        if server is not None and isinstance(server.db, BaseDb) and _is_thread_affine_db(server.db):
+            if caller_loop is not None:
+                raise RuntimeError(f"Use await {method.__name__}() on the SQLite thread's event loop.")
+            if not hasattr(_sqlite, "runner"):
+                _sqlite.runner = _ThreadLoop()
+            return _sqlite.runner.loop.run_until_complete(method(*args, **kwargs))
+        return _sync_portal().call(partial(method, *args, **kwargs))
 
     async def _access(self, ctx: Optional[RunContext], method: str, path: str, *actions: str) -> _Access:
         from agno.company.routines import _person_request
@@ -293,7 +316,7 @@ class EvalTools(Toolkit):
 
         server = self._os()
         if server is None or server.db is None:
-            raise ValueError("A local AgentOS database is required.")
+            raise _EvalInputError("A local AgentOS database is required.")
         if _public_request.get() is not None:
             raise PermissionError("Public runs cannot manage evals.")
         _require_human_creation(ctx, "manage evals")
@@ -360,7 +383,7 @@ class EvalTools(Toolkit):
         )
         db = access.db
         if agent_id and team_id:
-            raise ValueError("Choose one agent_id or team_id.")
+            raise _EvalInputError("Choose one agent_id or team_id.")
         if run_id:
             row = await access.run(run_id)
             result = _summary(row)
@@ -369,7 +392,7 @@ class EvalTools(Toolkit):
                 or (agent_id and result["agent_id"] != agent_id)
                 or (team_id and result["team_id"] != team_id)
             ):
-                raise ValueError("The selected run does not match the requested suite or target.")
+                raise _EvalInputError("The selected run does not match the requested suite or target.")
             checks = _case_checks(row)
             result["cases"] = [
                 {
@@ -397,7 +420,7 @@ class EvalTools(Toolkit):
                 result["comparison"] = _compare(row, await access.run(compare_with))
             return result
         if compare_with or not 1 <= limit <= 50 or page < 1:
-            raise ValueError("compare_with requires run_id. Use limit 1–50 and page >= 1.")
+            raise _EvalInputError("compare_with requires run_id. Use limit 1–50 and page >= 1.")
         if not suite_id and not agent_id and not team_id:
             suites, total = await access.call(db.get_eval_suites, limit=limit, page=page)
             return {"suites": suites, "total": total}
@@ -454,13 +477,13 @@ class EvalTools(Toolkit):
         ctx: Optional[RunContext],
     ) -> Dict[str, Any]:
         if (suite_id is None) != (expected_revision is None) or suite_id == "":
-            raise ValueError("Provide both suite_id and expected_revision to edit an existing suite.")
+            raise _EvalInputError("Provide both suite_id and expected_revision to edit an existing suite.")
         definition = SavedEvalSuiteDefinition(name=name, cases=cases)
         if suite_id:
             access = await self._access(ctx, "PUT", f"/saved-eval-suites/{suite_id}", "read", "write")
             current = _suite(await access.call(access.db.get_eval_suite, suite_id))
             if expected_revision != current.revision:
-                raise ValueError("The suite has changed. Read the current revision and try again.")
+                raise _EvalInputError("The suite has changed. Read the current revision and try again.")
             definition.default_timeout = current.default_timeout
             _require_edit_approval(current, definition, ctx, getattr(access.request.state, "user_id", None))
             row = await access.call(
@@ -548,10 +571,10 @@ class EvalTools(Toolkit):
             agent_id=agent_id, team_id=team_id, revision=revision, version=version, tag=tag, case_name=case_name
         )
         if (agent_id or team_id) in RESERVED_MANAGER_IDS:
-            raise ValueError("Choose a user agent or team.")
+            raise _EvalInputError("Choose a user agent or team.")
         suite = _suite(await access.call(access.db.get_eval_suite, suite_id))
         if len(target._select(suite)) > self.max_cases:
-            raise ValueError(
+            raise _EvalInputError(
                 f"This chat can run up to {self.max_cases} cases at once, including earlier turns. Select a smaller set with tag or case_name."
             )
         baseline = await access.run(compare_with) if compare_with else None
@@ -571,7 +594,7 @@ class EvalTools(Toolkit):
                 )
                 break
         else:
-            raise ValueError("Saved eval runs are unavailable on this AgentOS.")
+            raise _EvalInputError("Saved eval runs are unavailable on this AgentOS.")
         # The route returns the completed report even when saving it failed. Never discard
         # that result or prompt the caller to repeat a run with real side effects.
         row = {**report.model_dump(), "run_id": report.id}

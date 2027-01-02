@@ -413,20 +413,12 @@ def _combine_app_lifespans(lifespans: list) -> Any:
     if len(lifespans) == 1:
         return lifespans[0]
 
-    from contextlib import asynccontextmanager
-
     @asynccontextmanager
     async def combined_lifespan(app):
-        async def _run_nested(index: int):
-            if index >= len(lifespans):
-                yield
-                return
-
-            async with lifespans[index](app):
-                async for _ in _run_nested(index + 1):
-                    yield
-
-        async for _ in _run_nested(0):
+        # Unwind every entered lifespan before returning, even on startup or shutdown failures.
+        async with contextlib.AsyncExitStack() as stack:
+            for lifespan in lifespans:
+                await stack.enter_async_context(lifespan(app))
             yield
 
     return combined_lifespan
@@ -1021,7 +1013,7 @@ class AgentOS:
         self._manager_app: Optional[Any] = None
         self._knowledge_workflow: Optional[Workflow] = None
         self._schedule_app: Optional[FastAPI] = None
-        self._serving_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._serving_apps: Dict[object, Tuple[FastAPI, asyncio.AbstractEventLoop]] = {}
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
             if self.registry is None:
@@ -2436,15 +2428,23 @@ class AgentOS:
 
         setup_tracing_for_os(db=db)
 
+    @property
+    def _serving_loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        active = next(reversed(self._serving_apps.values()), None)
+        return active[1] if active else None
+
     @asynccontextmanager
     async def _serving_lifespan(self, app: FastAPI):
-        """Use the app that actually started, including middleware added after get_app()."""
+        """Use the started app, restoring a still-running app when a nested client exits."""
+        token = object()
+        self._serving_apps[token] = (app, asyncio.get_running_loop())
         self._schedule_app = app
-        self._serving_loop = asyncio.get_running_loop()
         try:
             yield
         finally:
-            self._serving_loop = None
+            del self._serving_apps[token]
+            if self._serving_apps:
+                self._schedule_app = next(reversed(self._serving_apps.values()))[0]
 
     def get_app(self) -> FastAPI:
         # Pick up caller changes before routers capture settings for authentication.

@@ -601,6 +601,92 @@ async def test_sync_eval_does_not_block_its_own_serving_loop(tmp_path):
     assert server._serving_loop is None
 
 
+def test_standalone_sync_keeps_in_memory_sqlite_on_callers_thread(monkeypatch):
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    loops = []
+
+    async def stream(self, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        yield self.invoke(**kwargs)
+
+    monkeypatch.setattr(LocalModel, "ainvoke_stream", stream)
+    model = LocalModel(id="offline", provider="local")
+    server = AgentOS(
+        db=db,
+        agents=[Agent(id="docs", model=model, tools=[lookup], telemetry=False)],
+        manager=False,
+        goals=False,
+        telemetry=False,
+    )
+    tools = EvalTools(server)
+    ctx = RunContext(run_id="r", session_id="chat")
+    sid = json.loads(tools.save_eval_suite("Guide", CASES, _agno_run_context=ctx))["suite_id"]
+    assert db.get_eval_suite(sid)["revision"] == 1
+    assert json.loads(asyncio.run(tools.aget_evals(suite_id=sid, _agno_run_context=ctx)))["ok"]
+    for _ in range(2):
+        result = json.loads(tools.run_eval_suite(sid, 1, "docs", _agno_run_context=ctx))
+        assert result["summary"]["passed"] == 1
+        assert db.get_eval_run(result["run_id"]) is not None
+    assert len(set(loops)) == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_eval_from_last_fastapi_worker_can_still_access_db(tmp_path):
+    from anyio import to_thread
+
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "workers.db")), manager=False, goals=False, telemetry=False)
+    tools = EvalTools(server)
+    app = server.get_app()
+    async with app.router.lifespan_context(app):
+        limiter = to_thread.current_default_thread_limiter()
+        original = limiter.total_tokens
+        limiter.total_tokens = 1
+        worker = asyncio.create_task(to_thread.run_sync(tools.get_evals))
+        try:
+            done, _ = await asyncio.wait([worker], timeout=3)
+            assert worker in done, "The sync tool is waiting for its own worker slot"
+            assert json.loads(worker.result())["total"] == 0
+        finally:
+            limiter.total_tokens = original
+            await worker
+
+
+@pytest.mark.asyncio
+async def test_interrupted_lifespan_releases_serving_loop_immediately(tmp_path):
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "shutdown.db")), manager=False, goals=False, telemetry=False)
+    app = server.get_app()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        async with app.router.lifespan_context(app):
+            raise RuntimeError("interrupted")
+    assert server._serving_loop is None
+
+
+def test_stopping_nested_client_restores_active_app_and_loop(tmp_path):
+    server = AgentOS(db=SqliteDb(db_file=str(tmp_path / "nested.db")), manager=False, goals=False, telemetry=False)
+    app = server.get_app()
+    with TestClient(app) as outer:
+        with TestClient(server.get_app()) as inner:
+            assert server._serving_loop is inner.portal.call(asyncio.get_running_loop)
+        assert server._serving_loop is outer.portal.call(asyncio.get_running_loop)
+        assert server._schedule_app is app
+    assert server._serving_loop is None
+
+
+def test_unexpected_database_value_error_is_not_returned_to_chat(tmp_path, monkeypatch):
+    db = SqliteDb(db_file=str(tmp_path / "error.db"))
+    server = AgentOS(db=db, manager=False, goals=False, telemetry=False)
+    tools = EvalTools(server)
+
+    def fail(**kwargs):
+        raise ValueError("internal database diagnostic")
+
+    monkeypatch.setattr(db, "get_eval_suites", fail)
+    reply = json.loads(tools.get_evals())
+    assert not reply["ok"] and "AgentOS logs" in reply["error"]
+    assert "internal database diagnostic" not in reply["error"]
+    assert "Choose one" in json.loads(tools.get_evals(agent_id="a", team_id="t"))["error"]
+
+
 def test_standalone_sync_selection_and_cross_revision_comparison(tmp_path):
     model = LocalModel(id="offline", provider="local")
     server = AgentOS(
