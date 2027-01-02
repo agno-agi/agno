@@ -583,7 +583,7 @@ def _apply_result(
         )
         collector = _active.get()
         if collector is not None:
-            collector.children[id(run_response)] = run_response
+            collector.children[id(run_response.metrics)] = run_response
     content = build_output(schema, result)
     run_response.content = content
     run_response.content_type = schema.__name__

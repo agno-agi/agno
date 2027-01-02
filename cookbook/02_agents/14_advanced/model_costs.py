@@ -50,7 +50,9 @@ def show_cost(agent: Agent) -> None:
     if metrics is None:
         return
     if metrics.cost is None:
-        print("Cost unknown. Known subtotal in USD", metrics.cost_subtotal)
+        print("Cost unknown")
+    elif metrics.unpriced_calls:
+        print(f"Known subtotal ${metrics.cost:.6f}")
     else:
         print(f"Cost ({metrics.cost_source}) ${metrics.cost:.6f}")
     print(

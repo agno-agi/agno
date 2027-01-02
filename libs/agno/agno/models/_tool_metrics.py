@@ -33,7 +33,7 @@ class _ToolUsage:
         for child in self.children.values():
             # Delegated members are owned by TeamRunOutput._include_member_metrics.
             if not child.parent_run_id and child.metrics is not target:
-                accumulate_eval_metrics(child.metrics, target, prefix="tool")
+                accumulate_eval_metrics(child.metrics, target, prefix="tool", tool_run_id=child.run_id)
         merge_background_metrics(target, self.embeddings)
 
 

@@ -117,6 +117,7 @@ async def aget_gemini_reasoning(
 def get_gemini_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    run_metrics: Optional["RunMetrics"] = None,
 ) -> Iterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Gemini model.
@@ -126,6 +127,7 @@ def get_gemini_reasoning_stream(
         - During streaming: (reasoning_content_delta, None)
         - At the end: (None, final_message)
     """
+    from agno.metrics import accumulate_eval_metrics
     from agno.run.agent import RunEvent
 
     reasoning_content: str = ""
@@ -139,7 +141,7 @@ def get_gemini_reasoning_stream(
                         reasoning_content += event.reasoning_content
                         yield (event.reasoning_content, None)
                 elif event.event == RunEvent.run_completed:
-                    pass
+                    accumulate_eval_metrics(getattr(event, "metrics", None), run_metrics, prefix="reasoning")
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return
@@ -157,6 +159,7 @@ def get_gemini_reasoning_stream(
 async def aget_gemini_reasoning_stream(
     reasoning_agent: "Agent",  # type: ignore  # noqa: F821
     messages: List[Message],
+    run_metrics: Optional["RunMetrics"] = None,
 ) -> AsyncIterator[Tuple[Optional[str], Optional[Message]]]:
     """
     Stream reasoning content from Gemini model asynchronously.
@@ -166,6 +169,7 @@ async def aget_gemini_reasoning_stream(
         - During streaming: (reasoning_content_delta, None)
         - At the end: (None, final_message)
     """
+    from agno.metrics import accumulate_eval_metrics
     from agno.run.agent import RunEvent
 
     reasoning_content: str = ""
@@ -179,7 +183,7 @@ async def aget_gemini_reasoning_stream(
                         reasoning_content += event.reasoning_content
                         yield (event.reasoning_content, None)
                 elif event.event == RunEvent.run_completed:
-                    pass
+                    accumulate_eval_metrics(getattr(event, "metrics", None), run_metrics, prefix="reasoning")
     except Exception as e:
         log_warning(f"Reasoning error: {str(e)}")
         return

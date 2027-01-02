@@ -791,6 +791,11 @@ class GeminiInteractions(Model):
             pending_result["text_parts"].append(str(raw))
 
     def _get_metrics(self, usage: Any) -> MessageMetrics:
+        def audio_tokens(field: str) -> int:
+            return sum((item.tokens or 0) for item in getattr(usage, field, None) or () if item.modality == "audio")
+
+        audio_input = audio_tokens("input_tokens_by_modality") + audio_tokens("tool_use_tokens_by_modality")
+        audio_output = audio_tokens("output_tokens_by_modality")
         tool_tokens = getattr(usage, "total_tool_use_tokens", None)
         return _price_model_usage(
             self,
@@ -801,6 +806,9 @@ class GeminiInteractions(Model):
                 total_tokens=getattr(usage, "total_tokens", 0) or 0,
                 cache_read_tokens=getattr(usage, "total_cached_tokens", 0) or 0,
                 reasoning_tokens=getattr(usage, "total_thought_tokens", 0) or 0,
+                audio_input_tokens=audio_input,
+                audio_output_tokens=audio_output,
+                audio_total_tokens=audio_input + audio_output,
                 cost=getattr(usage, "cost", None),
             ),
             getattr(usage, "service_tier", None),

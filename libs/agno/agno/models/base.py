@@ -83,6 +83,7 @@ class MessageData:
     response_file: Optional[File] = None
 
     response_metrics: Optional[MessageMetrics] = None
+    received_chunk: bool = False
 
     # Data from the provider that we might need on subsequent messages
     response_provider_data: Optional[Dict[str, Any]] = None
@@ -487,7 +488,7 @@ class Model(ABC):
         usage = response.response_usage
         if isinstance(usage, MessageMetrics):
             usage._from_local_cache = True
-            usage.cost = usage.cost_subtotal = None
+            usage.cost = None
             usage.cost_source = None
             usage.priced_calls = usage.unpriced_calls = 0
         return response
@@ -1075,7 +1076,7 @@ class Model(ABC):
         if run_response is not None:
             accumulate_model_metrics(response, self, self.model_type, run_response.metrics)
             if collector is not None:
-                collector.children[id(run_response)] = run_response
+                collector.children[id(run_response.metrics)] = run_response
         elif collector is not None:
             collector.requests[id(response.response_usage)] = (response, self)
             if message_usage is not None:
@@ -1320,6 +1321,7 @@ class Model(ABC):
             run_response=run_response,
             compress_tool_results=compress_tool_results,
         ):
+            stream_data.received_chunk = True
             # Set TTFT when first chunk arrives (guard ensures first-call-wins)
             if run_response and run_response.metrics:
                 run_response.metrics.set_time_to_first_token()
@@ -1431,8 +1433,9 @@ class Model(ABC):
                             streaming_responses.append(response)
                         yield response
                 finally:
-                    # Accumulate metrics for this streamed iteration (also on cancel)
-                    self._record_request(stream_data.response_metrics, run_response)
+                    # Include interrupted streams, but not failed attempts before the first chunk.
+                    if stream_data.received_chunk:
+                        self._record_request(stream_data.response_metrics, run_response)
 
             else:
                 # Initialize message metrics and start timer before model call
@@ -1596,6 +1599,7 @@ class Model(ABC):
             run_response=run_response,
             compress_tool_results=compress_tool_results,
         ):
+            stream_data.received_chunk = True
             # Set TTFT when first chunk arrives (guard ensures first-call-wins)
             if run_response and run_response.metrics:
                 run_response.metrics.set_time_to_first_token()
@@ -1707,8 +1711,9 @@ class Model(ABC):
                             streaming_responses.append(model_response_delta)
                         yield model_response_delta
                 finally:
-                    # Accumulate metrics for this streamed iteration (also on cancel)
-                    self._record_request(stream_data.response_metrics, run_response)
+                    # Include interrupted streams, but not failed attempts before the first chunk.
+                    if stream_data.received_chunk:
+                        self._record_request(stream_data.response_metrics, run_response)
 
             else:
                 # Initialize message metrics and start timer before model call

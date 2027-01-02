@@ -47,11 +47,15 @@ _OPENAI = {
     "gpt-4.1-mini": ModelPricing(0.4, 1.6, 0.1),
     "gpt-4o": ModelPricing(2.5, 10, 1.25),
     "gpt-4o-mini": ModelPricing(0.15, 0.6, 0.075),
+    "text-embedding-ada-002": ModelPricing(0.10, 0),
     "text-embedding-3-small": ModelPricing(0.02, 0),
     "text-embedding-3-large": ModelPricing(0.13, 0),
 }
 # https://platform.claude.com/docs/en/about-claude/pricing
 _ANTHROPIC = {
+    "claude-opus-5-6": ModelPricing(4, 20, 0.2, 5, 8),
+    "claude-sonnet-5-6": ModelPricing(2, 10, 0.1, 2.5, 4),
+    "claude-haiku-5-5": ModelPricing(0.1, 0.5, 0.01, 0.125, 0.2),
     "claude-fable-5-2": ModelPricing(8, 40, 0.2, 10, 16),
     "claude-opus-5-5": ModelPricing(4, 20, 0.2, 5, 8),
     "claude-opus-5": ModelPricing(5, 25, 0.5, 6.25, 10),
@@ -65,7 +69,6 @@ _ANTHROPIC = {
 }
 # https://ai.google.dev/gemini-api/docs/pricing
 _GOOGLE = {
-    "gemini-3.7-flash": ModelPricing(1.5, 7.5, 0.15),
     "gemini-3.8-flash": ModelPricing(1.5, 7.5, 0.15),
     "gemini-3.1-flash-lite": ModelPricing(0.25, 1.5, 0.025),
     "gemini-3-flash-preview": ModelPricing(0.5, 3, 0.05),
@@ -77,6 +80,8 @@ _GOOGLE = {
 }
 _CATALOG = {"openai": _OPENAI, "anthropic": _ANTHROPIC, "google": _GOOGLE}
 _ALIASES = {
+    # https://aistudio.google.com/docs/models/gemini-3.7-flash
+    "gemini-3.7-flash": "gemini-3.8-flash",
     "gpt-5.6": "gpt-5.6-sol",
     "gpt-6-luna-2026-09-29": "gpt-6-luna",
     "gpt-5.4-2026-03-05": "gpt-5.4",
@@ -131,6 +136,10 @@ def _estimate(provider: str, model_id: str, usage: "MessageMetrics", tier: Optio
         rates = _CATALOG.get(provider, {}).get(model_id)
         if rates is None:
             return None
+        if model_id == "claude-haiku-5-5" and (
+            (usage.input_tokens or 0) + (usage.cache_read_tokens or 0) + (usage.cache_write_tokens or 0) > 100_000
+        ):
+            rates = ModelPricing(0.5, 2.5, 0.05, 0.625, 1)
         if model_id == "gemini-2.5-pro" and (usage.input_tokens or 0) > 200_000:
             rates = ModelPricing(2.5, 15, 0.25)
         if (
@@ -192,7 +201,6 @@ def _price_usage(usage: "MessageMetrics", provider: str, model_id: str, tier: Op
         usage.unpriced_calls = 1
     else:
         usage.priced_calls = 1
-        usage.cost_subtotal = usage.cost
 
 
 def _uses_vertex(model: Any) -> bool:

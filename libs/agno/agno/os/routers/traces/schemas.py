@@ -344,7 +344,6 @@ class TraceDetail(BaseModel):
                 return totals
             return RunMetrics(
                 cost=amount,
-                cost_subtotal=amount,
                 cost_source=span.attributes.get("agno.cost.source"),
                 priced_calls=int(amount is not None),
                 unpriced_calls=int(amount is None),
@@ -386,7 +385,9 @@ class TraceDetail(BaseModel):
                 # Build simplified metadata for root with token totals
                 root_metadata: Dict[str, Any] = request_cost(span).to_dict()
                 if "cost" in root_metadata:
-                    root_metadata["total_cost"] = root_metadata.pop("cost")
+                    root_metadata["cost_subtotal" if root_metadata.get("unpriced_calls") else "total_cost"] = (
+                        root_metadata.pop("cost")
+                    )
                 if total_input_tokens > 0:
                     root_metadata["total_input_tokens"] = total_input_tokens
                 if total_output_tokens > 0:

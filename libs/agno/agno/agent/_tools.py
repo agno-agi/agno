@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 from pydantic.fields import FieldInfo
 
 from agno.metrics import MessageMetrics
+from agno.models._tool_metrics import _atrack_tool_calls, _track_tool_calls
 from agno.models.base import Model
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
@@ -971,10 +972,13 @@ def run_tool(
     function_call = agent.model.get_function_call_to_run_from_tool_execution(tool, functions)
     function_call_results: List[Message] = []
 
-    for call_result in agent.model.run_function_call(
-        function_call=function_call,
-        function_call_results=function_call_results,
-        result_store=_active_result_store(agent),
+    for call_result in _track_tool_calls(
+        agent.model.run_function_call(
+            function_call=function_call,
+            function_call_results=function_call_results,
+            result_store=_active_result_store(agent),
+        ),
+        run_response.metrics,
     ):
         if isinstance(call_result, ModelResponse):
             if call_result.event == ModelResponseEvent.tool_call_started.value:
@@ -1087,11 +1091,14 @@ async def arun_tool(
     function_call = agent.model.get_function_call_to_run_from_tool_execution(tool, functions)
     function_call_results: List[Message] = []
 
-    async for call_result in agent.model.arun_function_calls(
-        function_calls=[function_call],
-        function_call_results=function_call_results,
-        skip_pause_check=True,
-        result_store=_active_result_store(agent),
+    async for call_result in _atrack_tool_calls(
+        agent.model.arun_function_calls(
+            function_calls=[function_call],
+            function_call_results=function_call_results,
+            skip_pause_check=True,
+            result_store=_active_result_store(agent),
+        ),
+        run_response.metrics,
     ):
         if isinstance(call_result, ModelResponse):
             if call_result.event == ModelResponseEvent.tool_call_started.value:

@@ -484,7 +484,7 @@ class SuiteResult:
                 totals[key].update(
                     priced_calls=coverage.priced_calls,
                     unpriced_calls=coverage.unpriced_calls,
-                    call_subtotal=coverage.cost_subtotal,
+                    call_subtotal=coverage.cost,
                     cost_source=coverage.cost_source,
                 )
         return totals
@@ -940,8 +940,6 @@ def _record_judge(result: CaseResult, metrics: Optional[RunMetrics], *, legacy: 
         result.metrics += metrics
     else:
         accumulate_eval_metrics(metrics, result.metrics, prefix="judge")
-    if result.usage.get("total_cost") is None:
-        result.metrics.cost = None
 
 
 async def _judge(

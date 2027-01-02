@@ -1472,6 +1472,13 @@ def _metrics_nested_runs(run_data: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _add_metrics_nested_run_ids(run_data: Dict[str, Any], nested_run_ids: Set[str]) -> None:
     """Add the ids of every run nested inside run_data, at any depth, to nested_run_ids."""
+    details = (run_data.get("metrics") or {}).get("details")
+    if isinstance(details, dict):
+        for entries in details.values():
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        nested_run_ids.update(entry.get("tool_run_ids") or ())
     for nested_run in _metrics_nested_runs(run_data):
         if nested_run.get("run_id"):
             nested_run_ids.add(nested_run["run_id"])
@@ -1669,18 +1676,32 @@ def _add_metrics_tool_calls(totals: Dict[str, Any], run_data: Dict[str, Any]) ->
         tool["buckets"][bucket] = tool["buckets"].get(bucket, 0) + 1
 
 
-def _component_usage(metrics: Dict[str, Any]) -> Dict[str, Any]:
+def _component_usage(metrics: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[str, Any]:
     """Component rows count each child separately, unlike the inclusive user-facing run totals."""
     if "steps" in metrics:
         # A workflow's cost is derived entirely from the step executors walked below.
         return {}
-    if not metrics.get("member_run_ids"):
+    # A tool may use an agent with no database, or one stored in another
+    # database. Only remove usage when this rollup already counts that run.
+    original = metrics.get("details")
+    if not isinstance(original, dict):
+        return metrics
+    details = {}
+    for role, entries in original.items():
+        if not isinstance(entries, list):
+            # Older storage layouts key details directly by model name.
+            return metrics
+        if metrics.get("member_run_ids") and role.startswith("member_"):
+            continue
+        details[role] = [
+            entry
+            for entry in entries
+            if isinstance(entry, dict) and seen_run_ids.isdisjoint(entry.get("tool_run_ids") or ())
+        ]
+    if details == original:
         return metrics
     from agno.metrics import ModelMetrics
 
-    details = {
-        role: entries for role, entries in (metrics.get("details") or {}).items() if not role.startswith("member_")
-    }
     leader = ModelMetrics()
     for entries in details.values():
         for entry in entries:
@@ -1706,7 +1727,7 @@ def _calculate_run_metrics(run: Dict[str, Any], seen_run_ids: Set[str]) -> Dict[
 
     for nested_run in _metrics_runs(run_data, seen_run_ids):
         _add_metrics_tool_calls(totals, nested_run)
-        nested_run_metrics = _component_usage(nested_run.get("metrics") or {})
+        nested_run_metrics = _component_usage(nested_run.get("metrics") or {}, seen_run_ids)
         for field in METRICS_TOKEN_FIELDS:
             tokens = int(nested_run_metrics.get(field) or 0)
             if field in METRICS_SUM_COLUMNS:

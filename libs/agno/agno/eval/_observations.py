@@ -171,18 +171,21 @@ def _coverage(usage: dict[str, Any], role: str, metrics: BaseMetrics) -> None:
 
 def _usage(metrics: Optional[RunMetrics]) -> dict[str, Any]:
     # Reader includes follow-ups. The latter are a breakdown, never a second charge.
-    usage: dict[str, Any] = {"reader_cost": metrics.cost if metrics else None, "judge_cost": 0.0}
+    usage: dict[str, Any] = {
+        "reader_cost": metrics.cost if metrics and not metrics.unpriced_calls else None,
+        "judge_cost": 0.0,
+    }
     if metrics is not None:
         _coverage(usage, "reader", metrics)
         _coverage(usage, "total", metrics)
         followups = RunMetrics()
         for role, entries in (metrics.details or {}).items():
-            if any(m.cost is None for m in entries):
+            if any(m.cost is None or m.unpriced_calls for m in entries):
                 usage["reader_cost"] = None
             if role.endswith("followup_model"):
                 for entry in entries:
                     followups._merge_cost(entry)
-                usage["followup_cost"] = followups.cost
+                usage["followup_cost"] = None if followups.unpriced_calls else followups.cost
         if "followup_cost" in usage:
             _coverage(usage, "followup", followups)
     usage["total_cost"] = usage["reader_cost"]
@@ -190,7 +193,11 @@ def _usage(metrics: Optional[RunMetrics]) -> dict[str, Any]:
 
 
 def _judge_usage(usage: dict[str, Any], metrics: Optional[RunMetrics]) -> None:
-    reader, judge, cost = usage.get("reader_cost"), usage.get("judge_cost"), metrics.cost if metrics else None
+    reader, judge, cost = (
+        usage.get("reader_cost"),
+        usage.get("judge_cost"),
+        metrics.cost if metrics and not metrics.unpriced_calls else None,
+    )
     judge = usage["judge_cost"] = judge + cost if judge is not None and cost is not None else None
     usage["total_cost"] = reader + judge if reader is not None and judge is not None else None
     for role in ("judge", "total"):
