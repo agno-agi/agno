@@ -36,7 +36,7 @@ from agno.run.messages import RunMessages
 from agno.session import AgentSession
 from agno.tools import Toolkit
 from agno.tools._mocks import check_tools
-from agno.tools.function import Function, entrypoint_accepts_media
+from agno.tools.function import RUNTIME_ONLY_FIELDS, Function, entrypoint_accepts_media, isolated_runtime_value
 from agno.tools.input_required import ToolResume, tool_resume
 from agno.tools.toolkit import (
     ToolkitKey,
@@ -621,6 +621,8 @@ def parse_tools(
                 async_member = source_toolkit.async_functions.get(tool.name)
                 if async_member is not None:
                     tool.entrypoint = async_member.entrypoint
+                    for field_name in RUNTIME_ONLY_FIELDS:
+                        setattr(tool, field_name, isolated_runtime_value(getattr(async_member, field_name)))
             # The saved toolkit name can be stale (renamed, or an MCP default name
             # holding the old command's arguments): record the live toolkit's name,
             # and no name when no live toolkit runs the function

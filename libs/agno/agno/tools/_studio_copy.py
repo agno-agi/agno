@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import fields
-from os import getenv
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet
 
 from agno.exceptions import ComponentRehydrationError
 from agno.tools.function import Function
@@ -26,34 +25,54 @@ def _check_tools(source: Agent, rebuilt: Agent) -> None:
     for tool in source.tools or []:
         if isinstance(tool, Toolkit):
             functions = tool.get_functions()
-            if not functions or set(tool.get_async_functions()) - set(functions):
+            async_functions = tool.get_async_functions()
+            if not functions or set(async_functions) - set(functions):
                 raise ValueError(f"Cannot copy toolkit {tool.name!r} without matching sync functions.")
-            for function in functions.values():
-                expected.setdefault(function.name, function.entrypoint)
+            for name, function in functions.items():
+                expected.setdefault(function.name, (function.entrypoint, async_functions[name].entrypoint))
         elif isinstance(tool, Function):
-            expected.setdefault(tool.name, tool.entrypoint)
+            expected.setdefault(tool.name, (tool.entrypoint, tool.entrypoint))
         elif callable(tool) and hasattr(tool, "__name__"):
-            expected.setdefault(tool.__name__, tool)
+            expected.setdefault(tool.__name__, (tool, tool))
         else:
             raise ValueError("Copy requires named registry tools.")
-    actual = {f.name: f.entrypoint for f in rebuilt.tools or [] if isinstance(f, Function)}
+    actual = {}
+    for member in rebuilt.tools or []:
+        if isinstance(member, Function):
+            owner = member.source_toolkit
+            variant = owner.async_functions.get(member.name) if owner and member.owning_toolkit else None
+            actual[member.name] = (member.entrypoint, variant.entrypoint if variant else member.entrypoint)
     if expected != actual:
         raise ValueError("Register the same tool implementations before copying this agent.")
 
 
-def _model_settings(model: Model) -> Dict[str, Any]:
-    """Compare configured values without comparing SDK clients cached on first use."""
-    settings = {
-        field.name: getattr(model, field.name)
-        for field in fields(model)
-        if field.compare and field.name not in {"client", "async_client"}
-    }
-    # These providers resolve credentials from the environment lazily on the first request.
-    if model.provider in ("OpenAI", "Anthropic"):
-        for key in ("api_key", "auth_token"):
-            if key in settings and not settings[key]:
-                settings[key] = getenv(f"{model.provider.upper()}_{key.upper()}")
-    return settings
+def _same_model_settings(source: Model, restored: Model) -> bool:
+    """Compare configured values without constructing clients or resolving credentials."""
+    if type(source) is not type(restored):
+        return False
+    defaults: FrozenSet[str] = getattr(source, "_unset_client_fields", frozenset()) & getattr(
+        restored, "_unset_client_fields", frozenset()
+    )
+    for field in fields(source):
+        key = field.name
+        left, right = getattr(source, key), getattr(restored, key)
+        if not field.compare or left is right:
+            continue
+        if key in ("client", "async_client"):
+            # Only a shared injected client is known to use the same endpoint and transport.
+            if key not in defaults:
+                return False
+            continue
+        if key in defaults and (left is None or right is None):
+            initialized = restored if left is None else source
+            if (
+                getattr(initialized, "client", None) is not None
+                or getattr(initialized, "async_client", None) is not None
+            ):
+                continue
+        if left != right:
+            return False
+    return True
 
 
 def studio_agent_config(agent: Agent) -> Dict[str, Any]:
@@ -104,7 +123,7 @@ def copy_config(source: Agent, registry: Registry, db: BaseDb, agent_id: str, na
         if original is saved:
             continue
         if isinstance(original, Model) and isinstance(saved, Model):
-            if type(original) is not type(saved) or _model_settings(original) != _model_settings(saved):
+            if not _same_model_settings(original, saved):
                 raise ValueError(
                     f"The {key} id {original.id!r} resolves to a model with different settings. "
                     "Use the same model configuration for this id across agents."

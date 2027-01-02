@@ -42,6 +42,8 @@ persistence and only requires `AgentOS(registry=...)`.
 Use `Registry(tools=[search_docs])` to make a tool available to Studio. AgentOS
 can discover a tool on a running agent without making it available to builders.
 For page context, register the named collection with `Registry(knowledge=[docs])`.
+Studio shows that collection as `page_context_knowledge_name` in `get_component`.
+Changing or clearing `knowledge_name` leaves the per-turn page search in place.
 
 Check the copy result's `warnings` before comparing the draft with the original.
 Supply any required session state at run time. If the source has no database,

@@ -46,6 +46,7 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
+from agno.tools.call_updates import reporting_tool_call_updates
 from agno.tools.function import (
     Function,
     FunctionCall,
@@ -54,7 +55,6 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
-from agno.tools.call_updates import reporting_tool_call_updates
 from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.model_retry import backoff_delay, next_retry_delay
@@ -200,6 +200,29 @@ class Model(ABC):
     def __post_init__(self):
         if self.provider is None and self.name is not None:
             self.provider = f"{self.name} ({self.id})"
+        # Providers fill these fields on first use. Record only the unset names so registry
+        # comparisons can distinguish lazy defaults from explicit credentials and clients.
+        self._unset_client_fields = frozenset(
+            key
+            for key in (
+                "client",
+                "async_client",
+                "api_key",
+                "auth_token",
+                "api_version",
+                "base_url",
+                "azure_endpoint",
+                "azure_deployment",
+                "azure_ad_token",
+                "aws_access_key_id",
+                "aws_secret_access_key",
+                "aws_access_key",
+                "aws_secret_key",
+                "aws_session_token",
+                "aws_region",
+            )
+            if key in vars(self) and getattr(self, key) is None
+        )
 
     def _get_retry_delay(self, attempt: int) -> float:
         """Calculate the delay before the next retry attempt."""

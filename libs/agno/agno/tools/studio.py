@@ -1844,6 +1844,9 @@ class StudioTools(Toolkit):
             knowledge = config.get("knowledge")
             if isinstance(knowledge, dict) and knowledge.get("name"):
                 view["knowledge_name"] = knowledge.get("name")
+            page_context = config.get("page_context")
+            if isinstance(page_context, dict) and page_context.get("knowledge"):
+                view["page_context_knowledge_name"] = page_context["knowledge"]
             learning = config.get("learning")
             # A registry reference is {"name": ...} and nothing else; any
             # other dict is a machine inlined before Studio authored learning
@@ -3286,6 +3289,7 @@ class StudioTools(Toolkit):
                 return mutate_err
             result = self._save_edit(
                 component,
+                warnings=warnings,
                 replaced_keys=replaced_keys,
                 pinned_children=pinned_children,
                 run_context=run_context,
@@ -5570,6 +5574,7 @@ class StudioTools(Toolkit):
         run_context: Optional[RunContext] = None,
         publish: bool = False,
         expected_latest_version: Optional[int] = None,
+        warnings: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Persist an edited component.
 
@@ -5587,6 +5592,13 @@ class StudioTools(Toolkit):
         replaced = replaced_keys or set()
         component_id = getattr(component, "id", None)
         self._preserve_unresolved_keys(component_id, config, replaced)
+        if "knowledge" in replaced and warnings is not None:
+            context = config.get("page_context")
+            collection = context.get("knowledge") if isinstance(context, dict) else None
+            if collection and collection != getattr(getattr(component, "knowledge", None), "name", None):
+                warnings.append(
+                    f"Page context still searches {collection!r} independently of the knowledge attachment."
+                )
         # description and metadata are also row-only columns (PATCH
         # /components), so the catalog projection needs an explicit signal
         # that THIS version authored them: for description the key's presence

@@ -2,6 +2,7 @@
 
 import json
 import time
+from contextlib import closing
 from unittest.mock import AsyncMock, Mock
 
 import jwt
@@ -21,6 +22,7 @@ from agno.registry import Registry
 from agno.run import RunContext
 from agno.run.agent import RunInput, RunOutput
 from agno.session.agent import AgentSession
+from agno.tools import Toolkit
 from agno.tools.studio import StudioTools
 
 
@@ -103,6 +105,56 @@ async def test_copy_after_client_initialization(studio, monkeypatch):
         with first.model.get_client():
             assert copy("both").status_code == 201
     assert "test-env-key" not in json.dumps(studio.db.get_latest_config("warm"))
+
+
+@pytest.mark.parametrize("provider", ["azure", "gemini", "openrouter", "bedrock"])
+def test_copy_when_only_the_registry_model_has_run(studio, monkeypatch, provider):
+    if provider == "azure":
+        from agno.models.azure import AzureOpenAI as Model
+
+        monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-env-key")
+        monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
+    elif provider == "gemini":
+        pytest.importorskip("google.genai")
+        from agno.models.google import Gemini as Model
+
+        monkeypatch.setenv("GOOGLE_API_KEY", "test-env-key")
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
+    elif provider == "bedrock":
+        pytest.importorskip("boto3")
+        from agno.models.aws import AwsBedrock as Model
+
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-env-key")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-env-secret")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+    else:
+        from agno.models.openrouter import OpenRouter as Model
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-env-key")
+    first = Agent(id="first", model=Model(id="test-model"))
+    second = Agent(id="second", model=Model(id="test-model"))
+    os = AgentOS(id="studio", db=studio.db, agents=[first, second], goals=False)
+    client = TestClient(os.get_app())
+    with closing(first.model.get_client()):
+        result = client.post("/components/second/copy", json={"new_agent_id": "clone", "name": "Clone"})
+        assert result.status_code == 201, result.text
+        assert second.model.client is None
+        assert getattr(second.model, "api_key", None) is None
+    assert "test-env-key" not in json.dumps(studio.db.get_latest_config("clone"))
+
+
+@pytest.mark.parametrize("client_field", ["client", "async_client"])
+def test_copy_refuses_to_substitute_an_injected_client(studio, client_field):
+    first = Mock(base_url="https://first.example")
+    second = Mock(base_url="https://second.example")
+    source = studio.registry.agents[0]
+    studio.registry.models[0] = OpenAIResponses(id=source.model.id, **{client_field: first})
+    source.model = OpenAIResponses(id=source.model.id, **{client_field: second})
+    result = json.loads(studio.copy_agent("original", "experiment", "Experiment"))
+    assert not result["ok"]
+    assert studio.db.get_component("experiment") is None
+    source.model = OpenAIResponses(id=source.model.id, **{client_field: first})
+    assert json.loads(studio.copy_agent("original", "experiment", "Experiment"))["ok"]
 
 
 @pytest.mark.parametrize("setting", [{"temperature": 0.2}, {"api_key": "different-key"}])
@@ -215,6 +267,62 @@ async def test_copy_runs_the_matching_page_search_implementation(studio):
         kb.search_pages.assert_called_once()
         kb.search_pages.reset_mock()
         kb.asearch_pages.reset_mock()
+
+
+def test_copy_refuses_different_async_implementation(studio):
+    async def first(query: str) -> str:
+        return "first"
+
+    async def second(query: str) -> str:
+        return "second"
+
+    studio.registry.add_tool(Toolkit(name="guide", tools=[lookup], async_tools=[(first, "lookup")]))
+    studio.registry.agents[0].tools = [Toolkit(name="guide", tools=[lookup], async_tools=[(second, "lookup")])]
+    result = json.loads(studio.copy_agent("original", "experiment", "Experiment"))
+    assert not result["ok"]
+    assert studio.db.get_component("experiment") is None
+
+
+@pytest.mark.asyncio
+async def test_copy_keeps_async_tool_hooks_and_stop_behavior(studio):
+    async def alookup(query: str) -> str:
+        return query
+
+    kit = Toolkit(name="guide", tools=[lookup], async_tools=[(alookup, "lookup")])
+    hook = AsyncMock()
+    kit.async_functions["lookup"].pre_hook = hook
+    kit.async_functions["lookup"].stop_after_tool_call = True
+    studio.registry.add_tool(kit)
+    studio.registry.agents[0].tools = [kit]
+    assert json.loads(studio.copy_agent("original", "experiment", "Experiment"))["ok"]
+    agent = get_agent_by_id(studio.db, "experiment", version=1, registry=studio.registry, strict=True)
+    async_tool = parse_tools(agent, agent.tools, agent.model, async_mode=True)[0]
+    assert async_tool.stop_after_tool_call
+    await async_tool.ainvoke(query="docs")
+    hook.assert_awaited_once()
+    sync_tool = parse_tools(agent, agent.tools, agent.model)[0]
+    assert not sync_tool.stop_after_tool_call
+    assert sync_tool.pre_hook is None
+
+
+@pytest.mark.parametrize("replacement", ["", "Other"])
+def test_knowledge_edit_discloses_independent_page_context(studio, replacement):
+    guide = Knowledge(name="Guide")
+    guide.page_store = object()
+    studio.registry.add_knowledge(guide)
+    studio.registry.add_knowledge(Knowledge(name="Other"))
+    source = studio.registry.agents[0]
+    source.knowledge = guide
+    source.context = guide.context(include_previous_query=True)
+    assert json.loads(studio.copy_agent("original", "experiment", "Experiment"))["ok"]
+    result = json.loads(studio.edit_agent("experiment", knowledge_name=replacement))
+    assert result["ok"], result
+    assert any("Guide" in warning for warning in result["warnings"])
+    view = json.loads(studio.get_component("experiment"))["data"]
+    assert view.get("knowledge_name") == (replacement or None)
+    assert view["page_context_knowledge_name"] == "Guide"
+    edited = get_agent_by_id(studio.db, "experiment", version=2, registry=studio.registry, strict=True)
+    assert edited.context == source.context
 
 
 @pytest.mark.parametrize(
