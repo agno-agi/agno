@@ -55,14 +55,13 @@ agent_os = AgentOS(
 )
 ```
 
-A direct `api_docs_enabled` argument overrides `settings.api_docs_enabled`
-for this instance and leaves the supplied settings unchanged. Settings use
-`API_DOCS_ENABLED`, then `DOCS_ENABLED`, then `True` unless explicitly set.
-Both constructors still accept `docs_enabled`. If you pass both names to
-`AgentOS`, `api_docs_enabled` takes precedence. Use `api_docs_enabled` for
-settings attributes, subclass defaults and `model_copy` updates. The environment
-aliases use the unprefixed names even when you configure an environment prefix.
-Existing imports of `AgnoAPISettings` from `agno.os.settings` still work.
+`AgentOS(api_docs_enabled=...)` overrides `settings.api_docs_enabled` for this
+instance. Set `API_DOCS_ENABLED=false` to disable docs through the environment.
+The old `docs_enabled` argument and `DOCS_ENABLED` variable still work.
+
+If you use an environment prefix, use `pydantic-settings>=2.13` or pass
+`api_docs_enabled` directly to `AgentOS`. Older versions ignore the prefix
+for both names and can leave docs enabled.
 
 Use `OSManager(access_docs=True)` separately to give Super Agent access to
 Agno's documentation.

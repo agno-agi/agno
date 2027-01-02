@@ -70,6 +70,29 @@ def test_legacy_settings_input():
     assert "docs_enabled" not in settings.model_dump()
 
 
+@pytest.mark.parametrize("name", ["API_DOCS_ENABLED", "DOCS_ENABLED"])
+def test_prefixed_docs_setting_disables_routes(monkeypatch, name):
+    pytest.importorskip("pydantic_settings", minversion="2.13.0", reason="Prefix support for validation aliases")
+    monkeypatch.setenv("API_DOCS_ENABLED", "true")
+    monkeypatch.delenv("APP_API_DOCS_ENABLED", raising=False)
+    monkeypatch.setenv(f"APP_{name}", "false")
+    settings = AgentOSSettings(_env_prefix="APP_")
+    client = TestClient(_os(settings=settings).get_app())
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+    assert client.get("/health").status_code == 200
+
+
+def test_copy_with_legacy_docs_setting():
+    settings = AgentOSSettings()
+    update = {"docs_enabled": False}
+    copied = settings.model_copy(update=update)
+    assert copied.api_docs_enabled is False
+    assert settings.api_docs_enabled is True
+    assert update == {"docs_enabled": False}
+    assert settings.model_copy(update={"api_docs_enabled": False, "docs_enabled": True}).api_docs_enabled is False
+
+
 def test_preferred_environment_variable_wins(monkeypatch):
     monkeypatch.setenv("DOCS_ENABLED", "true")
     monkeypatch.setenv("API_DOCS_ENABLED", "false")
