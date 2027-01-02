@@ -404,10 +404,20 @@ def _resume(client, event, accept=True):
     )
 
 
-def test_chat_private_preview_and_one_decision(chat, caplog):
+@pytest.mark.parametrize("report", ["findings", "overview"])
+def test_chat_private_preview_and_one_decision(chat, caplog, report):
     os, model, client = chat
+    model.report = report
     url, event = _start(client)
     preview = client.get(url)
+    coverage = preview.json()["coverage"]
+    if report == "overview":
+        assert coverage["sampled_sessions"] == coverage["available_sessions"] == coverage["available_runs"] == 1
+        assert "Starting sample" in str(model.seen[0]) and "docs-private" in str(model.seen[0])
+        assert "hr-private" not in str(model.seen)
+    else:
+        assert "Starting sample" not in str(model.seen)
+        assert "sampled_sessions" not in coverage
     assert "draft-only" in preview.text and "other-private" in preview.text
     assert "no-store" in preview.headers["cache-control"]
     assert preview.json()["coverage"]["inspected_runs"] == 1
@@ -547,6 +557,7 @@ def test_chat_public_counts_are_automatic_and_bounded(chat, report):
 def test_chat_public_only_skips_unclassified_history(chat):
     os, model, client = chat
     os._manager.config.review_history = "public"
+    model.report = "overview"
     url, _ = _start(client)
     assert client.get(url).json()["coverage"]["inspected_runs"] == 0
     assert client.get(url).json()["findings"] == []
@@ -587,6 +598,31 @@ def test_private_reviewer_knows_enforced_scope_and_distinct_session_coverage(cha
     resumed = _resume(client, event)
     assert "inspected_sessions" in resumed.text
     assert "shared-" not in resumed.text + str(model.chat)
+
+
+def test_overview_bounds_large_turns_without_losing_later_groups(chat):
+    from types import SimpleNamespace
+
+    from agno.db.sql.history import HistoryQuery
+    from agno.os.manager.history import _MAX_BYTES, _Review
+
+    os, _, _ = chat
+    review = _Review(os, SimpleNamespace(state=SimpleNamespace(user_id="alice")))
+    parts = []
+    for store in ("a", "b"):
+        examples = []
+        for index in range(100):
+            rid = f"{store}-{index}"
+            turn = {"session_id": rid, "run_id": rid, "created_at": 1, "input": "語" * 241, "output": "x" * 241}
+            examples.append({"reason": "failure" if index < 20 else "time", "turns": [turn]})
+        parts.append({"sample": examples, "total_sessions": 100, "total_runs": 100})
+    data = review._sample(parts, HistoryQuery(0, 2, sample=True))
+    assert len(data.encode()) <= _MAX_BYTES
+    sample = json.loads(data)
+    assert sample["partial"] and sample["available_sessions"] == 200
+    assert 0 < sample["sampled_sessions"] == len(review.inspected_sessions) < 100
+    assert set(sample["sample_by_reason"]) == {"time", "failure"}
+    assert {rid[0] for rid in review.inspected} == {"a", "b"}
 
 
 def test_full_review_budget_marks_coverage_partial(chat, monkeypatch):
@@ -638,6 +674,7 @@ def test_chat_component_permissions_and_release(chat, kind):
         run_index=0,
     )
     os._manager.config.review_history = "public"
+    model.report = "overview"
     model.component = (kind, cid)
     client.headers.update(_auth([_RUN, f"{kind}s:{cid}:read"]))
     denied = client.post("/teams/superagent/runs", data={"message": "review"})

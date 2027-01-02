@@ -491,6 +491,13 @@ Task for the biggest documentation gap.”
   A missing group does not mean zero. These reports contain no historical text.
 - For open-ended questions, an isolated reviewer uses `analyze_runs`,
   `search_runs` and `read_run` with a seven-day default and a 90-day maximum.
+  Broad reviews start with a private sample of up to 100 distinct sessions.
+  In one store, aim for 50 spread over time, 20 failures, 20 follow-ups
+  with the preceding turn and 10 less frequent exact questions. Unfilled
+  slots go to the time sample. Multiple stores share the sample budget.
+  Long examples can hit the 48 KiB limit earlier. The preview reports the
+  actual mix, eligible totals and how much the reviewer inspected, including
+  subsequent searches. Focused searches can start directly with filters.
   The reviewer sees up to three tool names per turn and can inspect more
   details privately. For one agent or team, a caller with `registry:read` can
   also compare the current registered tools with the observed calls. Current

@@ -28,6 +28,7 @@ class HistoryQuery:
     public_only: bool = False
     enforce_window: bool = False
     preview_tools: bool = False
+    sample: bool = False
 
 
 def query_history(
@@ -176,6 +177,118 @@ def query_history(
                 else func.json_extract(r.run_data, f"$.tools[{i}].tool_name")
             )
             columns.append(func.substr(name, 1, 100).label(f"tool_{i}"))
+
+    if request.sample:
+        # Rank IDs after applying the same permissions, parent and window filters as search.
+        # Only materialize text previews for the selected turns, even on very large stores.
+        turn_order = (r.created_at, r.run_index, r.run_id)
+        normalized = func.nullif(func.lower(func.trim(question)), "")
+        eligible = (
+            select(
+                r.run_id,
+                r.session_id,
+                r.created_at,
+                (r.status == "ERROR").label("failed"),
+                func.count().over(partition_by=r.session_id).label("turn_count"),
+                func.lag(r.run_id).over(partition_by=r.session_id, order_by=turn_order).label("previous"),
+                func.row_number()
+                .over(
+                    partition_by=r.session_id,
+                    order_by=((r.status == "ERROR").desc(), *(col.desc() for col in turn_order)),
+                )
+                .label("anchor"),
+                case((normalized.is_not(None), func.count().over(partition_by=normalized))).label("frequency"),
+            )
+            .select_from(source)
+            .where(*predicates)
+            .subquery()
+            .c
+        )
+        # One anchor per session, preferring the latest failed turn. Time tiles
+        # spread the general sample across the full eligible population.
+        c = (
+            select(
+                eligible.run_id,
+                eligible.session_id,
+                eligible.previous,
+                eligible.failed,
+                eligible.frequency,
+                func.count().over().label("population"),
+                func.sum(eligible.turn_count).over().label("population_runs"),
+                func.ntile(100).over(order_by=(eligible.created_at, eligible.session_id)).label("tile"),
+            )
+            .where(eligible.anchor == 1)
+            .subquery()
+            .c
+        )
+        ranks = (
+            select(
+                c.run_id,
+                c.previous,
+                c.population,
+                c.population_runs,
+                c.tile,
+                func.row_number().over(partition_by=c.tile, order_by=c.session_id).label("within_tile"),
+                func.row_number().over(order_by=(c.failed.desc(), c.session_id)).label("failure_rank"),
+                func.row_number().over(order_by=(c.previous.is_(None), c.session_id)).label("followup_rank"),
+                func.row_number().over(order_by=(c.frequency.asc().nulls_last(), c.session_id)).label("rare_rank"),
+                c.failed,
+                c.frequency,
+            )
+            .subquery()
+            .c
+        )
+        # At most 100 time tiles and 20 + 40 + 50 candidates, allowing
+        # earlier categories to consume overlapping candidates.
+        candidates = connection.execute(
+            select(*ranks).where(
+                or_(
+                    ranks.within_tile == 1,
+                    ranks.failure_rank <= 20,
+                    ranks.followup_rank <= 40,
+                    ranks.rare_rank <= 50,
+                )
+            )
+        ).all()
+        chosen: Dict[str, str] = {}
+        previous: Dict[str, str] = {}
+        for row in candidates:
+            if row.failed and row.failure_rank <= 20:
+                chosen[row.run_id] = "failure"
+        for row in sorted(candidates, key=lambda x: x.followup_rank):
+            if row.previous and row.run_id not in chosen and len(previous) < 20:
+                chosen[row.run_id] = "followup"
+                previous[row.run_id] = row.previous
+        rare = 0
+        for row in sorted(candidates, key=lambda x: x.rare_rank):
+            if row.frequency and row.run_id not in chosen and rare < 10:
+                chosen[row.run_id] = "infrequent"
+                rare += 1
+        general = sorted((x for x in candidates if x.within_tile == 1 and x.run_id not in chosen), key=lambda x: x.tile)
+        remaining = min(100 - len(chosen), len(general))
+        for i in range(remaining):
+            chosen[general[i * len(general) // remaining].run_id] = "time"
+        # Recheck eligibility in the payload query too. The selected IDs alone
+        # never confer access if public admission changed between statements.
+        selected = (
+            select(*columns, safe_cause.label("error_cause"))
+            .select_from(source)
+            .where(*predicates, r.run_id.in_([*chosen, *previous.values()]))
+        )
+        by_id = {row["run_id"]: dict(row) for row in connection.execute(selected).mappings()}
+        examples = []
+        for rid, reason in chosen.items():
+            if rid not in by_id:
+                continue
+            pair = [by_id[rid]]
+            if rid in previous and previous[rid] in by_id:
+                pair.insert(0, by_id[previous[rid]])
+            examples.append({"reason": reason, "turns": pair})
+        return {
+            "sample": examples,
+            "total_sessions": candidates[0].population if candidates else 0,
+            "total_runs": int(candidates[0].population_runs) if candidates else 0,
+        }
 
     if request.run_id:
         columns += [

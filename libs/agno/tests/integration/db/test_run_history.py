@@ -182,3 +182,43 @@ async def test_public_review_classifies_sessions_before_search_and_counts(db):
         for label in ["mixed1", "legacy0", "private0"]:
             assert not (await query(run_id=kind + "-" + label, before=1))["runs"]
         assert len((await query(run_id=kind + "-public1", before=1))["runs"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_overview_samples_distinct_eligible_sessions_across_the_window(db):
+    from collections import Counter
+
+    for i in range(154):
+        sid = f"s{i:03}"
+        cid = "finance" if i == 150 else "docs"
+        await _call(db.upsert_session, AgentSession(session_id=sid, agent_id=cid, created_at=1, updated_at=1))
+        for turn in range(2 if 20 <= i < 40 or i == 151 else 1):
+            row = {
+                "run_id": f"{sid}-{turn}",
+                "agent_id": cid,
+                "origin": "private" if i == 151 and not turn else "public",
+                "status": "ERROR" if i < 20 else "COMPLETED",
+                "created_at": 99 if i == 152 or (i == 151 and not turn) else 500 if i == 153 else 100 + 2 * i + turn,
+                "input": {"input_content": f"Unique {i}" if 40 <= i < 50 else "Common question"},
+            }
+            await _call(db.upsert_run, row, session_id=sid, run_index=turn)
+
+    async def sample(end):
+        return await _call(
+            db._query_run_history, {"agent": ["docs"]}, HistoryQuery(100, end, public_only=True, sample=True)
+        )
+
+    result = await sample(500)
+    assert result["total_sessions"] == 150 and result["total_runs"] == 170
+    examples = result["sample"]
+    assert Counter(s["reason"] for s in examples) == {"time": 50, "failure": 20, "followup": 20, "infrequent": 10}
+    assert len({s["turns"][-1]["session_id"] for s in examples}) == 100
+    assert all(int(s["turns"][-1]["session_id"][1:]) < 150 for s in examples)
+    assert all(s["turns"][0]["input"].startswith("Unique") for s in examples if s["reason"] == "infrequent")
+    for example in examples:
+        if example["reason"] == "followup":
+            first, last = example["turns"]
+            assert first["session_id"] == last["session_id"] and first["created_at"] < last["created_at"]
+    assert max(s["turns"][-1]["created_at"] for s in examples) > 390
+    small = await sample(112)
+    assert len(small["sample"]) == small["total_sessions"] == 6

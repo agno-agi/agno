@@ -994,3 +994,11 @@ provider calls were made.
 **Description:** Exercised the streaming review route with GPT-6 Terra on six synthetic PostgreSQL datasets. Each contained 320 eligible public conversations and 40 excluded sessions. Repeated reviews used the same broad request in fresh chats. No failure category or expected tool was supplied in the request.
 
 **Result:** One baseline review of a seeded set rejected the scope as unverifiable. With the server scope provided, the same set yielded five of six issue types. A separate five-issue set yielded five of five on three attempts and three of five on one keyword-only attempt. The last run sampled broadly before narrowing to keywords. The preview includes distinct inspected sessions as well as turns. The five-finding cap and targeted samples leave gaps, particularly low-frequency problems. Neither synthetic marker appeared in released results.
+
+### Broad sampling in ordinary chat
+
+**Status** PASS with partial coverage
+
+**Description** Ran two rounds of blind streaming reviews using GPT-6 Terra and synthetic PostgreSQL data. Reused six datasets and added one with 1,200 eligible conversations. The same open-ended request went to every chat. No failure labels were provided.
+
+**Result** Each final review began with 100 distinct sessions. In the fresh set, targeted searches increased coverage to 156 sessions and all five seeded issues surfaced. The alternate-topic set yielded five of five including invalid JSON. Each six-issue set yielded five of six. Spanish-only requests were missed in all three. The two controls yielded suggestions without a demonstrated correctness failure. The citation finding overstated advice to show URLs as actual display. Checked the reported coverage against the distinct sampled and searched turns. No excluded rows appeared in these results.

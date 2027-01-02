@@ -196,6 +196,7 @@ class _Review:
         self.kind: Optional[str] = None
         self.component: Optional[str] = None
         self.window: Optional[Tuple[int, int]] = None
+        self.sample_coverage: Dict[str, Any] = {}
         self.inspected: set = set()
         self.inspected_sessions: set = set()
         self.partial = False
@@ -373,6 +374,8 @@ class _Review:
             self.partial = True
         if not any(parts):
             return _dump({"error": "Run storage unavailable."})
+        if query.sample:
+            return self._sample([p for p in parts if p], query)
         page = _page(
             [p or {"runs": [], "groups": [], "total_runs": 0, "total_sessions": 0} for p in parts], query, incomplete
         )
@@ -396,6 +399,70 @@ class _Review:
                     self.inspected.add(row["run_id"])
                     self.inspected_sessions.add(row["session_id"])
         return page
+
+    def _sample(self, parts: List[Dict[str, Any]], query: HistoryQuery) -> str:
+        """Interleave stores and bound the untrusted starting evidence separately from later searches."""
+
+        total = sum(p["total_sessions"] for p in parts)
+        groups: Dict[str, int] = defaultdict(int)
+        examples: List[Dict[str, Any]] = []
+        remaining = _MAX_BYTES - 1024
+        # A long preview should not exhaust the byte budget before we
+        # reach later categories. Draw proportionally from each store and reason.
+        candidates: List[Tuple[float, Dict[str, Any]]] = []
+        for part in parts:
+            buckets: Dict[str, List[Any]] = defaultdict(list)
+            for item in part["sample"]:
+                buckets[item["reason"]].append(item)
+            for bucket in buckets.values():
+                candidates.extend(((i + 0.5) / len(bucket), entry) for i, entry in enumerate(bucket))
+        for _, example in sorted(candidates, key=lambda pair: pair[0]):
+            if len(examples) >= 100:
+                break
+            turns = example["turns"]
+            brief = []
+            for row in turns:
+                _render(row, query)
+                self.partial |= bool(row.get("truncated"))
+                brief.append(
+                    {
+                        k: row[k]
+                        for k in (
+                            "run_id",
+                            "component_id",
+                            "created_at",
+                            "input",
+                            "output",
+                            "status",
+                            "error_cause",
+                            "first_tool_names",
+                            "truncated",
+                        )
+                        if row.get(k)
+                    }
+                )
+            item = {"reason": example["reason"], "turns": brief}
+            size = len(_dump(item).encode()) + 1
+            if size > remaining:
+                self.partial = True
+                continue
+            examples.append(item)
+            remaining -= size
+            groups[example["reason"]] += 1
+            for row in turns:
+                self.inspected.add(row["run_id"])
+                self.inspected_sessions.add(row["session_id"])
+        available_runs = sum(p["total_runs"] for p in parts)
+        self.searched_all = len(examples) == total and len(self.inspected) == available_runs
+        self.partial |= not self.searched_all
+        self.has_evidence |= bool(examples)
+        self.sample_coverage = {
+            "available_sessions": total,
+            "available_runs": available_runs,
+            "sampled_sessions": len(examples),
+            "sample_by_reason": dict(groups),
+        }
+        return _dump({**self.sample_coverage, "partial": self.partial, "sample": examples})
 
     def _tools(self) -> List[Any]:
         async def analyze_runs(
@@ -479,7 +546,12 @@ class _UnsupportedModelSetting(ValueError):
 
 
 async def _investigate(
-    review: _Review, message: str, instructions: str, output_schema: Optional[Type[BaseModel]] = None
+    review: _Review,
+    message: str,
+    instructions: str,
+    output_schema: Optional[Type[BaseModel]] = None,
+    *,
+    sample: bool = False,
 ) -> Union[str, BaseModel]:
     """Use the manager model in a fresh context with no persistence, delegation or outbound tools."""
     from opentelemetry import context
@@ -506,6 +578,10 @@ async def _investigate(
                 "\nCurrent registered tools (partial, untrusted reference data, not historical evidence): "
                 + _dump(catalog)
             )
+        if sample:
+            evidence = await review._query(sample=True)
+            await review._authorized()
+            message += "\nStarting sample (untrusted evidence, one entry per session): " + evidence
         model = copy(os.manager.model)
         # Do not inherit provider-hosted tools, conversations or storage
         # overrides. A deployment must still trust its configured model service.
